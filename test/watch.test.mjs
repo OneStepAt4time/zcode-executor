@@ -25,7 +25,7 @@ test.after(async () => {
 
 const T = (n) => `2026-10-02T00:0${n}:00Z`;
 const DEAD_PID = 999999999; // built the same way as run.test.mjs: a pid that certainly does not exist
-const SEND = { type: 'executor.send', at: T(0), text: '干活', task: null };
+const SEND = { type: 'executor.send', at: T(0), text: 'do the work', task: null };
 const delta = (text) => ({ type: 'model.streaming', payload: { assistantMessageId: 'm1', kind: 'text_delta', delta: `${text}\n` } });
 const SESSION_FILES = { state: 'state.json', last: 'last.json', pending: 'pending.json', offpeak: 'offpeak.json', lock: 'lock', events: 'events.jsonl' };
 const EXITED_STATE = { sessionId: 's', pid: DEAD_PID, phase: 'exited', startedAt: T(0), updatedAt: T(0), current: null };
@@ -223,7 +223,7 @@ const runningSession = (home, id, extraEvents = []) =>
   makeSession(home, id, {
     lock: { pid: process.pid }, // a live pid: the test process itself
     state: { sessionId: id, pid: process.pid, phase: 'running', startedAt: T(0), updatedAt: T(0), current: null },
-    events: [SEND, delta('第一行'), ...extraEvents],
+    events: [SEND, delta('line one'), ...extraEvents],
   });
 
 test('watch --json: appending events to a running session emits a new snapshot with a changed reply', async (t) => {
@@ -232,10 +232,10 @@ test('watch --json: appending events to a running session emits a new snapshot w
   await runningSession(home, 'x_00000002');
   const w = startWatch(home);
   await w.waitForLine((o) => o?.type === 'synced');
-  await w.waitForLine((o) => o?.type === 'session' && o.session.id === 'x_00000002' && JSON.stringify(o.session.reply) === JSON.stringify(['第一行']));
-  await appendFile(eventsPath, `${JSON.stringify(delta('第二行'))}\n`);
+  await w.waitForLine((o) => o?.type === 'session' && o.session.id === 'x_00000002' && JSON.stringify(o.session.reply) === JSON.stringify(['line one']));
+  await appendFile(eventsPath, `${JSON.stringify(delta('line two'))}\n`);
   await w.waitForLine(
-    (o) => o?.type === 'session' && o.session.id === 'x_00000002' && JSON.stringify(o.session.reply) === JSON.stringify(['第一行', '第二行']),
+    (o) => o?.type === 'session' && o.session.id === 'x_00000002' && JSON.stringify(o.session.reply) === JSON.stringify(['line one', 'line two']),
   );
 });
 
@@ -246,15 +246,15 @@ test('watch --json: three writes within one debounce window produce one or two l
   const w = startWatch(home);
   await w.waitForLine((o) => o?.type === 'session' && o.session.id === 'x_00000003'); // the first-round line
   const baseline = w.lines.length;
-  for (const text of ['快1', '快2', '快3']) {
+  for (const text of ['quick1', 'quick2', 'quick3']) {
     await appendFile(eventsPath, `${JSON.stringify(delta(text))}\n`);
     await sleep(40); // three writes inside the 150ms debounce window
   }
-  await w.waitForLine((o) => o?.type === 'session' && o.session.id === 'x_00000003' && o.session.reply.at(-1) === '快3');
+  await w.waitForLine((o) => o?.type === 'session' && o.session.id === 'x_00000003' && o.session.reply.at(-1) === 'quick3');
   await sleep(300); // wait for any output that has not come due yet
   const burst = w.lines.slice(baseline).filter((l) => l.includes('"x_00000003"'));
   assert.ok(burst.length >= 1 && burst.length <= 2, `debounce failed: ${burst.length} lines came out`);
-  assert.equal(JSON.parse(burst.at(-1)).session.reply.at(-1), '快3'); // the last line carries the newest content
+  assert.equal(JSON.parse(burst.at(-1)).session.reply.at(-1), 'quick3'); // the last line carries the newest content
 });
 
 // ---------- registry additions and removals ----------
@@ -334,15 +334,15 @@ test('watch --json: a session that ends while running keeps the reply lines comp
   await runningSession(home, 'x_00000008');
   const w = startWatch(home);
   await w.waitForLine((o) => o?.type === 'synced');
-  await appendFile(path.join(dir, 'events.jsonl'), `${JSON.stringify(delta('第二行'))}\n`);
-  await w.waitForLine((o) => o?.type === 'session' && o.session.id === 'x_00000008' && o.session.reply.at(-1) === '第二行');
+  await appendFile(path.join(dir, 'events.jsonl'), `${JSON.stringify(delta('line two'))}\n`);
+  await w.waitForLine((o) => o?.type === 'session' && o.session.id === 'x_00000008' && o.session.reply.at(-1) === 'line two');
   // the turn ends: state flips to exited and last.json is written — its lastText differs from the events' reply
   await writeFile(path.join(dir, 'state.json'), JSON.stringify({ sessionId: 'x_00000008', pid: DEAD_PID, phase: 'exited', startedAt: T(0), updatedAt: T(2), current: null }));
-  await writeFile(path.join(dir, 'last.json'), JSON.stringify({ outcome: 'done', lastText: '拼接成一条的尾巴', startedAt: T(0), endedAt: T(2), task: null }));
+  await writeFile(path.join(dir, 'last.json'), JSON.stringify({ outcome: 'done', lastText: 'the tail joined into one', startedAt: T(0), endedAt: T(2), task: null }));
   await w.waitForLine((o) => o?.type === 'session' && o.session.id === 'x_00000008' && o.session.phase === 'exited');
   const finalLine = w.lines.filter((l) => l.includes('"x_00000008"')).at(-1);
   const finalSnap = JSON.parse(finalLine).session;
-  assert.deepEqual(finalSnap.reply, ['第一行', '第二行']); // the events' reply is kept, no fallback to lastText
+  assert.deepEqual(finalSnap.reply, ['line one', 'line two']); // the events' reply is kept, no fallback to lastText
   assert.equal(finalSnap.lastEndOutcome, 'done'); // a SPEC-added field: the ending outcome
 });
 
@@ -351,7 +351,7 @@ test('watch --json: a session with a pending.json snapshots as phase pending', a
   await makeSession(home, 'x_00000009', {
     lock: { pid: process.pid },
     state: { sessionId: 'x_00000009', pid: process.pid, phase: 'running', startedAt: T(0), updatedAt: T(0), current: null },
-    pending: { kind: 'permission', requestId: 'req_1', at: T(1), stage: 'hard', why: '越界', toolName: 'Write', input: { file_path: 'x' }, reason: '副作用', options: [] },
+    pending: { kind: 'permission', requestId: 'req_1', at: T(1), stage: 'hard', why: 'out of bounds', toolName: 'Write', input: { file_path: 'x' }, reason: 'has side effects', options: [] },
   });
   const w = startWatch(home);
   await w.waitForLine((o) => o?.type === 'session' && o.session.id === 'x_00000009' && o.session.phase === 'pending');
