@@ -39,6 +39,12 @@ doesn't refresh from the CDN, and doesn't touch the user's `~/.zcode/v2/provider
   "modelConfigRules":{"providerModelRules":[],"manualProviderModelRules":[]}}}
 ```
 
+Without per-model rules the app invents a model's limits on its own (measured: a vLLM model serving a 262,144-token window reported
+`"contextWindow":1000000`, and its auto-compaction threshold follows that wrong window). `buildPersonalProviderConfig` therefore fills
+`modelConfigRules.providerModelRules` with one rule per model that declares any of `limit.context`, `limit.output` or `reasoning.variants` in
+config.json — `properties.contextWindow`, `optionSpecs.maxOutputTokens.max`, and `optionSpecs.reasoningLevel.values` (the declared variants) in the
+app's strict element shape; models with none of the three fields get no rule, and `manualProviderModelRules` stays `[]`.
+
 **`session/create`'s new parameters** (strict schema — extra fields error outright):
 
 | Field | Meaning |
