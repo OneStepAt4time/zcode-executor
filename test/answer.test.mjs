@@ -1,5 +1,5 @@
-// approve / deny / answer 的行为测试（T2.5）：全部对 test/mock-appserver.mjs 跑，子进程跑 bin，
-// 不发真 session/send，不花额度。
+// Behavior tests for approve / deny / answer (T2.5): all run against test/mock-appserver.mjs with subprocesses running bin;
+// no real session/send goes out, no quota is spent.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { appendFile, mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
@@ -34,7 +34,7 @@ const ZCODE_CONFIG = {
   },
 };
 
-// 两问的提问剧本：单选（按序号或 label）+ 多选（按 value）
+// A two-question script: single-select (by index or label) + multi-select (by value)
 const QUESTION_SCRIPT = {
   turns: [
     {
@@ -48,16 +48,16 @@ const QUESTION_SCRIPT = {
   ],
 };
 
-// TMPDIR 指到家目录下：runner 的个人 provider 文件（含 apiKey，D14）落在 os.tmpdir()，这组用例会
-// SIGKILL 还在跑的 runner（RULES §9），来不及 dispose 的文件跟着家目录一起被 after() 删掉
+// TMPDIR points under the home dir: the runner's personal provider file (contains the apiKey, D14) lands in os.tmpdir(), and these cases
+// SIGKILL runners that are still running (RULES §9); files that never got disposed are removed along with the home dir by after()
 const envFor = (home, mock, zcodeConfigPath) => ({
   ...process.env,
   ZCODE_BIN: mock.zcodePath,
   ZCODE_EXECUTOR_HOME: home,
   ZCODE_CONFIG_PATH: zcodeConfigPath,
   TMPDIR: home,
-  // cancel 宽限压到 0.6 秒（T2.6b 第 10 条）。应答等待不压：挂起轮询 300ms 一轮，
-  // 1.5 秒在 CI 上经常赶不上第一次消费，approve 会如实报 applied:false。
+  // cancel grace shortened to 0.6s (T2.6b item 10). The answer wait is not shortened: the pending poll runs every 300ms,
+  // and 1.5s often misses the first consumption on CI, which would make approve honestly report applied:false.
   ZCODE_EXECUTOR_CANCEL_GRACE_MS: '600',
   ...mock.env,
 });
@@ -76,7 +76,7 @@ async function setupAnswer(t, { script } = {}) {
   const repo = path.join(workParent, 'repo');
   execFileSync('git', ['init', '--quiet', repo]);
   execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '--allow-empty', '--quiet', '-m', 'init'], { cwd: repo });
-  await writeFile(path.join(home, 'config.json'), JSON.stringify({ allowedRoots: [workParent], review: { enabled: false } })); // T3.2：这组测的是挂起管线本身，模型审批关掉（开了会自动放行）
+  await writeFile(path.join(home, 'config.json'), JSON.stringify({ allowedRoots: [workParent], review: { enabled: false } })); // T3.2: this group tests the pending pipeline itself, so model review is off (it would auto-approve)
   const zcodeConfigDir = await mkdtemp(path.join(os.tmpdir(), 'zcode-answer-zconfig-'));
   dirs.push(zcodeConfigDir);
   const zcodeConfigPath = path.join(zcodeConfigDir, 'config.json');
@@ -87,7 +87,7 @@ async function setupAnswer(t, { script } = {}) {
     env,
     timeout: 60_000,
   });
-  assert.equal(created.status, 0, `new 失败：${created.stderr}`);
+  assert.equal(created.status, 0, `new failed: ${created.stderr}`);
   const entry = JSON.parse(created.stdout);
   return { mock, home, env, entry, runsDir: path.join(home, 'runs', entry.id), recordPath: mock.env.MOCK_APPSERVER_RECORD };
 }
@@ -97,13 +97,13 @@ function trackRunnerPids(runsDir) {
     const { pid } = JSON.parse(readFileSync(path.join(runsDir, 'lock'), 'utf8'));
     if (Number.isInteger(pid)) runnerPids.push(pid);
   } catch {
-    // 锁已经没了
+    // the lock is already gone
   }
   try {
     const log = readFileSync(path.join(runsDir, 'runner.log'), 'utf8');
     for (const m of log.matchAll(/mock: started version=\S+ pid=(\d+)/g)) mockPids.push(Number(m[1]));
   } catch {
-    // 还没起 mock
+    // the mock has not started yet
   }
 }
 
@@ -116,11 +116,11 @@ const readEvents = (runsDir) => {
       .filter((l) => l.trim())
       .map((l) => JSON.parse(l));
   } catch {
-    return []; // runner 还没建 events.jsonl：waitFor 轮询的前提
+    return []; // the runner has not created events.jsonl yet: the premise of the waitFor polling
   }
 };
 
-test('approve 全链路：应答 {decision:allow}、回合 done、events 有 executor.approve、pending 删除、退 0', async (t) => {
+test('approve full chain: answers {decision:allow}, the turn ends done, events carry executor.approve, the pending is deleted, exit 0', async (t) => {
   const env = await setupAnswer(t, {
     script: { turns: [{ permission: { toolName: 'Write', input: { file_path: 'hello.txt' }, reason: '有副作用' } }] },
   });
@@ -134,7 +134,7 @@ test('approve 全链路：应答 {decision:allow}、回合 done、events 有 exe
   const out = JSON.parse(approve.stdout);
   assert.equal(out.kind, 'approve');
   assert.equal(out.applied, true);
-  assert.equal(out.id, env.entry.id); // 本地 id（T2.6b 第 1 条：sessionId 不再装本地 id）
+  assert.equal(out.id, env.entry.id); // local id (T2.6b item 1: sessionId no longer carries the local id)
   assert.match(out.requestId, /^req_|^mock_/);
 
   await waitFor(
@@ -153,7 +153,7 @@ test('approve 全链路：应答 {decision:allow}、回合 done、events 有 exe
   assert.equal(approveEvent.requestId, out.requestId);
 });
 
-test('deny：审批 → 记录 {decision:deny}，events 有 executor.deny', async (t) => {
+test('deny: on an approval → records {decision:deny}, events carry executor.deny', async (t) => {
   const env = await setupAnswer(t, {
     script: { turns: [{ permission: { toolName: 'Bash', input: { command: 'ls' }, reason: '列目录' } }] },
   });
@@ -171,7 +171,7 @@ test('deny：审批 → 记录 {decision:deny}，events 有 executor.deny', asyn
   assert.ok(events.includes('executor.deny'));
 });
 
-test('deny：对提问 decline:true → mock 收到 {action:decline, reason:人工拒答}', async (t) => {
+test('deny: on a question decline:true → mock receives {action:decline, reason:declined by a human}', async (t) => {
   const env = await setupAnswer(t, { script: QUESTION_SCRIPT });
   runBin(env.env, ['send', env.entry.id, '要拒答的活']);
   await waitFor(async () => (existsSync(path.join(env.runsDir, 'pending.json')) ? true : undefined));
@@ -186,7 +186,7 @@ test('deny：对提问 decline:true → mock 收到 {action:decline, reason:人�
   assert.equal(decline.result.reason, 'declined by a human');
 });
 
-test('answer：两问按顺序对应——单选按序号、多选按 value 逗号分隔', async (t) => {
+test('answer: two questions matched in order — single-select by index, multi-select by comma-separated values', async (t) => {
   const env = await setupAnswer(t, { script: QUESTION_SCRIPT });
   runBin(env.env, ['send', env.entry.id, '回答问题']);
   await waitFor(async () => (existsSync(path.join(env.runsDir, 'pending.json')) ? true : undefined));
@@ -202,7 +202,7 @@ test('answer：两问按顺序对应——单选按序号、多选按 value 逗�
   assert.deepEqual(answer.result.content.answers, { 选择模式: '稳妥', 选模块: 'A 模块, B 模块' });
 });
 
-test('answer：按 label 与自由文本；多问少给值 → 2 且列出可选项', async (t) => {
+test('answer: by label and free text; fewer values than questions → exit 2 with the options listed', async (t) => {
   const env = await setupAnswer(t, { script: QUESTION_SCRIPT });
   runBin(env.env, ['send', env.entry.id, '回答问题']);
   await waitFor(async () => (existsSync(path.join(env.runsDir, 'pending.json')) ? true : undefined));
@@ -210,12 +210,12 @@ test('answer：按 label 与自由文本；多问少给值 → 2 且列出可选
   const short = runBin(env.env, ['answer', env.entry.id, '快速']);
   assert.equal(short.status, 2, short.stderr);
   assert.match(short.stderr, /2 questions/);
-  assert.match(short.stderr, /快速|稳妥/); // 列出可选项
+  assert.match(short.stderr, /快速|稳妥/); // the options are listed
   const good = runBin(env.env, ['answer', env.entry.id, '快速', 'a', '--json']);
-  assert.equal(good.status, 0, good.stderr); // label 与 value 都能匹配
+  assert.equal(good.status, 0, good.stderr); // both label and value match
 });
 
-test('answer：对不上选项 → 退 2 且 pending 还在、answer.json 不写', async (t) => {
+test('answer: a value matching no option → exit 2 with the pending still there and no answer.json written', async (t) => {
   const env = await setupAnswer(t, { script: QUESTION_SCRIPT });
   runBin(env.env, ['send', env.entry.id, '回答问题']);
   await waitFor(async () => (existsSync(path.join(env.runsDir, 'pending.json')) ? true : undefined));
@@ -223,11 +223,11 @@ test('answer：对不上选项 → 退 2 且 pending 还在、answer.json 不写
   const run = runBin(env.env, ['answer', env.entry.id, '不存在的选项', 'a']);
   assert.equal(run.status, 2, run.stderr);
   assert.match(run.stderr, /不存在的选项/);
-  assert.equal(existsSync(path.join(env.runsDir, 'pending.json')), true); // 挂起还在，可重新应答
-  assert.equal(existsSync(path.join(env.runsDir, 'answer.json')), false); // 校验不过不写答案
+  assert.equal(existsSync(path.join(env.runsDir, 'pending.json')), true); // the pending remains, so it can be answered again
+  assert.equal(existsSync(path.join(env.runsDir, 'answer.json')), false); // a failed validation writes no answer
 });
 
-test('answer：对审批用 answer → 退 2；approve 对提问 → 退 2', async (t) => {
+test('answer: answer on an approval → exit 2; approve on a question → exit 2', async (t) => {
   const perm = await setupAnswer(t, {
     script: { turns: [{ permission: { toolName: 'Write', input: { file_path: 'x' }, reason: '副作用' } }] },
   });
@@ -238,7 +238,7 @@ test('answer：对审批用 answer → 退 2；approve 对提问 → 退 2', asy
   assert.equal(answerOnPerm.status, 2, answerOnPerm.stderr);
   assert.match(answerOnPerm.stderr, /the current pending is an approval/);
   const approveOnPerm = runBin(perm.env, ['approve', perm.entry.id, '--json']);
-  assert.equal(approveOnPerm.status, 0, approveOnPerm.stderr); // 对照：approve 正常
+  assert.equal(approveOnPerm.status, 0, approveOnPerm.stderr); // contrast: approve works fine
 
   const question = await setupAnswer(t, { script: QUESTION_SCRIPT });
   runBin(question.env, ['send', question.entry.id, '提问的活']);
@@ -249,7 +249,7 @@ test('answer：对审批用 answer → 退 2；approve 对提问 → 退 2', asy
   assert.match(approveOnQuestion.stderr, /the current pending is a question/);
 });
 
-test('options 只有 allow_always 没有 allow_once → approve 退 2，deny 仍可（RULES §8）', async (t) => {
+test('options with only allow_always and no allow_once → approve exits 2, deny still works (RULES §8)', async (t) => {
   const env = await setupAnswer(t, {
     script: {
       turns: [
@@ -274,11 +274,11 @@ test('options 只有 allow_always 没有 allow_once → approve 退 2，deny 仍
   assert.equal(approve.status, 2, approve.stderr);
   assert.match(approve.stderr, /allow_once/);
   const deny = runBin(env.env, ['deny', env.entry.id, '--json']);
-  assert.equal(deny.status, 0, deny.stderr); // deny 不受 allow_once 限制
+  assert.equal(deny.status, 0, deny.stderr); // deny is not restricted by the missing allow_once
   assert.equal(JSON.parse(deny.stdout).kind, 'deny');
 });
 
-test('没有挂起 → approve/deny/answer 都退 2', async (t) => {
+test('no pending → approve/deny/answer all exit 2', async (t) => {
   const env = await setupAnswer(t);
   for (const cmd of ['approve', 'deny', 'answer']) {
     const run = runBin(env.env, [cmd, env.entry.id, ...(cmd === 'answer' ? ['x'] : [])]);
@@ -287,7 +287,7 @@ test('没有挂起 → approve/deny/answer 都退 2', async (t) => {
   }
 });
 
-test('runner 死了（SIGKILL）→ approve 退 2 且 answer.json 不写', async (t) => {
+test('the runner died (SIGKILL) → approve exits 2 and no answer.json is written', async (t) => {
   const env = await setupAnswer(t, {
     script: { turns: [{ permission: { toolName: 'Write', input: { file_path: 'x' }, reason: '副作用' } }] },
   });
@@ -307,10 +307,10 @@ test('runner 死了（SIGKILL）→ approve 退 2 且 answer.json 不写', async
   const run = runBin(env.env, ['approve', env.entry.id, '--json']);
   assert.equal(run.status, 2, run.stderr);
   assert.match(run.stderr, /the runner is gone/);
-  assert.equal(existsSync(path.join(env.runsDir, 'answer.json')), false); // 没人消费就不写
+  assert.equal(existsSync(path.join(env.runsDir, 'answer.json')), false); // with nobody to consume it, nothing is written
 });
 
-test('--json 形状：{id, sessionId, requestId, kind, applied, pendingKind, eventType}（T2.6b 第 1 条）', async (t) => {
+test('--json shape: {id, sessionId, requestId, kind, applied, pendingKind, eventType} (T2.6b item 1)', async (t) => {
   const env = await setupAnswer(t, {
     script: { turns: [{ permission: { toolName: 'Write', input: { file_path: 'x' }, reason: '副作用' } }] },
   });
@@ -325,13 +325,13 @@ test('--json 形状：{id, sessionId, requestId, kind, applied, pendingKind, eve
   assert.equal(out.pendingKind, 'permission');
   assert.equal(out.eventType, 'executor.approve');
   assert.deepEqual([out.kind, out.applied], ['approve', true]);
-  // 值断言（T2.6b 第 1 条）：id 是本地 id，sessionId 是登记簿里 zcode 的 sess_
+  // value assertions (T2.6b item 1): id is the local id, sessionId is zcode's sess_ from the registry
   assert.equal(out.id, env.entry.id);
   const registry = JSON.parse(await readFile(path.join(env.home, 'sessions.json'), 'utf8'));
   assert.match(registry.sessions[env.entry.id].sessionId, /^sess_/);
   assert.equal(out.sessionId, registry.sessions[env.entry.id].sessionId);
 
-  // deny 的形状单独起一条会话验证（approve 已经把挂起消费掉了）
+  // the deny shape is verified in a separate session (approve already consumed the pending)
   const env2 = await setupAnswer(t, {
     script: { turns: [{ permission: { toolName: 'Write', input: { file_path: 'x' }, reason: '副作用' } }] },
   });
@@ -348,7 +348,7 @@ test('--json 形状：{id, sessionId, requestId, kind, applied, pendingKind, eve
   assert.equal(dout.id, env2.entry.id);
 });
 
-test('answer：自由文本问题（无 options）直接文字应答', async (t) => {
+test('answer: a free-text question (no options) is answered with plain text', async (t) => {
   const env = await setupAnswer(t, { script: { turns: [{ question: { questions: [{ question: '还有什么要求' }] } }] } });
   runBin(env.env, ['send', env.entry.id, '自由问答']);
   await waitFor(async () => (existsSync(path.join(env.runsDir, 'pending.json')) ? true : undefined));
@@ -367,9 +367,9 @@ function runBin(env, args, { input } = {}) {
   return spawnSync(process.execPath, [BIN, ...args], { encoding: 'utf8', env, timeout: 120_000, input });
 }
 
-// ---------- T2.5b 评审补充 ----------
+// ---------- additions from the T2.5b review ----------
 
-test('同一回合两个挂起：approve 后 applied true 且不等满 5 秒（评审 T2.5b 第 1 条）', async (t) => {
+test('two pendings in one turn: after approve applied is true and it does not wait out the full 5 seconds (review T2.5b item 1)', async (t) => {
   const env = await setupAnswer(t, {
     script: {
       turns: [
@@ -388,9 +388,9 @@ test('同一回合两个挂起：approve 后 applied true 且不等满 5 秒（�
   const elapsed = Date.now() - started;
   assert.equal(approve.status, 0, `stderr: ${approve.stderr}`);
   const out = JSON.parse(approve.stdout);
-  assert.equal(out.applied, true); // 第二个挂起顶上来也算已消费
-  assert.ok(elapsed < 4500, `不该等满 5 秒，实际 ${elapsed}ms`);
-  // runner 继续处理第二个挂起（提问）：清理
+  assert.equal(out.applied, true); // even with the second pending stacked on top, it counts as consumed
+  assert.ok(elapsed < 4500, `it must not wait out the full 5 seconds; took ${elapsed}ms`);
+  // the runner moves on to the second pending (the question): clean up
   const pending = JSON.parse(await readFile(path.join(env.runsDir, 'pending.json'), 'utf8'));
   await writeFile(path.join(env.runsDir, 'answer.json'), JSON.stringify({ requestId: pending.requestId, values: ['继续'] }));
   await waitFor(
@@ -398,11 +398,11 @@ test('同一回合两个挂起：approve 后 applied true 且不等满 5 秒（�
       const last = JSON.parse(await readFile(path.join(env.runsDir, 'last.json'), 'utf8').catch(() => '{}'));
       return last.outcome === 'done' ? last : undefined;
     },
-    { timeoutMs: 60_000 }, // CI 慢机全链路可超 15 秒（2026-10-12 publish 实挂）,
+    { timeoutMs: 60_000 }, // the full chain can exceed 15s on slow CI machines (observed live on 2026-10-12 publish),
   );
 });
 
-test('applied:false：runner 被挂起（SIGSTOP）活着但不消费 → approve 如实报 false（评审 T2.5b 第 6 条）', { skip: process.platform === 'win32' && '用 SIGSTOP 冻住 runner，Windows 没有这个信号' }, async (t) => {
+test('applied:false: a runner suspended with SIGSTOP is alive but consumes nothing → approve honestly reports false (review T2.5b item 6)', { skip: process.platform === 'win32' && 'freezing the runner uses SIGSTOP, a signal Windows does not have' }, async (t) => {
   const env = await setupAnswer(t, {
     script: { turns: [{ permission: { toolName: 'Write', input: { file_path: 'x' }, reason: '副作用' } }] },
   });
@@ -410,21 +410,21 @@ test('applied:false：runner 被挂起（SIGSTOP）活着但不消费 → approv
   await waitFor(async () => (existsSync(path.join(env.runsDir, 'pending.json')) ? true : undefined));
   trackRunnerPids(env.runsDir);
   const { pid } = JSON.parse(readFileSync(path.join(env.runsDir, 'lock'), 'utf8'));
-  process.kill(pid, 'SIGSTOP'); // 活着但不消费
+  process.kill(pid, 'SIGSTOP'); // alive but consuming nothing
   const started = Date.now();
-  // 只这条压短等尾：runner 已被冻住，不会消费，不必干等默认 5 秒
+  // only this case shortens the wait tail: the runner is frozen and will never consume, so no need to sit through the default 5 seconds
   const approve = runBin({ ...env.env, ZCODE_EXECUTOR_ANSWER_WAIT_MS: '500' }, ['approve', env.entry.id, '--json']);
   const elapsed = Date.now() - started;
   process.kill(pid, 'SIGKILL');
   assert.equal(approve.status, 0, approve.stderr);
   const out = JSON.parse(approve.stdout);
-  assert.equal(out.applied, false); // 等到压短的等尾也没消费
-  assert.ok(elapsed >= 400, `应等满压短的等尾（500ms），实际 ${elapsed}ms`);
-  assert.ok(elapsed < 6000, `不该等更久，实际 ${elapsed}ms`);
-  assert.equal(existsSync(path.join(env.runsDir, 'pending.json')), true); // 挂起还在，可重新处理
+  assert.equal(out.applied, false); // even the shortened wait tail expired unconsumed
+  assert.ok(elapsed >= 400, `it should wait out the shortened tail (500ms); took ${elapsed}ms`);
+  assert.ok(elapsed < 6000, `it must not wait much longer; took ${elapsed}ms`);
+  assert.equal(existsSync(path.join(env.runsDir, 'pending.json')), true); // the pending remains, ready to be handled again
 });
 
-test('两次 approve：第二次（无挂起）退 2（评审 T2.5b 第 6 条）', async (t) => {
+test('two approves: the second one (with no pending) exits 2 (review T2.5b item 6)', async (t) => {
   const env = await setupAnswer(t, {
     script: { turns: [{ permission: { toolName: 'Write', input: { file_path: 'x' }, reason: '副作用' } }] },
   });
@@ -439,23 +439,24 @@ test('两次 approve：第二次（无挂起）退 2（评审 T2.5b 第 6 条）
   assert.match(second.stderr, /no pending request right now/);
 });
 
-// ---------- T2.6 补充 ----------
+// ---------- T2.6 additions ----------
 
-test('events.jsonl 混入 {method,params} 通知行与坏行 → approve 仍报 applied（T2.6 第 1 条）', async (t) => {
+test('events.jsonl mixed with {method,params} notification lines and a broken line → approve still reports applied (T2.6 item 1)', async (t) => {
   const env = await setupAnswer(t, {
     script: { turns: [{ permission: { toolName: 'Write', input: { file_path: 'x' }, reason: '副作用' } }] },
   });
   runBin(env.env, ['send', env.entry.id, '通知行不该撞崩 approve']);
   await waitFor(async () => (existsSync(path.join(env.runsDir, 'pending.json')) ? true : undefined));
   trackRunnerPids(env.runsDir);
-  // 真机通知落盘成 {method, params}（没有 type 字段），再混一行完整的坏 JSON（也要带换行，
-  // 不带会把 runner 追加的下一行事件粘成一行坏 JSON，那是另一个性质的损坏）
+  // on a real machine notifications hit disk as {method, params} (no type field); then a complete line of broken JSON is
+  // mixed in (it must end with a newline too — without one, the next event the runner appends gets glued into the same
+  // broken JSON line, which is a different kind of corruption)
   await appendFile(
     path.join(env.runsDir, 'events.jsonl'),
     `${JSON.stringify({ method: 'process/mcpTelemetry', params: {} })}\n{"type":\n`,
   );
   const approve = runBin(env.env, ['approve', env.entry.id, '--json']);
-  assert.equal(approve.status, 0, `stderr: ${approve.stderr}`); // 修前在这里 TypeError
+  assert.equal(approve.status, 0, `stderr: ${approve.stderr}`); // before the fix this raised TypeError
   const out = JSON.parse(approve.stdout);
   assert.equal(out.applied, true);
   assert.equal(out.eventType, 'executor.approve');
@@ -468,9 +469,10 @@ test('events.jsonl 混入 {method,params} 通知行与坏行 → approve 仍报 
   );
 });
 
-test('挂起时 approve 与 cancel 并发 → eventType executor.deny、人读如实说被拒（T2.6b 第 2 条）', { skip: process.platform === 'win32' && '用 SIGSTOP 冻住 runner，Windows 没有这个信号' }, async (t) => {
-  // 冻住 runner 编排并发：approve 先写放行，cancel 再写 deny 并落 cancel 文件，SIGCONT 后
-  // runner 见 cancel 文件替人拒答——approve 必须拿到 executor.deny 回执而不是谎报放行
+test('approve and cancel racing while a pending is up → eventType executor.deny, and the human output honestly says it was overridden (T2.6b item 2)', { skip: process.platform === 'win32' && 'freezing the runner uses SIGSTOP, a signal Windows does not have' }, async (t) => {
+  // the runner is frozen to orchestrate the race: approve writes the allow first, cancel then writes deny plus the cancel
+  // file; after SIGCONT the runner sees the cancel file and declines on the user's behalf — approve must come back with
+  // an executor.deny receipt instead of lying about the approval
   const build = async () => {
     const env = await setupAnswer(t, {
       script: { turns: [{ permission: { toolName: 'Write', input: { file_path: 'x' }, reason: '副作用' } }] },
@@ -483,7 +485,7 @@ test('挂起时 approve 与 cancel 并发 → eventType executor.deny、人读�
     return { env, pid };
   };
 
-  // 第一遍：--json 断言 eventType
+  // first pass: assert eventType over --json
   const first = await build();
   const approveJson = spawn(process.execPath, [BIN, 'approve', first.env.entry.id, '--json'], {
     encoding: 'utf8',
@@ -499,13 +501,13 @@ test('挂起时 approve 与 cancel 并发 → eventType executor.deny、人读�
   const code1 = await new Promise((resolve) => approveJson.on('close', (c) => resolve(c)));
   assert.equal(code1, 0, jsonOut);
   const out = JSON.parse(jsonOut);
-  assert.equal(out.applied, true); // 挂起确实被消费了
-  assert.equal(out.eventType, 'executor.deny'); // 但消费它的是 cancel 的替人拒答
+  assert.equal(out.applied, true); // the pending really was consumed
+  assert.equal(out.eventType, 'executor.deny'); // but what consumed it was cancel's decline on the user's behalf
   const denyEvent = readEvents(first.env.runsDir).find((e) => e.type === 'executor.deny' && e.requestId === out.requestId);
-  assert.equal(denyEvent.reason, 'task cancelled'); // 事件带 reason（runner 替人拒答也写事件）
+  assert.equal(denyEvent.reason, 'task cancelled'); // the event carries a reason (the runner writes an event for the human decline too)
   await waitFor(async () => (existsSync(path.join(first.env.runsDir, 'lock')) ? undefined : true), { timeoutMs: 20000 });
 
-  // 第二遍：人读输出如实说被拒
+  // second pass: the human output honestly says it was overridden
   const second = await build();
   const approveHuman = spawn(process.execPath, [BIN, 'approve', second.env.entry.id], {
     encoding: 'utf8',
@@ -524,7 +526,7 @@ test('挂起时 approve 与 cancel 并发 → eventType executor.deny、人读�
   await waitFor(async () => (existsSync(path.join(second.env.runsDir, 'lock')) ? undefined : true), { timeoutMs: 20000 });
 });
 
-test('pending.json 坏 JSON：status/follow/send --wait/cancel 都退 1 且报中文（T2.6b 第 9 条）', { skip: process.platform === 'win32' && '用 SIGSTOP 冻住 runner，Windows 没有这个信号' }, async (t) => {
+test('pending.json with broken JSON: status/follow/send --wait/cancel all exit 1 reporting the same parse error (T2.6b item 9)', { skip: process.platform === 'win32' && 'freezing the runner uses SIGSTOP, a signal Windows does not have' }, async (t) => {
   const env = await setupAnswer(t, {
     script: { turns: [{ permission: { toolName: 'Write', input: { file_path: 'x' }, reason: '副作用' } }] },
   });
@@ -532,7 +534,7 @@ test('pending.json 坏 JSON：status/follow/send --wait/cancel 都退 1 且报�
   await waitFor(async () => (existsSync(path.join(env.runsDir, 'pending.json')) ? true : undefined));
   trackRunnerPids(env.runsDir);
   const { pid } = JSON.parse(readFileSync(path.join(env.runsDir, 'lock'), 'utf8'));
-  process.kill(pid, 'SIGSTOP'); // 冻住 runner：坏文件保持原样，不被消费或清理
+  process.kill(pid, 'SIGSTOP'); // freeze the runner: the broken file stays as-is, neither consumed nor cleaned up
   await writeFile(path.join(env.runsDir, 'pending.json'), '{oops');
   const status = runBin(env.env, ['status', env.entry.id, '--json']);
   assert.equal(status.status, 1, status.stderr);
