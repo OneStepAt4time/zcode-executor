@@ -27,7 +27,7 @@ node scripts/check-types.mjs                    # npm run verify
 npm test                                        # tests + doc version + boundaries
 ```
 
-Numbers to keep in mind (2026-11-30): fork main = 934 tests, 897 pass, 0 fail, 37 skipped in 46 files; the original fork state was 905/794/85/25. `dsh-plugin/` has its own 103 tests, 83 pass and 20 fail, identical on upstream 0.7.0 and not run by `npm test`. When the number of tests changes, `check-boundaries` asks you to update the documented count (`docs/` text): do it as the script's message says.
+Numbers to keep in mind (2026-12-01, all of wave 1 and 2 merged): fork main = 964 tests, 927 pass, 0 fail, 37 skipped in 49 files; the original fork state was 905/794/85/25. `npm run test:files` (scripts/run-tests.mjs) runs one process per file with a timeout and prints one line per file. `test/appserver.test.mjs` #61 ("while pending, only the last 5 envelope ids...") is flaky under machine load, also on the pre-fork commit 19ee99c; rerun it alone before blaming a change. `dsh-plugin/` has its own 103 tests, 83 pass and 20 fail, identical on upstream 0.7.0 and not run by `npm test`. When the number of tests changes, `check-boundaries` asks you to update the documented count (`docs/` text): do it as the script's message says.
 
 Running the executor for real needs the ZCode desktop app on this machine:
 
@@ -56,11 +56,13 @@ Facts that are easy to get wrong:
 - Pending kinds are `permission`, `question`, `plan`. Plan mode is only valid in plan mode; declining a plan ends the turn.
 - `session/setMode` takes `{sessionId, mode}`.
 - Custom anthropic-format models accept only the reasoning levels `enabled`/`disabled`; `high`/`low` are rejected.
-- The gate's `intent.mjs` re-reads the whole `events.jsonl` on every permission request; a 24 MB file crashed the runner with a native realloc assertion (task T1 below fixes it).
-- ZCode ignores `limit.context` of a custom provider: sessions report `contextWindow: 1000000`, so auto-compaction is derived from the wrong window. The personal provider file has an empty `modelConfigRules.providerModelRules`; the app's schema accepts `{providerId, modelId, config:{properties:{contextWindow}, optionSpecs:{maxOutputTokens:{max}, reasoningLevel:{values}}}}` (task T4 below).
+- The gate's `intent.mjs` used to re-read the whole `events.jsonl` on every permission request; a 24 MB file crashed the runner with a native realloc assertion. Fixed: `forEachEventLine` in `lib/runs.mjs` reads 64 KiB chunks, `gatherIntent` and `gatherPriorActions` only parse the lines they need. Measured on a real 83 MB file: same results, RSS 521 MB to 71 MB. `fs.readSync` returns a number, not an object (this bug was in the first version of the reader).
+- ZCode ignores `limit.context` of a custom provider unless the personal provider file carries `modelConfigRules.providerModelRules`. `buildPersonalProviderConfig` now writes `{providerId, modelId, config:{properties:{contextWindow}, optionSpecs:{maxOutputTokens:{max}, reasoningLevel:{values}}}}` per model. Live check: the main turn reports `contextWindow: 262144` for `thinkingcap` (was 1000000). The model list event still shows 200000 and the auto-compact threshold was not read; treat compaction as unverified.
+- A `node --test` started from inside a test inherits `NODE_TEST_CONTEXT=child` and does not run; delete that variable from the child env (scripts/run-tests.mjs does).
 - A config JSON with a BOM is rejected by the plugin parser. On Windows write config files without BOM (for example `[IO.File]::WriteAllText(path, text, (New-Object Text.UTF8Encoding $false))`) and do not use `Set-Content -Encoding utf8`.
 - Windows PowerShell 5.1 flattens `ConvertTo-Json` arrays of one element and mangles nested depth; prefer a `node -e` script to write JSON.
-- `deny` takes the reason as a positional argument: `deny <id> "text"`.
+- `deny <id> "text"` only rejects the tool call: the text never reaches the model (verified in events.jsonl). To tell a running session something, use `send <id> --steer "text"`; a plain `send` queues a new turn that starts after the current one.
+- A turn has a 3,600,000 ms limit; a session that spends it probing instead of editing times out with nothing committed.
 
 ## Working model
 
@@ -77,19 +79,21 @@ Claude writes code itself only when the executor is unusable, and says so in the
 
 - ZCode GLM quota (GLM-5.4 strong, GLM-5.3-Flash fast) is **exhausted until about 2026-12-06** (error 1310). Do not retry it.
 - Work therefore runs on `thinkingcap`, a vLLM server on a DGX Spark reached over Tailscale, 256k context, Anthropic-compatible. Profile: `ZCODE_EXECUTOR_HOME=~/.zcode-executor-spark` (preferredProvider `vllm-spark`, both tiers `thinkingcap`, review off, allowedRoots include `E:/zcwt`). The provider entry lives in `~/.zcode-executor/zcode-config.json`. The server address, key and SSH login are in `deploy/SPARK_VLLM.md` of the MaxFarm repo (git-ignored). Never copy them into this repo, a brief, a commit or a report.
-- The Spark has limited memory: about 18-20 tokens per second per request, KV cache for roughly four 256k sequences, two parallel requests still run at about 21 tok/s each. Run at most 3 sessions in parallel, one file per task, short briefs, edits instead of rewrites.
+- The Spark is slow, not memory-bound: about 18-20 tokens per second for one request, about 15 each with two (30 total, measured), KV cache 11% used with two sessions, prefix cache hit 87%. More parallel sessions do not queue, but each gets slower. Use at most 2 sessions in parallel, one file per task, short briefs, edits instead of rewrites.
+- What went wrong in practice and what worked: sessions spend their hour on exploration and probe scripts (temp files, `node -e` experiments) and time out with nothing committed. Brief them with the exact files and lines to read, forbid probe scripts, name the exact edit when you already know it, and send it with `send --steer`. Splitting one brief into two single-file briefs (T1b helper tests, T1c intent change) worked; the one big T1 brief timed out twice. The supervisor must read the full command of a pending Bash request from `events.jsonl` because `commandPreview` is cut at about 240 characters.
+- Review the executor's code yourself: the first `forEachEventLine` had `const { bytesRead } = readSync(...)` (readSync returns a number) and the supervisor's first review missed it; the border-of-chunk tests caught it.
 - Open goal item: prove the final plugin with GLM-5.4 and GLM-5.3-Flash once quota returns (a task with outcome `done` and writes inside the worktree). Until then the real-session proof of plan mode was done on `thinkingcap`.
 
-## Current work (2026-11-30)
+## Current work (2026-12-01)
 
-Wave 1 on `thinkingcap`, branches off `main` 19ee99c in `E:\zcwt`:
+Wave 1 and 2 on `thinkingcap` are merged into `main` (all reviewed, mutation checked by the supervisor):
 
-- T1 `t1-gate-tail`: `forEachEventLine` in `lib/runs.mjs`; `gatherIntent` and `gatherPriorActions` in `lib/intent.mjs` stop loading the whole `events.jsonl`. New `test/intent.test.mjs`.
-- T2 `t2-test-runner`: `scripts/run-tests.mjs` (one process per test file, timeout, TAP totals) and an npm script `test:files`.
-- T3 `t3-dsh-triage`: report only, `docs/dsh-plugin-test-triage.md` on why 20 of 103 `dsh-plugin` tests fail.
-- T4 `t4-model-rules`: `buildPersonalProviderConfig` emits `providerModelRules` (context window, max output, reasoning levels). After merge, check live that a session reports `contextWindow: 262144` and a matching auto-compact threshold; if it still says 1000000 the fix is not enough.
+- T1b/T1c: `forEachEventLine` and the streaming `gatherIntent` / `gatherPriorActions`, with `test/runs-lines.test.mjs` and `test/intent.test.mjs`.
+- T2: `scripts/run-tests.mjs`, npm script `test:files`.
+- T3: `docs/dsh-plugin-test-triage.md`. Of the 19 failing `dsh-plugin` tests, 12 (`watch-process`) fail because the stub `.mjs` is spawned directly (`spawn EFTYPE` on Windows): launch it as `node <stub.mjs>`; 5 `skill-link` tests need symlink privilege (EPERM), 1 needs a checked-out symlink, 1 file (`reload`) needs `npm install` in `dsh-plugin`. No product bug found. Not fixed yet; the `watch-process` fix is the best next task (a few lines, 12 tests).
+- T4: per-model `providerModelRules` in the personal provider file.
 
-Not merged until reviewed. Other leftovers: the plan round-trip script `E:\zcwt\plan_cycle.ps1` auto-approve reads `input.file_path` but the status JSON field is `filePath`; leftover directory `~/.zcode-executor-spark/worktrees/plan-cycle` could not be deleted (in use); the `mf-*` worktrees in `~/.zcode-executor/worktrees` belong to a MaxFarm session, do not touch them.
+Open: check the auto-compact threshold of a custom model in a long session; fix the `dsh-plugin` tests above; the GLM proof once quota returns (about 2026-12-06). Other leftovers: the plan round-trip script `E:\zcwt\plan_cycle.ps1` auto-approve reads `input.file_path` but the status JSON field is `filePath`; leftover directory `~/.zcode-executor-spark/worktrees/plan-cycle` could not be deleted (in use); the `mf-*` worktrees in `~/.zcode-executor/worktrees` belong to a MaxFarm session, do not touch them.
 
 ## Git and secrets
 
