@@ -1,7 +1,10 @@
-// 闲时投递 runner 退出后的恢复与收尾窗口（任务 OP6）：send --offpeak --resume 的成功与拒绝、普通 send 被挡时与
-// send --wait 见 runner 没了时提示怎么恢复、回合已结束（结算中）时的 --steer 不变成一次普通投递。
-// 全部对 test/mock-appserver.mjs 与 test/mock-offpeak.mjs 跑，夹具见 test/offpeak-fixture.mjs；不碰真网络、不读真实 ~/.zcode。
-// 每条都做泄密检查：runs 目录全部文件（含 runner.log）、命令输出、mock 记录里查不到 JWT 与 key。
+// Resuming an off-peak delivery after its runner exited, and the wrap-up window (task OP6): send --offpeak --resume's
+// success and refusals, an ordinary send being blocked and send --wait seeing the runner gone with hints on how to resume,
+// and a --steer while the turn already ended (settling) not turning into an ordinary delivery.
+// Everything runs against test/mock-appserver.mjs and test/mock-offpeak.mjs, fixtures in test/offpeak-fixture.mjs;
+// no real network, no real ~/.zcode reads.
+// Every case runs a leak check: the JWT and keys cannot be found in any file under the runs dir (runner.log included),
+// any command output, or the mock record.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readdir, writeFile } from 'node:fs/promises';
@@ -22,7 +25,7 @@ const offpeakJson = (s) => readJson(path.join(s.runsDir, 'offpeak.json'));
 const offPeakSends = (s) => readRecord(s.recordPath).filter((m) => m.method === 'session/send').map((m) => m.params);
 const queueFiles = async (s) => (existsSync(path.join(s.runsDir, 'queue')) ? readdir(path.join(s.runsDir, 'queue')) : []);
 
-/** 闲时投递跑到回合 exited、runner 退出：队列项留着，offpeak.json 停在 running。返回 send 的输出。 */
+/** Runs an off-peak delivery until the turn exits and the runner quits: the queue item stays, offpeak.json remains at running. Returns send's output. */
 async function exitedOffPeak(s) {
   const r = await runBin(s.env, ['send', s.entry.id, '闲时的活', '--offpeak', '--wait', '--json']);
   trackPids(s.runsDir);
@@ -34,11 +37,11 @@ async function exitedOffPeak(s) {
   return r;
 }
 
-test('exited 之后 send --offpeak --resume：只重新拉起 runner（不入队、不取号），续跑到 done 并结算', async (t) => {
+test('send --offpeak --resume after exited: it only restarts the runner (nothing enqueued, no ticket taken), resumes the run to done and settles', async (t) => {
   const s = await setup(t, { script: { exitAfter: 'session/send' } });
   const r = await exitedOffPeak(s);
   const { offPeakId } = offpeakJson(s);
-  await writeFile(s.mock.env.MOCK_APPSERVER_SCRIPT, '{}'); // 子进程这次不再退出
+  await writeFile(s.mock.env.MOCK_APPSERVER_SCRIPT, '{}'); // the subprocess does not exit this time
   const resume = await runBin(s.env, ['send', s.entry.id, '--offpeak', '--resume']);
   assert.equal(resume.status, 0, resume.stderr);
   assert.equal(resume.stdout, `send: the runner was restarted; continuing the off-peak dispatch ${offPeakId}\n`);
@@ -46,7 +49,7 @@ test('exited 之后 send --offpeak --resume：只重新拉起 runner（不入队
   trackPids(s.runsDir);
   await waitRunnerGone(s.runsDir);
   trackPids(s.runsDir);
-  assert.equal(takeRequests(s).length, 1, '恢复不取号');
+  assert.equal(takeRequests(s).length, 1, 'resuming takes no new ticket');
   const sends = offPeakSends(s);
   assert.equal(sends.length, 2);
   assert.equal(sends[1].content, RESUME_PROMPT);
@@ -58,12 +61,12 @@ test('exited 之后 send --offpeak --resume：只重新拉起 runner（不入队
   await assertNoSecrets(s, [r.stdout, r.stderr, resume.stdout, resume.stderr]);
 });
 
-test('send --offpeak --resume：runner 还活着 → 退出码 2，说明原因，不动队列', async (t) => {
+test('send --offpeak --resume: the runner is still alive → exit code 2 with the reason, and the queue is untouched', async (t) => {
   const s = await setup(t);
   const offPeakId = 'offpeak-00000000-0000-4000-8000-0000000000d1';
   const ticket = await takeTicket(s, offPeakId);
   await lay(s, { offpeak: offPeakJson(offPeakId, ticket.ticket_id, { phase: 'running' }), queue: [{ text: '闲时的活', offpeak: { offPeakId } }] });
-  await writeFile(path.join(s.runsDir, 'lock'), JSON.stringify({ pid: process.pid })); // 本测试进程当作活着的 runner
+  await writeFile(path.join(s.runsDir, 'lock'), JSON.stringify({ pid: process.pid })); // this test process plays the living runner
   const r = await runBin(s.env, ['send', s.entry.id, '--offpeak', '--resume']);
   assert.equal(r.status, 2, r.stderr);
   assert.match(r.stderr, /^send: .*runner is still alive/m);
@@ -72,7 +75,7 @@ test('send --offpeak --resume：runner 还活着 → 退出码 2，说明原因�
   await assertNoSecrets(s, [r.stdout, r.stderr]);
 });
 
-test('send --offpeak --resume：队列头不是这次闲时投递的项 → 退出码 2，说明原因，不起 runner', async (t) => {
+test('send --offpeak --resume: the queue head is not this off-peak delivery\'s item → exit code 2 with the reason, no runner started', async (t) => {
   const s = await setup(t);
   const offPeakId = 'offpeak-00000000-0000-4000-8000-0000000000d2';
   const ticket = await takeTicket(s, offPeakId);
@@ -85,12 +88,12 @@ test('send --offpeak --resume：队列头不是这次闲时投递的项 → 退�
 });
 
 for (const [name, args] of [
-  ['带了正文', ['正文', '--offpeak', '--resume']],
-  ['没带 --offpeak', ['--resume']],
-  ['带了 --timeout', ['--offpeak', '--resume', '--timeout', '60']],
-  ['带了 --task', ['--offpeak', '--resume', '--task', 'README.md']],
+  ['with a body', ['正文', '--offpeak', '--resume']],
+  ['without --offpeak', ['--resume']],
+  ['with --timeout', ['--offpeak', '--resume', '--timeout', '60']],
+  ['with --task', ['--offpeak', '--resume', '--task', 'README.md']],
 ]) {
-  test(`send --resume ${name}：用法错，退出码 1，不起 runner`, async (t) => {
+  test(`send --resume ${name}: a usage error, exit code 1, no runner started`, async (t) => {
     const s = await setup(t);
     const r = await runBin(s.env, ['send', s.entry.id, ...args]);
     assert.equal(r.status, 1, r.stderr);
@@ -100,7 +103,7 @@ for (const [name, args] of [
   });
 }
 
-test('runner 已死、队列头是闲时项时普通 send 被挡：退出码 2，提示用 --offpeak --resume 恢复或 cancel', async (t) => {
+test('an ordinary send is blocked when the runner is dead and the queue head is an off-peak item: exit code 2, suggesting --offpeak --resume to continue or cancel', async (t) => {
   const s = await setup(t, { script: { exitAfter: 'session/send' } });
   const r = await exitedOffPeak(s);
   const plain = await runBin(s.env, ['send', s.entry.id, '普通的活']);
@@ -110,11 +113,11 @@ test('runner 已死、队列头是闲时项时普通 send 被挡：退出码 2�
   const steer = await runBin(s.env, ['send', s.entry.id, '插话', '--steer']);
   assert.equal(steer.status, 2, steer.stderr);
   assert.match(steer.stderr, /--offpeak --resume/);
-  assert.equal((await queueFiles(s)).length, 1, '被挡的投递不入队');
+  assert.equal((await queueFiles(s)).length, 1, 'a blocked delivery is not enqueued');
   await assertNoSecrets(s, [r.stdout, r.stderr, plain.stdout, plain.stderr, steer.stdout, steer.stderr]);
 });
 
-test('send --offpeak --wait 排号中 runner 被杀：提示用 --offpeak --resume 恢复或 cancel，退出码 4', async (t) => {
+test('the runner is killed by SIGKILL while send --offpeak --wait is queuing: it suggests --offpeak --resume to continue or cancel, exit code 4', async (t) => {
   const s = await setup(t, { offpeak: { readyDelayMs: 60000 } });
   const child = runBin(s.env, ['send', s.entry.id, '闲时的活', '--offpeak', '--wait']);
   await waitFor(() => s.server.requests.some((q) => q.path.endsWith('/ticket/status')));
@@ -127,18 +130,18 @@ test('send --offpeak --wait 排号中 runner 被杀：提示用 --offpeak --resu
   await assertNoSecrets(s, [r.stdout, r.stderr]);
 });
 
-test('回合已结束、正在结算号时 --steer：runner 不把它当普通投递（不再发 session/send），记 executor.steer_failed', async (t) => {
+test('a --steer while the turn already ended and the ticket is settling: the runner does not treat it as an ordinary delivery (no further session/send) and records executor.steer_failed', async (t) => {
   const s = await setup(t, { offpeak: { failRoute: { settle: { delayMs: 2000, times: 1 } } } });
   const r = await runBin(s.env, ['send', s.entry.id, '闲时的活', '--offpeak']);
   assert.equal(r.status, 0, r.stderr);
   await waitFor(() => settleRequests(s).length >= 1, { timeoutMs: 30000 });
   trackPids(s.runsDir);
-  assert.equal(offpeakJson(s).phase, 'running', '结算期间 offpeak.json 还是 running');
+  assert.equal(offpeakJson(s).phase, 'running', 'offpeak.json is still running during the settle');
   const steer = await runBin(s.env, ['send', s.entry.id, '顺手补个测试', '--steer']);
   assert.equal(steer.status, 0, steer.stderr);
   await waitRunnerGone(s.runsDir);
   trackPids(s.runsDir);
-  assert.equal(offPeakSends(s).length, 1, '插话不能变成一次普通投递');
+  assert.equal(offPeakSends(s).length, 1, 'an interjection must not turn into an ordinary delivery');
   assert.equal(lastJson(s).outcome, 'done');
   assert.equal(lastJson(s).text, '闲时的活');
   const failed = readEvents(s.runsDir).filter((e) => e.type === 'executor.steer_failed');
