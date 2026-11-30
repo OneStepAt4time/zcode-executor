@@ -19,6 +19,10 @@ const run = (args, env) => spawnSync(process.execPath, [CLI, ...args], {
   ...(env ? { env } : {}),
 });
 
+// orphan-check lists the processes with ps, which does not exist on Windows: there the command exits 1 with
+// "spawnSync ps ENOENT" before reporting anything, so what these cases assert cannot be observed on that platform
+const noPs = process.platform === 'win32' && 'orphan-check lists the processes with ps, which does not exist on Windows';
+
 test('unknown subcommand: exit code 1, stderr lists the available subcommands (pointing the way)', () => {
   const r = run(['no-such-command']);
   assert.equal(r.status, 1);
@@ -41,7 +45,7 @@ test('live-smoke --confirm-spend --dry-run: prints the script without spending, 
   assert.ok(Array.isArray(out.plan) && out.plan.length >= 3);
 });
 
-test('orphan-check without --cleanup: reports only, cleans nothing (cleaned=false)', () => {
+test('orphan-check without --cleanup: reports only, cleans nothing (cleaned=false)', { skip: noPs }, () => {
   const r = run(['orphan-check', '--json']);
   assert.equal(r.status, 0);
   const out = JSON.parse(r.stdout);
@@ -49,7 +53,7 @@ test('orphan-check without --cleanup: reports only, cleans nothing (cleaned=fals
   assert.ok(Array.isArray(out.findings.processes));
 });
 
-test('orphan-check --cleanup --dry-run together: dry-run wins (hands off)', () => {
+test('orphan-check --cleanup --dry-run together: dry-run wins (hands off)', { skip: noPs }, () => {
   const r = run(['orphan-check', '--cleanup', '--dry-run', '--json']);
   assert.equal(r.status, 0);
   const out = JSON.parse(r.stdout);
