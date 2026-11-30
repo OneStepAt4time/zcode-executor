@@ -1,5 +1,5 @@
-// lib/providers.mjs 的行为测试：纯函数喂合成 config，不读真机 ~/.zcode，
-// 只用临时文件测 readProviderRegistry 的文件行为。
+// Behavior tests for lib/providers.mjs: pure functions fed synthetic configs; the real machine's ~/.zcode is never read,
+// and readProviderRegistry's file behavior is tested with temp files only.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
@@ -19,13 +19,13 @@ import {
 } from '../lib/providers.mjs';
 import { BUILTIN_PROVIDER_FIXTURE, CREDENTIAL_TEST_SECRET, encryptForTest } from './helpers.mjs';
 
-// after() 兜底：就算某个用例在 try 之前就炸了，临时目录也在这里清掉（T2.9 第 10 条）
+// after() as the safety net: even if a case blows up before its try, the temp dirs are cleaned up here (T2.9 item 10)
 const dirs = [];
 test.after(async () => {
   for (const dir of dirs) await rm(dir, { recursive: true, force: true });
 });
 
-// 合成 config：覆盖过滤（空 models、enabled:false）、reasoning、apiKey、多 kind 形状
+// Synthetic config: covers filtering (empty models, enabled:false), reasoning, apiKey, and multiple kind shapes
 const CONFIG = {
   provider: {
     'builtin:bigmodel-coding-plan': {
@@ -49,15 +49,15 @@ const CONFIG = {
   },
 };
 
-test('buildRegistry：models 为空的 provider 被过滤', () => {
+test('buildRegistry: providers with empty models are filtered out', () => {
   const { providers } = buildRegistry(CONFIG);
   assert.equal(providers.some((p) => p.providerId === 'builtin:zai-start-plan'), false);
 });
 
-test('buildRegistry：enabled:false 的 provider 被过滤', () => {
+test('buildRegistry: providers with enabled:false are filtered out', () => {
   const { providers } = buildRegistry(CONFIG);
   assert.equal(providers.some((p) => p.providerId === 'disabled-plan'), false);
-  // enabled 缺省视为启用：其余三个都在
+  // a missing enabled counts as enabled: the other three are all there
   assert.deepEqual(providers.map((p) => p.providerId).sort(), [
     'builtin:bigmodel-coding-plan',
     'kindless',
@@ -65,14 +65,14 @@ test('buildRegistry：enabled:false 的 provider 被过滤', () => {
   ]);
 });
 
-test('buildRegistry：models 对象转数组，键名进 modelId', () => {
+test('buildRegistry: the models object becomes an array, with the keys becoming modelId', () => {
   const { providers } = buildRegistry(CONFIG);
   const big = providers.find((p) => p.providerId === 'builtin:bigmodel-coding-plan');
   assert.ok(Array.isArray(big.models));
   assert.deepEqual(big.models.map((m) => m.modelId), ['GLM-5.3', 'GLM-5.3-Flash']);
 });
 
-test('buildRegistry：name→label、limit→contextWindow/maxOutputTokens、reasoning→levels/defaultLevel', () => {
+test('buildRegistry: name→label, limit→contextWindow/maxOutputTokens, reasoning→levels/defaultLevel', () => {
   const { providers } = buildRegistry(CONFIG);
   const big = providers.find((p) => p.providerId === 'builtin:bigmodel-coding-plan');
   const glm = big.models[0];
@@ -88,12 +88,12 @@ test('buildRegistry：name→label、limit→contextWindow/maxOutputTokens、rea
     ],
     defaultLevel: 'max',
   });
-  // 没有 name/limit/reasoning 的模型只带 modelId，不带 undefined 键
+  // a model with no name/limit/reasoning carries only modelId, with no undefined keys
   const flash = big.models[1];
   assert.deepEqual(flash, { modelId: 'GLM-5.3-Flash' });
 });
 
-test('buildRegistry：apiKey 内联形状、baseURL 与 label', () => {
+test('buildRegistry: the inline apiKey shape, baseURL and label', () => {
   const { providers } = buildRegistry(CONFIG);
   const big = providers.find((p) => p.providerId === 'builtin:bigmodel-coding-plan');
   assert.deepEqual(big.apiKey, { source: 'inline', value: 'sk-test-123' });
@@ -103,7 +103,7 @@ test('buildRegistry：apiKey 内联形状、baseURL 与 label', () => {
   assert.equal(big.apiFormat, 'anthropic-messages');
 });
 
-test('buildRegistry：kind 决定 apiFormat，缺 kind 时无 apiFormat', () => {
+test('buildRegistry: kind decides apiFormat, and a missing kind means no apiFormat', () => {
   const { providers } = buildRegistry(CONFIG);
   const openai = providers.find((p) => p.providerId === 'openai-ish');
   assert.equal(openai.apiFormat, 'openai-chat-completions');
@@ -111,7 +111,7 @@ test('buildRegistry：kind 决定 apiFormat，缺 kind 时无 apiFormat', () => 
   assert.equal('apiFormat' in kindless, false);
 });
 
-test('buildRegistry：provider 缺失时返回空表', () => {
+test('buildRegistry: a missing provider section yields an empty registry', () => {
   const { providers } = buildRegistry({});
   assert.deepEqual(providers, []);
 });
@@ -119,12 +119,12 @@ test('buildRegistry：provider 缺失时返回空表', () => {
 
 
 
-test('readProviderRegistry：只有 legacy 时读临时文件并构造 registry，账号型来源记 missing', async () => {
+test('readProviderRegistry: with only a legacy source it reads the temp file and builds the registry, recording the account source as missing', async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'zcode-providers-test-'));
   dirs.push(dir);
   const file = path.join(dir, 'config.json');
   await writeFile(file, JSON.stringify(CONFIG));
-  // credentials.json 与内置文件都不指：账号型来源按不存在处理（不读真实 ~/.zcode）
+  // neither credentials.json nor the builtin file is pointed at: the account source is handled as missing (the real ~/.zcode is never read)
   const registry = readProviderRegistry(file, {
     credentialsPath: path.join(dir, 'no-credentials.json'),
     builtinConfigPath: path.join(dir, 'no-builtin.json'),
@@ -134,23 +134,23 @@ test('readProviderRegistry：只有 legacy 时读临时文件并构造 registry�
     assert.equal(registry.providers.length, 3);
     assert.equal(registry.sources.legacy.ok, true);
     assert.equal(registry.sources.account.missing, true);
-    assert.ok(registry.warnings.some((w) => /credentials\.json does not exist/.test(w)), registry.warnings.join('；'));
+    assert.ok(registry.warnings.some((w) => /credentials\.json does not exist/.test(w)), registry.warnings.join('; '));
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
 });
 
-test('readProviderRegistry：config.json 坏 JSON 不再直接抛——记 warnings，靠账号型来源照样成表', async () => {
+test('readProviderRegistry: a config.json with broken JSON no longer throws outright — it is recorded in warnings and the registry still builds from the account source', async () => {
   const fx = await writeAccountFixture();
   await writeFile(fx.legacyPath, '{not json');
   const registry = readProviderRegistry(fx.legacyPath, fx.options);
-  assert.equal(registry.providers.length, 2); // 账号型两把 key 都在
+  assert.equal(registry.providers.length, 2); // both account keys are there
   assert.equal(registry.sources.legacy.ok, false);
   assert.match(registry.sources.legacy.error, /not valid JSON/);
-  assert.ok(registry.warnings.some((w) => /not valid JSON/.test(w)), registry.warnings.join('；'));
+  assert.ok(registry.warnings.some((w) => /not valid JSON/.test(w)), registry.warnings.join('; '));
 });
 
-test('readProviderRegistry：两个来源都没有 provider → ExecutorError(1)，message 把两个原因都带上', async () => {
+test('readProviderRegistry: neither source has any provider → ExecutorError(1), with both reasons carried in the message', async () => {
   const fx = await writeAccountFixture();
   const missingLegacy = path.join(fx.dir, 'no-such-config.json');
   const missingCred = path.join(fx.dir, 'no-such-credentials.json');
@@ -161,7 +161,7 @@ test('readProviderRegistry：两个来源都没有 provider → ExecutorError(1)
       assert.equal(err.exitCode, 1);
       assert.match(err.message, /credentials\.json does not exist/);
       assert.match(err.message, /zcode config not found/);
-      // sources 挂在 details 上，doctor 的 ② 排版要用
+      // sources hangs off details, for doctor's ② layout
       assert.equal(err.details.sources.account.missing, true);
       assert.equal(err.details.sources.legacy.ok, false);
       return true;
@@ -171,7 +171,7 @@ test('readProviderRegistry：两个来源都没有 provider → ExecutorError(1)
 
 
 
-test('buildRegistry：models 是数组时按缺配置跳过', () => {
+test('buildRegistry: when models is an array its entries are skipped for lacking config', () => {
   const config = {
     provider: {
       'weird-plan': { kind: 'anthropic', models: ['GLM-5.3'] },
@@ -182,9 +182,9 @@ test('buildRegistry：models 是数组时按缺配置跳过', () => {
   assert.deepEqual(providers.map((p) => p.providerId), ['good-plan']);
 });
 
-// ---------- pickProvider / buildModelSelection（T1.3 → T5.2，decisions D6/D14） ----------
+// ---------- pickProvider / buildModelSelection (T1.3 → T5.2, decisions D6/D14) ----------
 
-// 模拟本机 registry 的形状：同名模型在多个 provider 下并存，coding-plan / start-plan / 其它混着
+// Mimics a real machine's registry shape: same-named models coexist under several providers, mixing coding-plan / start-plan / others
 const PRIORITY = buildRegistry({
   provider: {
     'builtin:bigmodel': { kind: 'anthropic', options: { apiKey: 'sk-plain' }, models: { 'GLM-5.3': {}, 'GLM-5.3-Flash': {} } },
@@ -195,7 +195,7 @@ const PRIORITY = buildRegistry({
 });
 const byId = (registry, id) => registry.providers.find((p) => p.providerId === id);
 
-test('pickProvider：coding-plan 优先于 start-plan 优先于其它', () => {
+test('pickProvider: coding-plan beats start-plan beats everything else', () => {
   assert.equal(pickProvider(PRIORITY).providerId, 'builtin:bigmodel-coding-plan');
   const partial = buildRegistry({
     provider: {
@@ -206,7 +206,7 @@ test('pickProvider：coding-plan 优先于 start-plan 优先于其它', () => {
   assert.equal(pickProvider(partial).providerId, 'zai-start-plan');
 });
 
-test('pickProvider：同级多个取 registry 里靠前的', () => {
+test('pickProvider: among same-priority providers the earlier one in the registry wins', () => {
   const two = buildRegistry({
     provider: {
       'a-coding-plan': { kind: 'anthropic', options: {}, models: { M: {} } },
@@ -216,12 +216,12 @@ test('pickProvider：同级多个取 registry 里靠前的', () => {
   assert.equal(pickProvider(two).providerId, 'a-coding-plan');
 });
 
-test('pickProvider：preferredProvider 命中优先，没命中回落优先级规则', () => {
+test('pickProvider: a preferredProvider hit takes priority; a miss falls back to the priority rules', () => {
   assert.equal(pickProvider(PRIORITY, { preferredProvider: 'builtin:bigmodel' }).providerId, 'builtin:bigmodel');
   assert.equal(pickProvider(PRIORITY, { preferredProvider: 'no-such' }).providerId, 'builtin:bigmodel-coding-plan');
 });
 
-test('pickProvider：preferredProvider 不在表里 → 静默回落，提醒归 resolveModels 的 warnings（评审 T2.2b 第 6 条）', () => {
+test('pickProvider: a preferredProvider absent from the registry → silent fallback, reminders belong to resolveModels\' warnings (review T2.2b item 6)', () => {
   const writes = [];
   const original = process.stderr.write.bind(process.stderr);
   process.stderr.write = (chunk) => {
@@ -233,15 +233,15 @@ test('pickProvider：preferredProvider 不在表里 → 静默回落，提醒归
   } finally {
     process.stderr.write = original;
   }
-  assert.deepEqual(writes, []); // 本函数不再打 stderr：warnings 统一在 resolveModels 收
+  assert.deepEqual(writes, []); // this function no longer writes stderr: warnings are collected centrally in resolveModels
 });
 
-test('pickProvider：空表抛 ExecutorError(1)', () => {
+test('pickProvider: an empty registry throws ExecutorError(1)', () => {
   assert.throws(() => pickProvider({ providers: [] }), (err) => err instanceof ExecutorError && err.exitCode === 1);
   assert.throws(() => pickProvider({}), (err) => err instanceof ExecutorError);
 });
 
-test('buildModelSelection：providerId 固定 zcode-executor，档位进 options.reasoningLevel', () => {
+test('buildModelSelection: providerId is fixed to zcode-executor, the thinking level lands in options.reasoningLevel', () => {
   const provider = byId(PRIORITY, 'builtin:bigmodel-coding-plan');
   assert.equal(EXECUTOR_PROVIDER_ID, 'zcode-executor');
   assert.deepEqual(buildModelSelection(provider, 'GLM-5.3-Flash', 'high'), {
@@ -249,12 +249,12 @@ test('buildModelSelection：providerId 固定 zcode-executor，档位进 options
     modelId: 'GLM-5.3-Flash',
     options: { reasoningLevel: 'high' },
   });
-  // 档位为空不带 options（调用方自己保证 GLM 5.3 系列给档位，否则 create 被拒）
+  // an empty level means no options (the caller must guarantee the GLM 5.3 family gets a level, or create is rejected)
   assert.deepEqual(buildModelSelection(provider, 'GLM-5.3'), { providerId: 'zcode-executor', modelId: 'GLM-5.3' });
   assert.deepEqual(buildModelSelection(provider, 'GLM-5.3', null), { providerId: 'zcode-executor', modelId: 'GLM-5.3' });
 });
 
-test('buildModelSelection：modelId 不在 provider.models 里抛 ExecutorError(2)，报出可选项', () => {
+test('buildModelSelection: a modelId not in provider.models throws ExecutorError(2), listing the options', () => {
   const provider = byId(PRIORITY, 'builtin:bigmodel-coding-plan');
   assert.throws(() => buildModelSelection(provider, 'GLM-9', 'high'), (err) => {
     assert.ok(err instanceof ExecutorError);
@@ -264,9 +264,9 @@ test('buildModelSelection：modelId 不在 provider.models 里抛 ExecutorError(
   });
 });
 
-// ---------- 个人 provider 文件（T5.2，docs/reference/zcode-app-server-protocol.md「3.12.2 变化」，decisions D14） ----------
+// ---------- the personal provider file (T5.2, docs/reference/zcode-app-server-protocol.md "3.12.2 changes", decisions D14) ----------
 
-test('buildPersonalProviderConfig：registry 的 provider → 个人文件 JSON（形状照 CLI 的 legacy 导入函数）', () => {
+test('buildPersonalProviderConfig: a registry provider → the personal-file JSON (shape copied from the CLI\'s legacy import function)', () => {
   const big = byId(buildRegistry(CONFIG), 'builtin:bigmodel-coding-plan');
   assert.deepEqual(buildPersonalProviderConfig(big), {
     schemaVersion: 1,
@@ -291,8 +291,8 @@ test('buildPersonalProviderConfig：registry 的 provider → 个人文件 JSON�
   });
 });
 
-test('buildPersonalProviderConfig：provider 没有明文 apiKey 抛 ExecutorError(1)', () => {
-  const plain = byId(PRIORITY, 'plain-plan'); // options 里没 apiKey
+test('buildPersonalProviderConfig: a provider without a plaintext apiKey throws ExecutorError(1)', () => {
+  const plain = byId(PRIORITY, 'plain-plan'); // no apiKey in options
   assert.throws(() => buildPersonalProviderConfig(plain), (err) => {
     assert.ok(err instanceof ExecutorError);
     assert.equal(err.exitCode, 1);
@@ -302,7 +302,7 @@ test('buildPersonalProviderConfig：provider 没有明文 apiKey 抛 ExecutorErr
   });
 });
 
-test('writePersonalProviderFile：临时目录里 provider.json 权限 0600，内容是个人文件 JSON，dispose 后目录不在且可重复调', { skip: process.platform === 'win32' && '验的是 POSIX 权限位' }, () => {
+test('writePersonalProviderFile: provider.json in a temp dir has mode 0600 and holds the personal-file JSON; after dispose the dir is gone and the call is repeatable', { skip: process.platform === 'win32' && 'this verifies POSIX permission bits' }, () => {
   const big = byId(buildRegistry(CONFIG), 'builtin:bigmodel-coding-plan');
   const { path: file, dispose } = writePersonalProviderFile(big);
   try {
@@ -316,12 +316,12 @@ test('writePersonalProviderFile：临时目录里 provider.json 权限 0600，�
   }
   assert.equal(existsSync(file), false);
   assert.equal(existsSync(path.dirname(file)), false);
-  assert.doesNotThrow(dispose); // 收场路径可能从多处进来
+  assert.doesNotThrow(dispose); // the wrap-up path can be entered from several places
 });
 
-// ---------- T6-C：账号型 coding plan 来源（credentials.json + 内置 provider 文件，2026-09-21） ----------
+// ---------- T6-C: the account-type coding plan source (credentials.json + builtin provider file, 2026-09-21) ----------
 
-/** 写一套账号型来源夹具：内置文件 + 加密 credentials.json + 一个还不存在的 legacy config.json 路径。 */
+/** Writes a set of account-source fixtures: a builtin file + an encrypted credentials.json + a not-yet-existing legacy config.json path. */
 async function writeAccountFixture({
   builtin = BUILTIN_PROVIDER_FIXTURE,
   family = 'bigmodel',
@@ -361,10 +361,10 @@ const ACCOUNT_KEYS = {
   plans: { individual: 'sk-acct-individual-x', team: 'sk-acct-team-x' },
 };
 
-test('buildAccountProviders：账号型元素形状——levels low/high/max、defaultLevel high、contextWindow、baseURL、label、apiKey 内联', () => {
+test('buildAccountProviders: the account entries\' shape — levels low/high/max, defaultLevel high, contextWindow, baseURL, label, inline apiKey', () => {
   const { providers, warnings } = buildAccountProviders(BUILTIN_PROVIDER_FIXTURE, ACCOUNT_KEYS);
   assert.deepEqual(warnings, []);
-  // 个人版在前、团队版在后，providerId 沿用内置文件里的 id
+  // individual first, team second; providerId reuses the id from the builtin file
   assert.deepEqual(
     providers.map((p) => p.providerId),
     ['account:bigmodel-individual-coding-plan', 'account:bigmodel-team-coding-plan'],
@@ -373,10 +373,10 @@ test('buildAccountProviders：账号型元素形状——levels low/high/max、d
   assert.equal(ind.apiFormat, 'anthropic-messages');
   assert.equal(ind.baseURL, 'https://open.bigmodel.cn/api/anthropic');
   assert.equal(ind.label, 'BigModel Individual Coding Plan');
-  assert.equal('kind' in ind, false); // 账号型没有 config.json 的 kind
+  assert.equal('kind' in ind, false); // account entries have no config.json kind
   assert.deepEqual(ind.apiKey, { source: 'inline', value: 'sk-acct-individual-x' });
   assert.deepEqual(ind.models.map((m) => m.modelId), ['GLM-5.3', 'GLM-5.3-Flash']);
-  // modelRules 忽略大小写：规则写 glm-5\.3，modelId 是 GLM-5.3（-Flash 也命中同一条）
+  // modelRules ignore case: the rule says glm-5\.3 while the modelId is GLM-5.3 (-Flash hits the same rule)
   for (const m of ind.models) {
     assert.equal(m.contextWindow, 1000000);
     assert.equal(m.maxOutputTokens, 128000);
@@ -387,15 +387,15 @@ test('buildAccountProviders：账号型元素形状——levels low/high/max、d
         { value: 'high', label: 'high' },
         { value: 'max', label: 'max' },
       ],
-      defaultLevel: 'high', // values 里有 high 就 high（真机 GLM 5.3 系默认 max，但档位表这么定）
+      defaultLevel: 'high', // high wins as soon as it is among the values (real machines default the GLM 5.3 family to max, but the tier table says high)
     });
   }
 });
 
-test('buildAccountProviders：多条 modelRules 命中时后面覆盖前面（浅合并 properties / optionSpecs）', () => {
+test('buildAccountProviders: when several modelRules hit, later ones override earlier ones (shallow merge of properties / optionSpecs)', () => {
   const builtin = structuredClone(BUILTIN_PROVIDER_FIXTURE);
   builtin.config.modelConfigRules.modelRules.push({
-    modelMatch: 'glm-5\\.3-flash', // 只覆盖 Flash；reasoningLevel 不在第二条里，保留第一条的
+    modelMatch: 'glm-5\\.3-flash', // overrides only Flash; reasoningLevel is not in the second rule, so the first rule's is kept
     config: { properties: { contextWindow: 42 }, optionSpecs: { maxOutputTokens: { max: 999 } } },
   });
   const { providers } = buildAccountProviders(builtin, ACCOUNT_KEYS);
@@ -404,10 +404,10 @@ test('buildAccountProviders：多条 modelRules 命中时后面覆盖前面（�
   assert.equal(flash.maxOutputTokens, 999);
   assert.deepEqual(flash.reasoning.levels.map((l) => l.value), ['low', 'high', 'max']);
   const glm = providers[0].models.find((m) => m.modelId === 'GLM-5.3');
-  assert.equal(glm.contextWindow, 1000000); // 不命中第二条的不受影响
+  assert.equal(glm.contextWindow, 1000000); // models not hitting the second rule are unaffected
 });
 
-test('buildAccountProviders：内置文件缺该 provider → 跳过并记 warnings，另一档照常生成', () => {
+test('buildAccountProviders: the builtin file lacks the provider → skip with a warning, the other tier is still generated', () => {
   const builtin = structuredClone(BUILTIN_PROVIDER_FIXTURE);
   builtin.config.providerConfigRules.providerRules = builtin.config.providerConfigRules.providerRules
     .filter((r) => r.providerId !== 'account:bigmodel-team-coding-plan');
@@ -417,7 +417,7 @@ test('buildAccountProviders：内置文件缺该 provider → 跳过并记 warni
   assert.match(warnings[0], /account:bigmodel-team-coding-plan/);
 });
 
-test('buildAccountProviders：builtinModelIds 为空 → 跳过并记 warning（后端 schema 要求每个 provider 至少一个模型）', () => {
+test('buildAccountProviders: empty builtinModelIds → skip with a warning (the backend schema requires at least one model per provider)', () => {
   const builtin = structuredClone(BUILTIN_PROVIDER_FIXTURE);
   builtin.config.providerConfigRules.providerRules[0].config.builtinModelIds = [];
   const { providers, warnings } = buildAccountProviders(builtin, ACCOUNT_KEYS);
@@ -426,11 +426,11 @@ test('buildAccountProviders：builtinModelIds 为空 → 跳过并记 warning（
   assert.match(warnings[0], /builtinModelIds/);
 });
 
-test('readProviderRegistry：两个来源都有 → 账号型在前、legacy 在后，sources 分开报各来源状态', async () => {
+test('readProviderRegistry: both sources present → account entries first, legacy after, with sources reporting each source\'s state separately', async () => {
   const fx = await writeAccountFixture();
   await writeFile(fx.legacyPath, JSON.stringify(CONFIG));
   const registry = readProviderRegistry(fx.legacyPath, fx.options);
-  assert.equal(registry.providers.length, 5); // 账号型 2 + legacy 3
+  assert.equal(registry.providers.length, 5); // 2 account + 3 legacy
   assert.equal(registry.providers[0].providerId, 'account:bigmodel-individual-coding-plan');
   assert.equal(registry.providers[1].providerId, 'account:bigmodel-team-coding-plan');
   assert.deepEqual(registry.sources.account, {
@@ -440,19 +440,19 @@ test('readProviderRegistry：两个来源都有 → 账号型在前、legacy 在
   assert.deepEqual(registry.warnings, []);
 });
 
-test('readProviderRegistry：只有账号型来源（config.json 不存在）也成表', async () => {
+test('readProviderRegistry: an account-only source (config.json missing) still builds a registry', async () => {
   const fx = await writeAccountFixture();
-  const registry = readProviderRegistry(fx.legacyPath, fx.options); // legacyPath 还没写，不存在
+  const registry = readProviderRegistry(fx.legacyPath, fx.options); // legacyPath was never written and does not exist
   assert.deepEqual(registry.providers.map((p) => p.providerId), [
     'account:bigmodel-individual-coding-plan',
     'account:bigmodel-team-coding-plan',
   ]);
   assert.equal(registry.sources.legacy.ok, false);
   assert.match(registry.sources.legacy.error, /zcode config not found/);
-  assert.ok(registry.warnings.some((w) => /config\.json/.test(w) || /zcode config/.test(w)), registry.warnings.join('；'));
+  assert.ok(registry.warnings.some((w) => /config\.json/.test(w) || /zcode config/.test(w)), registry.warnings.join('; '));
 });
 
-test('readProviderRegistry：credentials 在但内置文件不在 → 账号型来源记不可用，不抛（legacy 兜底）', async () => {
+test('readProviderRegistry: credentials present but the builtin file missing → the account source is recorded unavailable without throwing (legacy as the fallback)', async () => {
   const fx = await writeAccountFixture({ omitBuiltin: true });
   await writeFile(fx.legacyPath, JSON.stringify(CONFIG));
   const registry = readProviderRegistry(fx.legacyPath, fx.options);
@@ -461,7 +461,7 @@ test('readProviderRegistry：credentials 在但内置文件不在 → 账号型�
   assert.match(registry.sources.account.error, /builtin provider file/);
 });
 
-test('pickProvider：account 个人版 > account 团队版 > legacy coding-plan > start-plan > 其它（T6-C 新优先级）', () => {
+test('pickProvider: account individual > account team > legacy coding-plan > start-plan > others (new T6-C priority)', () => {
   const make = (ids) => ({ providers: ids.map((providerId) => ({ providerId })) });
   const all = make([
     'plain-provider',
@@ -471,13 +471,13 @@ test('pickProvider：account 个人版 > account 团队版 > legacy coding-plan 
     'account:bigmodel-individual-coding-plan',
   ]);
   assert.equal(pickProvider(all).providerId, 'account:bigmodel-individual-coding-plan');
-  // 去掉个人版 → 团队版赢
+  // drop individual → team wins
   assert.equal(pickProvider(make(all.providers.filter((p) => !p.providerId.includes('individual')).map((p) => p.providerId))).providerId, 'account:bigmodel-team-coding-plan');
-  // 去掉全部账号型 → legacy coding-plan 赢
+  // drop all account entries → legacy coding-plan wins
   assert.equal(pickProvider(make(all.providers.filter((p) => !p.providerId.startsWith('account:')).map((p) => p.providerId))).providerId, 'builtin:bigmodel-coding-plan');
 });
 
-test('pickProvider：preferredProvider 仍压过 account 个人版', () => {
+test('pickProvider: preferredProvider still outranks the account individual entry', () => {
   const registry = { providers: [
     { providerId: 'account:bigmodel-individual-coding-plan' },
     { providerId: 'plain-provider' },
@@ -485,9 +485,9 @@ test('pickProvider：preferredProvider 仍压过 account 个人版', () => {
   assert.equal(pickProvider(registry, { preferredProvider: 'plain-provider' }).providerId, 'plain-provider');
 });
 
-// ---------- T6-C-fix 第 1、2 条：内置文件定位只认注入的 env，绝不从 process.env 补 ----------
+// ---------- T6-C-fix items 1 and 2: builtin-file lookup trusts only the injected env and never backfills from process.env ----------
 
-test('readProviderRegistry：env 只给 ZCODE_BUILTIN_PROVIDER_CONFIG_FILE、ZCODE_BIN 指向不存在的路径（没装 App 的 CI）→ 账号型来源仍 ok', async () => {
+test('readProviderRegistry: env supplies only ZCODE_BUILTIN_PROVIDER_CONFIG_FILE and ZCODE_BIN points at a missing path (a CI with no App) → the account source is still ok', async () => {
   const fx = await writeAccountFixture();
   await writeFile(fx.legacyPath, JSON.stringify(CONFIG));
   const registry = readProviderRegistry(fx.legacyPath, {
@@ -495,7 +495,7 @@ test('readProviderRegistry：env 只给 ZCODE_BUILTIN_PROVIDER_CONFIG_FILE、ZCO
     env: {
       ZCODE_CREDENTIAL_SECRET: CREDENTIAL_TEST_SECRET,
       ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: fx.builtinPath,
-      ZCODE_BIN: '/nonexistent/zcode.cjs', // findZcode 不能抢跑：内置文件的环境变量已经指好了
+      ZCODE_BIN: '/nonexistent/zcode.cjs', // findZcode must not jump the gun: the builtin file's env var is already pointed correctly
     },
   });
   assert.equal(registry.sources.account.ok, true);
@@ -503,11 +503,11 @@ test('readProviderRegistry：env 只给 ZCODE_BUILTIN_PROVIDER_CONFIG_FILE、ZCO
   assert.deepEqual(registry.warnings, []);
 });
 
-test('readProviderRegistry：注入 env 里没有的变量绝不从 process.env 补（宿主的 ZCODE_BIN / 内置文件变量不掺和）', async () => {
+test('readProviderRegistry: variables absent from the injected env are never backfilled from process.env (the host\'s ZCODE_BIN / builtin-file vars must not meddle)', async () => {
   const fx = await writeAccountFixture();
   await writeFile(fx.legacyPath, JSON.stringify(CONFIG));
-  // 宿主环境放一个「看起来能用」的 ZCODE_BIN；注入 env 只给一个坏 ZCODE_BIN、不给内置文件变量。
-  // 实现若经 process.env 的解构默认值补内置文件变量，这里就会读到宿主文件而变成 ok
+  // the host environment gets a "seemingly usable" ZCODE_BIN; the injected env carries only a broken ZCODE_BIN and no builtin-file var.
+  // If the implementation backfilled the builtin-file var via a process.env destructuring default, it would read the host file here and turn ok
   const savedBin = process.env.ZCODE_BIN;
   const savedBuiltin = process.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE;
   process.env.ZCODE_BIN = fx.builtinPath;
@@ -521,8 +521,8 @@ test('readProviderRegistry：注入 env 里没有的变量绝不从 process.env 
       },
     });
     assert.equal(registry.sources.account.ok, false);
-    assert.match(registry.sources.account.error, /from-injected-env/); // 报的是注入的那个坏值
-    assert.ok(registry.warnings.some((w) => /from-injected-env/.test(w)), registry.warnings.join('；'));
+    assert.match(registry.sources.account.error, /from-injected-env/); // the reported value is the injected broken one
+    assert.ok(registry.warnings.some((w) => /from-injected-env/.test(w)), registry.warnings.join('; '));
   } finally {
     if (savedBin === undefined) delete process.env.ZCODE_BIN;
     else process.env.ZCODE_BIN = savedBin;
