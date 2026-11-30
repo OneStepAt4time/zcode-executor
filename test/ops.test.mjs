@@ -855,15 +855,17 @@ test('status recent tools: batch/result skipped, toolCallId reverse lookup, path
   });
   runBin(env.env, ['send', env.entry.id, '看最近工具', '--wait']);
   const out = JSON.parse(runBin(env.env, ['status', env.entry.id, '--tools', '5', '--json']).stdout);
+  // the summary is path.relative(cwd, …): the same relative path, spelled with the platform's own separators
+  const relPath = path.join('docs', 'deep', 'x.md');
   assert.deepEqual(out.tools, [
-    { toolName: 'Write', kind: 'scheduled', file: 'x.md', summary: 'docs/deep/x.md' },
-    { toolName: 'Write', kind: 'started', file: 'x.md', summary: 'docs/deep/x.md' },
-    { toolName: 'Write', kind: 'result', file: 'x.md', summary: 'docs/deep/x.md' }, // the result row has no toolName; it is recovered via toolCallId
+    { toolName: 'Write', kind: 'scheduled', file: 'x.md', summary: relPath },
+    { toolName: 'Write', kind: 'started', file: 'x.md', summary: relPath },
+    { toolName: 'Write', kind: 'result', file: 'x.md', summary: relPath }, // the result row has no toolName; it is recovered via toolCallId
     { toolName: 'Bash', kind: 'scheduled', file: null, summary: 'ls' }, // the batch row has no toolCallId and is skipped outright
   ]);
   const human = runBin(env.env, ['status', env.entry.id]);
   // the human-readable recent tools are deduplicated per call (SPEC-watch-pane B): Write's three rows are one call, and the summary gives the relative path
-  assert.match(human.stdout, /recent tools: Write\(docs\/deep\/x\.md\), Bash\(ls\)/);
+  assert.match(human.stdout, /recent tools: Write\(docs[\\/]deep[\\/]x\.md\), Bash\(ls\)/);
 });
 
 test('status recent tools: on 3.12+ the shape params sit in model.streaming\'s tool_call, and file and summary have values', async (t) => {
@@ -896,13 +898,14 @@ test('status recent tools: on 3.12+ the shape params sit in model.streaming\'s t
   assert.equal(env.entry.cwd, repoReal); // the script's absolute path and the registry cwd share a source, so the summary's relative path is trustworthy
   runBin(env.env, ['send', env.entry.id, '3.12 形状的活', '--wait']);
   const out = JSON.parse(runBin(env.env, ['status', env.entry.id, '--tools', '5', '--json']).stdout);
+  const relPath = path.join('docs', 'deep', 'x.md'); // relative to cwd, in the platform's own separators
   assert.deepEqual(out.tools, [
-    { toolName: 'Write', kind: 'scheduled', file: 'x.md', summary: 'docs/deep/x.md' },
-    { toolName: 'Write', kind: 'started', file: 'x.md', summary: 'docs/deep/x.md' },
-    { toolName: 'Write', kind: 'result', file: 'x.md', summary: 'docs/deep/x.md' },
+    { toolName: 'Write', kind: 'scheduled', file: 'x.md', summary: relPath },
+    { toolName: 'Write', kind: 'started', file: 'x.md', summary: relPath },
+    { toolName: 'Write', kind: 'result', file: 'x.md', summary: relPath },
   ]);
   const human = runBin(env.env, ['status', env.entry.id]);
-  assert.match(human.stdout, /recent tools: Write\(docs\/deep\/x\.md\)/);
+  assert.match(human.stdout, /recent tools: Write\(docs[\\/]deep[\\/]x\.md\)/);
 });
 
 test('list: pending rows end with "pending: <tool name>" (T2.8 item 3)', async (t) => {
