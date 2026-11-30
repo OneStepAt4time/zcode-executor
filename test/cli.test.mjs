@@ -1,6 +1,6 @@
-// bin/zcode-executor 的行为测试：doctor、models、new 三条子命令，全部对 test/mock-appserver.mjs 跑
-// （ZCODE_BIN 指向 mock，ZCODE_EXECUTOR_HOME 指向临时目录，ZCODE_CONFIG_PATH 注入 zcode 配置），
-// 不发 session/send，不花额度（3.12 起只有 doctor 握手：create deferred + close；models、new 纯本地）。
+// Behavior tests for bin/zcode-executor: the doctor, models and new subcommands, all run against test/mock-appserver.mjs
+// (ZCODE_BIN points at the mock, ZCODE_EXECUTOR_HOME at a temp dir, ZCODE_CONFIG_PATH injects the zcode config);
+// no session/send goes out, no quota is spent (since 3.12 only doctor shakes hands: create deferred + close; models and new are purely local).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chmod, mkdir, mkdtemp, readdir, symlink, writeFile, readFile, rm } from 'node:fs/promises';
@@ -21,8 +21,8 @@ test.after(async () => {
   for (const dir of dirs) await rm(dir, { recursive: true, force: true });
 });
 
-// 模拟本机 zcode 配置：两个启用的 provider（同名模型并存）+ 一个禁用的；
-// Flash 照真机带思考等级 variants（T2.2b 第 8 条）
+// Mimics a real machine's zcode config: two enabled providers (same-named models coexist) + one disabled;
+// Flash carries thinking-level variants like a real machine (T2.2b item 8)
 const ZCODE_CONFIG = {
   provider: {
     'builtin:bigmodel': {
@@ -45,7 +45,7 @@ const ZCODE_CONFIG = {
   },
 };
 
-// 写一份模拟本机的 zcode 配置，返回路径
+// Write a zcode config mimicking a real machine; returns its path
 async function writeZcodeConfig(config = ZCODE_CONFIG) {
   const configDir = await mkdtemp(path.join(os.tmpdir(), 'zcode-cli-zconfig-'));
   dirs.push(configDir);
@@ -54,10 +54,10 @@ async function writeZcodeConfig(config = ZCODE_CONFIG) {
   return configPath;
 }
 
-// 起 mock、准备家目录与 zcode 配置，spawnSync 跑 CLI；version 经 startMock 注入（T2.1b 第 11 条），
-// mock 环境变量整包用 ...mock.env（T6-C 起含 ZCODE_DATA_BASE_DIR / ZCODE_CREDENTIAL_SECRET，
-// credentials 选项写账号型凭据夹具）；noBuiltin 拿掉内置 provider 文件的环境变量——mock 旁边没有
-// ../config/provider/zcode-builtin.json，这就是「App 低于 3.12」在 doctor 眼里的样子
+// Starts the mock, prepares the home dir and zcode config, runs the CLI via spawnSync; version is injected by startMock (T2.1b item 11);
+// the mock env vars are spread wholesale via ...mock.env (since T6-C it includes ZCODE_DATA_BASE_DIR / ZCODE_CREDENTIAL_SECRET;
+// the credentials option writes the account-type credential fixture); noBuiltin removes the builtin provider file's env var —
+// there is no ../config/provider/zcode-builtin.json next to the mock, which is what "App below 3.12" looks like to doctor
 async function runCli(args, { version, configPath, zcodeConfig, executorConfig, credentials, noBuiltin = false } = {}) {
   const mock = await startMock({ version, credentials });
   dirs.push(mock.dir);
@@ -74,7 +74,7 @@ async function runCli(args, { version, configPath, zcodeConfig, executorConfig, 
     ZCODE_BIN: mock.zcodePath,
     ZCODE_EXECUTOR_HOME: home,
     ZCODE_CONFIG_PATH: zcodeConfigPath,
-    TMPDIR: home, // doctor 握手写的个人 provider 文件落在 os.tmpdir()，跟家目录一起被 after() 删掉
+    TMPDIR: home, // the personal provider file written by the doctor handshake lands in os.tmpdir() and is deleted together with the home dir by after()
     ...mock.env,
   };
   if (noBuiltin) delete env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE;
@@ -82,11 +82,11 @@ async function runCli(args, { version, configPath, zcodeConfig, executorConfig, 
   return { run, mock, zcodeConfigPath, recordPath: mock.env.MOCK_APPSERVER_RECORD };
 }
 
-// ---------- new（T2.2）----------
+// ---------- new (T2.2) ----------
 
-// 准备 new 的环境：家目录（config.json 里 allowedRoots 含 workParent）+ 白名单内的 git 仓库 +
-// 注入的 zcode 配置（不碰真机 ~/.zcode）。worktree:true 时用 git worktree add 造一个真 worktree；
-// script 透传给 mock 剧本
+// Prepares new's environment: home dir (allowedRoots in config.json includes workParent) + a git repo inside the
+// whitelist + the injected zcode config (the real machine's ~/.zcode is never touched). With worktree:true a real
+// worktree is created via git worktree add; script is passed through to the mock script
 async function setupNew({ worktree = false, script, zcodeConfig } = {}) {
   const mock = await startMock({ script });
   dirs.push(mock.dir);
@@ -121,22 +121,22 @@ function runNew({ mock, home, zcodeConfigPath }, args, extraEnv = {}) {
   return spawnSync(process.execPath, [BIN, 'new', ...args], { encoding: 'utf8', env, timeout: 60_000 });
 }
 
-test('new：白名单外退出码 2，stderr 列出允许的根目录', async () => {
+test('new: outside the whitelist exits 2, stderr lists the allowed roots', async () => {
   const env = await setupNew();
-  const outside = await mkdtemp(path.join(os.tmpdir(), 'zcode-outside-')); // 真实存在但不在白名单里
+  const outside = await mkdtemp(path.join(os.tmpdir(), 'zcode-outside-')); // really exists but is not whitelisted
   dirs.push(outside);
   const run = runNew(env, ['--cwd', outside]);
   assert.equal(run.status, 2, `stderr: ${run.stderr}`);
   assert.match(run.stderr, /not in the whitelist/);
   assert.match(run.stderr, /Allowed roots/);
   assert.ok(run.stderr.includes(env.workParent));
-  // 不存在的 cwd 是退出码 1（T2.2b 第 1 条：先查存在再查白名单）
+  // a missing cwd is exit code 1 (T2.2b item 1: existence is checked before the whitelist)
   const missing = runNew(env, ['--cwd', '/nonexistent/xyz']);
   assert.equal(missing.status, 1, missing.stderr);
   assert.match(missing.stderr, /cwd does not exist/);
 });
 
-test('new：白名单内通过，本地 id、sessionId 为 null、--json 与登记簿一致（D13）', async (t) => {
+test('new: inside the whitelist passes, local id, sessionId null, --json matches the registry (D13)', async (t) => {
   const env = await setupNew();
   t.after(() => {
     killAll(runnerPids);
@@ -145,50 +145,50 @@ test('new：白名单内通过，本地 id、sessionId 为 null、--json 与登�
   const run = runNew(env, ['--cwd', env.cwd, '--title', 't', '--json']);
   assert.equal(run.status, 0, `stderr: ${run.stderr}`);
   const entry = JSON.parse(run.stdout);
-  assert.match(entry.id, /^x_[0-9a-f]{8}$/); // 本地派单 id（D13）
-  assert.equal(entry.sessionId, null); // new 不建 zcode 会话
-  assert.equal(entry.cwd, realpathSync(env.cwd)); // 登记簿存 realpath 后的路径（T2.2b 第 1 条）
+  assert.match(entry.id, /^x_[0-9a-f]{8}$/); // local dispatch id (D13)
+  assert.equal(entry.sessionId, null); // new does not create a zcode session
+  assert.equal(entry.cwd, realpathSync(env.cwd)); // the registry stores the realpathed path (T2.2b item 1)
   assert.equal(entry.title, 't');
-  assert.equal(entry.provider, 'builtin:bigmodel-coding-plan'); // D6：无 preferred 时选 coding-plan
-  // 不给 --tier 时按规则落到 fast（3.12 没有 readState 的 current 可参考了）
+  assert.equal(entry.provider, 'builtin:bigmodel-coding-plan'); // D6: with no preferred provider, coding-plan is picked
+  // without --tier the rules land on fast (since 3.12 there is no readState current to consult)
   assert.equal(entry.modelId, 'GLM-5.3-Flash');
   assert.equal(entry.tier, 'fast');
-  assert.equal(entry.thoughtLevel, 'high'); // Flash 照真机带 low/high/max，登记给 runner 用（T2.2b 第 8 条）
+  assert.equal(entry.thoughtLevel, 'high'); // Flash carries low/high/max like a real machine, registered for the runner (T2.2b item 8)
   assert.equal(entry.lastOutcome, null);
   assert.deepEqual(entry.toolDenylist, null);
-  // mock 记录里没有 session/create：new 不再建会话（D13 用例）
+  // no session/create in the mock record: new no longer creates a session (D13 case)
   assert.equal(readRecord(env.recordPath).some((m) => m.method === 'session/create'), false);
-  // 与登记簿一致（键是本地 id）
+  // matches the registry (keyed by local id)
   const registry = JSON.parse(await readFile(path.join(env.home, 'sessions.json'), 'utf8'));
   assert.deepEqual(registry.sessions[entry.id], entry);
 });
 
-test('new：非 worktree 只警告不拒；worktree 时 isWorktree:true', async () => {
+test('new: a non-worktree only warns and is not refused; with a worktree isWorktree:true', async () => {
   const plain = await setupNew();
   const run = runNew(plain, ['--cwd', plain.cwd, '--json']);
   assert.equal(run.status, 0, `stderr: ${run.stderr}`);
   assert.match(run.stderr, /new: cwd is not a worktree; creating anyway/);
   assert.equal(JSON.parse(run.stdout).isWorktree, false);
-  assert.equal(JSON.parse(run.stdout).repoRoot, null, '非 worktree 不记原仓库：执行端改的就是它');
+  assert.equal(JSON.parse(run.stdout).repoRoot, null, 'a non-worktree records no original repo: the executor works on the cwd itself');
 
   const wt = await setupNew({ worktree: true });
   const runWt = runNew(wt, ['--cwd', wt.cwd, '--json']);
   assert.equal(runWt.status, 0, `stderr: ${runWt.stderr}`);
   assert.doesNotMatch(runWt.stderr, /not a worktree/);
   assert.equal(JSON.parse(runWt.stdout).isWorktree, true);
-  assert.equal(JSON.parse(runWt.stdout).repoRoot, realpathSync(path.join(wt.workParent, 'repo')), 'worktree 时记下原仓库根，闸门从这里读项目文档');
+  assert.equal(JSON.parse(runWt.stdout).repoRoot, realpathSync(path.join(wt.workParent, 'repo')), 'a worktree records the original repo root, from where the gate reads project docs');
 });
 
-test('new：父进程带着指向别的仓库的 GIT_DIR（git 钩子里）时，worktree 判断仍按 cwd 本身', async () => {
+test('new: when the parent process carries a GIT_DIR pointing at another repo (inside a git hook), the worktree judgment still follows the cwd itself', async (t) => {
   const other = await setupNew({ worktree: true });
   const hookEnv = { GIT_DIR: path.join(other.workParent, 'repo', '.git', 'worktrees', 'wt') };
 
-  const plainDir = path.join(other.workParent, 'plain'); // 白名单内、不是 git 仓库的普通目录
+  const plainDir = path.join(other.workParent, 'plain'); // inside the whitelist, an ordinary non-git directory
   await mkdir(plainDir);
   const run = runNew(other, ['--cwd', plainDir, '--json'], hookEnv);
   assert.equal(run.status, 0, `stderr: ${run.stderr}`);
-  assert.equal(JSON.parse(run.stdout).isWorktree, false, '普通目录不能被 GIT_DIR 说成别的仓库的 worktree');
-  assert.equal(JSON.parse(run.stdout).repoRoot, null, '闸门不能去别的仓库读项目文档');
+  assert.equal(JSON.parse(run.stdout).isWorktree, false, 'an ordinary directory must not be declared a worktree of another repo by GIT_DIR');
+  assert.equal(JSON.parse(run.stdout).repoRoot, null, 'the gate must not read project docs from another repo');
 
   const wt = await setupNew({ worktree: true });
   const runWt = runNew(wt, ['--cwd', wt.cwd, '--json'], hookEnv);
@@ -197,7 +197,7 @@ test('new：父进程带着指向别的仓库的 GIT_DIR（git 钩子里）时�
   assert.equal(JSON.parse(runWt.stdout).repoRoot, realpathSync(path.join(wt.workParent, 'repo')));
 });
 
-test('new：--tier fast 选 flash，--tier strong 选非 flash', async () => {
+test('new: --tier fast picks flash, --tier strong picks non-flash', async () => {
   const env = await setupNew();
   const fast = runNew(env, ['--cwd', env.cwd, '--tier', 'fast', '--json']);
   assert.equal(fast.status, 0, `stderr: ${fast.stderr}`);
@@ -207,19 +207,19 @@ test('new：--tier fast 选 flash，--tier strong 选非 flash', async () => {
   assert.equal(JSON.parse(strong.stdout).modelId, 'GLM-5.3');
 });
 
-test('new：--thought 显式不合法 → 退 2 并列出档位；合法则登记给 runner（D13）', async () => {
+test('new: an explicitly invalid --thought exits 2 and lists the levels; a valid one is registered for the runner (D13)', async () => {
   const env = await setupNew();
   const ok = runNew(env, ['--cwd', env.cwd, '--tier', 'strong', '--thought', 'max', '--json']);
   assert.equal(ok.status, 0, `stderr: ${ok.stderr}`);
-  assert.equal(JSON.parse(ok.stdout).thoughtLevel, 'max'); // 登记簿记录，create 由 runner 发起
+  assert.equal(JSON.parse(ok.stdout).thoughtLevel, 'max'); // registered in the registry; create is issued by the runner
 
   const bad = runNew(env, ['--cwd', env.cwd, '--tier', 'strong', '--thought', 'nope']);
   assert.equal(bad.status, 2, `stderr: ${bad.stderr}`);
   assert.match(bad.stderr, /nope/);
-  assert.match(bad.stderr, /low, high, max/); // 列出合法档位
+  assert.match(bad.stderr, /low, high, max/); // the legal levels are listed
 });
 
-test('new：模型没有 high 时登记 thoughtLevel 为 null，runner 建会话时再按模型默认档回落（见 run.test）', async () => {
+test('new: when the model has no high, thoughtLevel is registered as null and the runner falls back to the model default when creating the session (see run.test)', async () => {
   const env = await setupNew({
     zcodeConfig: {
       provider: {
@@ -233,17 +233,17 @@ test('new：模型没有 high 时登记 thoughtLevel 为 null，runner 建会话
   });
   const run = runNew(env, ['--cwd', env.cwd, '--tier', 'strong', '--json']);
   assert.equal(run.status, 0, `stderr: ${run.stderr}`);
-  assert.equal(JSON.parse(run.stdout).thoughtLevel, null); // 档位里没有 high：登记为 null
+  assert.equal(JSON.parse(run.stdout).thoughtLevel, null); // high is not among the levels: registered as null
 });
 
-test('new：--deny 空格分隔成数组登记（create 由 runner 带下去，见 run.test D13 用例）', async () => {
+test('new: --deny splits on spaces into the registered array (carried down by create; see the run.test D13 case)', async () => {
   const env = await setupNew();
   const run = runNew(env, ['--cwd', env.cwd, '--deny', 'WebSearch Bash', '--json']);
   assert.equal(run.status, 0, `stderr: ${run.stderr}`);
   assert.deepEqual(JSON.parse(run.stdout).toolDenylist, ['WebSearch', 'Bash']);
 });
 
-test('new：不建 zcode 会话（D13），3.12 起模型清单本地算——根本不起子进程', async (t) => {
+test('new: no zcode session is created (D13); since 3.12 the model list is computed locally — no subprocess at all', async (t) => {
   const env = await setupNew();
   t.after(() => {
     killAll(runnerPids);
@@ -251,10 +251,10 @@ test('new：不建 zcode 会话（D13），3.12 起模型清单本地算——�
   });
   const run = runNew(env, ['--cwd', env.cwd, '--tier', 'fast', '--json']);
   assert.equal(run.status, 0, `stderr: ${run.stderr}`);
-  assert.deepEqual(readRecord(env.recordPath), []); // 没有 create、没有 send，mock 没被起过
+  assert.deepEqual(readRecord(env.recordPath), []); // no create, no send: the mock was never started
 });
 
-test('new：两次 new 登记簿两条', async () => {
+test('new: two new calls leave two entries in the registry', async () => {
   const env = await setupNew();
   const a = runNew(env, ['--cwd', env.cwd, '--title', '第一单', '--json']);
   const b = runNew(env, ['--cwd', env.cwd, '--title', '第二单', '--json']);
@@ -268,24 +268,25 @@ test('new：两次 new 登记簿两条', async () => {
   );
 });
 
-test('new：--provider 不存在退出码 2（显式指定不静默回落）', async () => {
+test('new: a nonexistent --provider exits 2 (an explicit choice never falls back silently)', async () => {
   const env = await setupNew();
   const run = runNew(env, ['--cwd', env.cwd, '--provider', 'no-such-plan']);
   assert.equal(run.status, 2, `stderr: ${run.stderr}`);
   assert.match(run.stderr, /no-such-plan/);
 });
 
-test('new：人读输出一行本地 id 开头（D13）', async () => {
+test('new: the human-readable output starts with one line carrying the local id (D13)', async () => {
   const env = await setupNew();
   const run = runNew(env, ['--cwd', env.cwd, '--title', 't']);
   assert.equal(run.status, 0, `stderr: ${run.stderr}`);
   assert.match(run.stdout.trim(), /^new: x_[0-9a-f]{8} \S+\/\S+ thinking \S+ \S/);
 });
 
-// ---------- repo（所属仓库，SPEC-watch-pane C）----------
+// ---------- repo (the owning repo, SPEC-watch-pane C) ----------
 
-// 手写登记簿起环境：list/status 只读登记簿与 runs/，不起 mock、不碰 zcode。
-// 返回的 run() 对同一个 home 跑任意子命令，方便 list 与 status 对照断言
+// Builds the environment from a hand-written registry: list/status only read the registry and runs/, no mock is
+// started and zcode is never touched. The returned run() runs any subcommand against the same home, so list and
+// status can be asserted side by side
 async function setupRegistry(entries) {
   const home = await mkdtemp(path.join(os.tmpdir(), 'zcode-repo-home-'));
   dirs.push(home);
@@ -297,7 +298,7 @@ async function setupRegistry(entries) {
   };
 }
 
-// git init + 一个空提交（worktree add 要有 HEAD），返回 realpath 后的仓库根（macOS /var → /private/var）
+// git init + one empty commit (worktree add needs a HEAD); returns the realpathed repo root (macOS /var → /private/var)
 function initRepo(workParent, name) {
   const repo = path.join(workParent, name);
   execFileSync('git', ['init', '--quiet', repo]);
@@ -305,34 +306,34 @@ function initRepo(workParent, name) {
   return realpathSync(repo);
 }
 
-test('list/status --json 的 repo：登记簿带 repoRoot 时直接用它，cwd 不存在也照给', async () => {
+test('the repo of list/status --json: when the registry carries repoRoot it is used as-is, even if the cwd is gone', async () => {
   const entry = { id: 'x_00000001', sessionId: null, title: 't', cwd: '/nonexistent/wt', repoRoot: '/nonexistent/main-repo' };
   const { run } = await setupRegistry([entry]);
   const listed = JSON.parse(run(['list', '--json']).stdout);
-  assert.equal(listed.sessions[0].repo, '/nonexistent/main-repo'); // realpath 失败（目录没了）原样返回
+  assert.equal(listed.sessions[0].repo, '/nonexistent/main-repo'); // realpath fails (the dir is gone) and the value is returned verbatim
   const status = JSON.parse(run(['status', 'x_00000001', '--json']).stdout);
   assert.equal(status.repo, '/nonexistent/main-repo');
 });
 
-test('list --json 的 repo：repoRoot 是指向主仓库的符号链接时给真实路径（与 hello 同口径）', async (t) => {
+test('the repo of list --json: when repoRoot is a symlink to the main repo, the real path is given (same standard as hello)', async (t) => {
   const workParent = await mkdtemp(path.join(os.tmpdir(), 'zcode-repo-root-'));
   dirs.push(workParent);
   const main = initRepo(workParent, 'repo');
   const link = path.join(workParent, 'root-link');
-  await symlink(main, link); // new 写 repoRoot 时没转真实路径：repoOf 里补一道 realpath
+  await symlink(main, link); // new did not realpath repoRoot when writing it: repoOf adds a realpath pass
   const entry = { id: 'x_00000001', sessionId: null, title: 't', cwd: null, repoRoot: link };
   const { run } = await setupRegistry([entry]);
   const listed = JSON.parse(run(['list', '--json']).stdout);
   assert.equal(listed.sessions[0].repo, main);
 });
 
-test('list/status --json 的 repo：cwd 是真 worktree 且登记簿没有 repoRoot 时，给主仓库根', async (t) => {
+test('the repo of list/status --json: when the cwd is a real worktree and the registry has no repoRoot, the main repo root is given', async (t) => {
   const workParent = await mkdtemp(path.join(os.tmpdir(), 'zcode-repo-work-'));
   dirs.push(workParent);
   const main = initRepo(workParent, 'repo');
   const wt = path.join(workParent, 'wt');
   execFileSync('git', ['-C', main, 'worktree', 'add', '--quiet', wt]);
-  const entry = { id: 'x_00000002', sessionId: null, title: 't', cwd: realpathSync(wt) }; // 刻意没有 repoRoot 键
+  const entry = { id: 'x_00000002', sessionId: null, title: 't', cwd: realpathSync(wt) }; // deliberately without a repoRoot key
   const { run } = await setupRegistry([entry]);
   const listed = JSON.parse(run(['list', '--json']).stdout);
   assert.equal(listed.sessions[0].repo, main);
@@ -340,7 +341,7 @@ test('list/status --json 的 repo：cwd 是真 worktree 且登记簿没有 repoR
   assert.equal(status.repo, main);
 });
 
-test('worktreeStatus：cwd 就是主仓库时 repo 是它自己，repoRoot 仍为 null', async (t) => {
+test('worktreeStatus: when the cwd is the main repo itself, repo is that same path and repoRoot stays null', async (t) => {
   const workParent = await mkdtemp(path.join(os.tmpdir(), 'zcode-repo-main-'));
   dirs.push(workParent);
   const main = initRepo(workParent, 'repo');
@@ -351,17 +352,17 @@ test('worktreeStatus：cwd 就是主仓库时 repo 是它自己，repoRoot 仍�
   assert.equal(JSON.parse(run(['status', 'x_00000003', '--json']).stdout).repo, main);
 });
 
-test('worktreeStatus：cwd 是指向主仓库的符号链接时，repo 取真实路径', async (t) => {
+test('worktreeStatus: when the cwd is a symlink to the main repo, repo takes the real path', async (t) => {
   const workParent = await mkdtemp(path.join(os.tmpdir(), 'zcode-repo-link-'));
   dirs.push(workParent);
   const main = initRepo(workParent, 'repo');
   const link = path.join(workParent, 'link');
-  await symlink(main, link); // git 对主仓库给相对路径 .git，拼出来是链接路径，repo 必须 realpath
+  await symlink(main, link); // git gives a relative .git path for the main repo, so the joined path is the link path; repo must be realpathed
   assert.deepEqual(worktreeStatus(link), { isWorktree: false, repoRoot: null, repo: main });
 });
 
-test('list/status --json 的 repo：cwd 不是 git 仓库或已不存在时为 null，命令照常退出码 0', async (t) => {
-  const plain = await mkdtemp(path.join(os.tmpdir(), 'zcode-repo-plain-')); // 存在但不是 git 仓库
+test('the repo of list/status --json: null when the cwd is not a git repo or no longer exists, and the command still exits 0', async (t) => {
+  const plain = await mkdtemp(path.join(os.tmpdir(), 'zcode-repo-plain-')); // exists but is not a git repo
   dirs.push(plain);
   const entries = [
     { id: 'x_00000004', sessionId: null, title: '非仓库', cwd: plain },
@@ -376,20 +377,20 @@ test('list/status --json 的 repo：cwd 不是 git 仓库或已不存在时为 n
   assert.equal(JSON.parse(status.stdout).repo, null);
 });
 
-test('doctor：找不到内置 provider 文件（App 低于 3.12）→ 退出码 1，--json zcode.ok=false，③ 跳过', async () => {
+test('doctor: the builtin provider file is missing (App below 3.12) → exit code 1, --json zcode.ok=false, ③ skipped', async () => {
   const { run } = await runCli(['doctor', '--json'], { noBuiltin: true });
   assert.equal(run.status, 1, `stderr: ${run.stderr}`);
   const out = JSON.parse(run.stdout);
   assert.equal(out.ok, false);
   assert.equal(out.zcode.ok, false);
-  assert.equal(out.zcode.version, '0.16.5'); // 版本照样拿到——它区分不了 3.11 和 3.12
+  assert.equal(out.zcode.version, '0.16.5'); // the version is still obtained — it cannot tell 3.11 from 3.12
   assert.equal(out.zcode.builtinConfigPath, null);
   assert.equal(out.handshake.skipped, true);
   assert.match(run.stderr, /3\.12/);
   assert.match(run.stderr, /ZCODE_BUILTIN_PROVIDER_CONFIG_FILE/);
 });
 
-test('doctor：正常 → 退出码 0，--json 里有内置文件、apiKey 在场、provider 与 tiers、config.sources', async () => {
+test('doctor: healthy → exit code 0, --json carries the builtin file, apiKey present, providers and tiers, config.sources', async () => {
   const { run, mock, zcodeConfigPath } = await runCli(['doctor', '--json']);
   assert.equal(run.status, 0, `stderr: ${run.stderr}`);
   const out = JSON.parse(run.stdout);
@@ -397,30 +398,30 @@ test('doctor：正常 → 退出码 0，--json 里有内置文件、apiKey 在�
   assert.equal(out.zcode.ok, true);
   assert.equal(out.zcode.version, '0.16.5');
   assert.equal(out.zcode.builtinConfigPath, mock.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE);
-  assert.equal(out.zcode.minVersion, 'App ≥ 3.12.2'); // 字段保留（--json 只加不删），值改成说明性的
+  assert.equal(out.zcode.minVersion, 'App ≥ 3.12.2'); // the field is kept (--json only adds, never deletes); the value became informational
   assert.equal(out.config.ok, true);
-  assert.equal(out.config.providerCount, 2); // 禁用的 provider 被过滤（夹具没写 credentials.json，账号型来源 0 个）
+  assert.equal(out.config.providerCount, 2); // disabled providers are filtered out (the fixture writes no credentials.json, so the account source has 0)
   assert.equal(out.config.path, zcodeConfigPath);
   assert.equal(out.config.apiKeyPresent, true);
-  // T6-C：sources 照 registry 报两个来源的状态（没写凭据夹具 = 未登录）
+  // T6-C: sources report the state of both sources per the registry (no credential fixture = not logged in)
   assert.equal(out.config.sources.account.missing, true);
   assert.equal(out.config.sources.account.ok, false);
   assert.equal(out.config.sources.legacy.ok, true);
   assert.equal(out.config.sources.legacy.providerCount, 2);
   assert.equal(out.handshake.ok, true);
-  assert.equal(out.handshake.providerId, 'builtin:bigmodel-coding-plan'); // D6 优先级选中 coding-plan
+  assert.equal(out.handshake.providerId, 'builtin:bigmodel-coding-plan'); // D6 priority picks coding-plan
   assert.deepEqual(out.handshake.tiers.fast, {
     providerId: 'builtin:bigmodel-coding-plan',
     modelId: 'GLM-5.3-Flash',
     label: 'GLM 5.3 Flash',
   });
   assert.equal(out.handshake.tiers.strong.modelId, 'GLM-5.3');
-  // registry.warnings 并进来了：只有一条「credentials.json 不存在」的未登录提醒
+  // registry.warnings are folded in: the only one is the not-logged-in reminder that credentials.json does not exist
   assert.equal(out.handshake.warnings.length, 1);
   assert.match(out.handshake.warnings[0], /credentials\.json does not exist/);
 });
 
-test('doctor：配置 review.jev.apiKey 时只报告已配置与新 runner 使用 Jev，不泄漏密钥', async () => {
+test('doctor: with review.jev.apiKey configured, it only reports configured-and-used-by-new-runners and never leaks the key', async () => {
   const secret = 'jev_doctor_secret_never_print';
   const { run, recordPath } = await runCli(['doctor', '--json'], {
     executorConfig: { review: { jev: { apiKey: secret } } },
@@ -441,7 +442,7 @@ test('doctor：配置 review.jev.apiKey 时只报告已配置与新 runner 使�
   assert.equal(`${plain.run.stdout}${plain.run.stderr}`.includes(secret), false);
 });
 
-test('doctor：未配置 Jev key 时报告新 runner 使用 ZCode 快筛', async () => {
+test('doctor: with no Jev key configured, it reports that new runners use the ZCode fast review', async () => {
   const { run } = await runCli(['doctor', '--json']);
   assert.equal(run.status, 0, `stderr: ${run.stderr}`);
   assert.deepEqual(JSON.parse(run.stdout).review, {
@@ -452,7 +453,7 @@ test('doctor：未配置 Jev key 时报告新 runner 使用 ZCode 快筛', async
   });
 });
 
-test('doctor：review.enabled:false 报模型审批关闭，不误报会使用 Jev', async () => {
+test('doctor: review.enabled:false reports model review disabled and does not claim Jev will be used', async () => {
   const secret = 'jev_disabled_secret_never_print';
   const jsonRun = await runCli(['doctor', '--json'], {
     executorConfig: { review: { enabled: false, jev: { apiKey: secret } } },
@@ -475,7 +476,7 @@ test('doctor：review.enabled:false 报模型审批关闭，不误报会使用 J
   assert.equal(`${plain.run.stdout}${plain.run.stderr}`.includes(secret), false);
 });
 
-test('doctor：插件配置错误时审批链不可确定，不虚报 ZCode', async () => {
+test('doctor: with a broken plugin config the review chain is undecidable and ZCode is not claimed', async () => {
   const { run } = await runCli(['doctor', '--json'], {
     executorConfig: { review: { jev: { apiKey: 123 } } },
   });
@@ -485,11 +486,11 @@ test('doctor：插件配置错误时审批链不可确定，不虚报 ZCode', as
   });
 });
 
-test('doctor：人读输出——① 一行、② 账号型与 config.json 两行加选中一行、③④⑤ 各一行', async () => {
+test('doctor: human-readable output — ① one line, ② two lines (account source and config.json) plus the picked line, ③④⑤ one each', async () => {
   const { run, mock } = await runCli(['doctor']);
   assert.equal(run.status, 0, `stderr: ${run.stderr}`);
   const lines = run.stdout.split('\n').filter((l) => l.trim());
-  assert.equal(lines.length, 7); // T6-C 起 ② 拆成账号型 + config.json 两行，选中单独一行；OP3 加 ⑤ 闲时一行
+  assert.equal(lines.length, 7); // since T6-C ② splits into account + config.json lines with the picked line separate; OP3 added the ⑤ off-peak line
   assert.match(lines[0], /doctor ① zcode: version 0\.16\.5, builtin provider file /);
   assert.ok(lines[0].includes(mock.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE), lines[0]);
   assert.match(lines[1], /doctor ② account coding plan: not logged in \(credentials\.json does not exist\)/);
@@ -497,10 +498,10 @@ test('doctor：人读输出——① 一行、② 账号型与 config.json 两�
   assert.match(lines[3], /doctor ② picked builtin:bigmodel-coding-plan \(apiKey present\)/);
   assert.match(lines[4], /doctor ③ handshake: picked builtin:bigmodel-coding-plan/);
   assert.match(lines[5], /doctor ④ model review: enabled, newly started runners will use ZCode fast review/);
-  assert.match(lines[6], /doctor ⑤ off-peak: not applicable \(No ZCode credentials file found/); // 夹具没登录，不碰闲时服务器
+  assert.match(lines[6], /doctor ⑤ off-peak: not applicable \(No ZCode credentials file found/); // the fixture is not logged in; the off-peak server is never touched
 });
 
-test('doctor：选中的 provider 没有明文 apiKey → ② 先报「apiKey 不在」，③ 失败，退出码 1（断粮预警）', async () => {
+test('doctor: the picked provider has no plaintext apiKey → ② reports it missing first, ③ fails, exit code 1 (out-of-supply warning)', async () => {
   const { run } = await runCli(['doctor', '--json'], {
     zcodeConfig: {
       provider: {
@@ -510,13 +511,13 @@ test('doctor：选中的 provider 没有明文 apiKey → ② 先报「apiKey �
   });
   assert.equal(run.status, 1, `stderr: ${run.stderr}`);
   const out = JSON.parse(run.stdout);
-  assert.equal(out.config.ok, true); // 文件本身读得到
+  assert.equal(out.config.ok, true); // the file itself is readable
   assert.equal(out.config.apiKeyPresent, false);
   assert.equal(out.handshake.ok, false);
   assert.match(run.stderr, /no plaintext apiKey/);
 });
 
-test('doctor：zcode config 读不到 → 退出码 1，stderr 报路径，第三步跳过', async () => {
+test('doctor: the zcode config cannot be read → exit code 1, stderr names the path, the third step is skipped', async () => {
   const missing = path.join(os.tmpdir(), `zcode-nonexistent-${Date.now()}.json`);
   const { run } = await runCli(['doctor', '--json'], { configPath: missing });
   assert.equal(run.status, 1, `stderr: ${run.stderr}`);
@@ -527,26 +528,26 @@ test('doctor：zcode config 读不到 → 退出码 1，stderr 报路径，第�
   assert.match(run.stderr, /nonexistent/);
 });
 
-// ---------- T6-C：账号型 coding plan 来源（2026-09-21） ----------
+// ---------- T6-C: the account-type coding plan source (2026-09-21) ----------
 
-test('doctor：只有 credentials.json、没有 config.json → ② 报已登录、③ 握手成功，--json 有 config.sources，输出不含账号 key', async () => {
+test('doctor: credentials.json only, no config.json → ② reports logged in, ③ the handshake succeeds, --json has config.sources, and no account key appears in the output', async () => {
   const missingConfig = path.join(os.tmpdir(), `zcode-no-config-${Date.now()}.json`);
   const { run, mock } = await runCli(['doctor', '--json'], { configPath: missingConfig, credentials: {} });
   assert.equal(run.status, 0, `stderr: ${run.stderr}`);
   const out = JSON.parse(run.stdout);
   assert.equal(out.ok, true);
-  assert.equal(out.config.ok, true); // 账号型来源可用就够了，legacy 缺失不再拦
-  assert.equal(out.config.providerCount, 2); // 个人版 + 团队版
+  assert.equal(out.config.ok, true); // the account source being usable is enough; a missing legacy source no longer blocks
+  assert.equal(out.config.providerCount, 2); // individual + team
   assert.equal(out.config.apiKeyPresent, true);
   assert.deepEqual(out.config.sources.account, {
     ok: true, providerCount: 2, error: null, missing: false, family: 'bigmodel', plans: ['individual', 'team'],
   });
   assert.equal(out.config.sources.legacy.ok, false);
   assert.equal(out.handshake.ok, true);
-  assert.equal(out.handshake.providerId, 'account:bigmodel-individual-coding-plan'); // T6-C 优先级
+  assert.equal(out.handshake.providerId, 'account:bigmodel-individual-coding-plan'); // T6-C priority
   assert.equal(out.handshake.tiers.fast.modelId, 'GLM-5.3-Flash');
   assert.equal(out.handshake.tiers.strong.modelId, 'GLM-5.3');
-  // key 的值不进任何输出（RULES §8）
+  // the key values never enter any output (RULES §8)
   for (const key of Object.values(mock.accountKeys)) {
     assert.equal(run.stdout.includes(key), false);
     assert.equal(run.stderr.includes(key), false);
@@ -564,17 +565,17 @@ test('doctor：只有 credentials.json、没有 config.json → ② 报已登录
   }
 });
 
-test('models：并列出 account:bigmodel-individual-coding-plan，账号型与 legacy 并存时选中账号型', async () => {
+test('models: account:bigmodel-individual-coding-plan is listed too, and the account source wins when it coexists with legacy', async () => {
   const { run } = await runCli(['models', '--json'], { credentials: {} });
   assert.equal(run.status, 0, `stderr: ${run.stderr}`);
   const out = JSON.parse(run.stdout);
   assert.equal(out.selectedProvider, 'account:bigmodel-individual-coding-plan');
   const account = out.providers.find((p) => p.providerId === 'account:bigmodel-individual-coding-plan');
-  assert.ok(account, '账号型 provider 要列出来');
+  assert.ok(account, 'the account-type provider must be listed');
   assert.equal(account.selected, true);
   assert.deepEqual(account.models.map((m) => m.modelId).sort(), ['GLM-5.3', 'GLM-5.3-Flash']);
   assert.deepEqual(account.models[0].thoughtLevels, ['low', 'high', 'max']);
-  assert.equal(out.providers.some((p) => p.providerId === 'builtin:bigmodel-coding-plan'), true); // legacy 也在
+  assert.equal(out.providers.some((p) => p.providerId === 'builtin:bigmodel-coding-plan'), true); // legacy is listed too
   assert.equal(out.providers.some((p) => p.providerId === 'account:bigmodel-team-coding-plan'), true);
 
   const plain = await runCli(['models'], { credentials: {} });
@@ -582,7 +583,7 @@ test('models：并列出 account:bigmodel-individual-coding-plan，账号型与 
   assert.match(plain.run.stdout, /account:bigmodel-individual-coding-plan ✓/);
 });
 
-test('models：--json 含每个模型的 tier，coding-plan 的 provider 标 selected', async () => {
+test('models: --json carries each model\'s tier, and the coding-plan provider is marked selected', async () => {
   const { run } = await runCli(['models', '--json']);
   assert.equal(run.status, 0, `stderr: ${run.stderr}`);
   const out = JSON.parse(run.stdout);
@@ -597,20 +598,20 @@ test('models：--json 含每个模型的 tier，coding-plan 的 provider 标 sel
   assert.deepEqual(strong.thoughtLevels, ['low', 'high', 'max']);
   const flash = plan.models.find((m) => m.modelId === 'GLM-5.3-Flash');
   assert.deepEqual(flash.tier, 'fast');
-  assert.deepEqual(flash.thoughtLevels, ['low', 'high', 'max']); // Flash 照真机带思考等级（T2.2b 第 8 条）
+  assert.deepEqual(flash.thoughtLevels, ['low', 'high', 'max']); // Flash carries thinking levels like a real machine (T2.2b item 8)
   assert.equal(strong.disabledReason, null);
 });
 
-test('models：人读输出分组列出，选中的 provider 带 ✓，模型带 ★ 标记', async () => {
+test('models: the human-readable output lists groups, the selected provider gets ✓, models get the ★ marker', async () => {
   const { run } = await runCli(['models']);
   assert.equal(run.status, 0, `stderr: ${run.stderr}`);
   assert.match(run.stdout, /builtin:bigmodel-coding-plan ✓/);
   assert.match(run.stdout, /builtin:bigmodel\n/);
   assert.match(run.stdout, /★fast\s+GLM-5\.3-Flash/);
-  assert.match(run.stdout, /★strong\s+GLM-5\.3\s+GLM 5\.3\s+思考等级: low\/high\/max/);
+  assert.match(run.stdout, /★strong\s+GLM-5\.3\s+GLM 5\.3\s+thinking levels: low\/high\/max/);
 });
 
-test('doctor 与 models 零 token：doctor 只有 deferred create + close，models 不起子进程（评审 T2.1b 第 5 条）', async () => {
+test('doctor and models spend zero tokens: doctor only does a deferred create + close, models starts no subprocess (review T2.1b item 5)', async () => {
   const a = await runCli(['doctor', '--json']);
   assert.equal(a.run.status, 0, `stderr: ${a.run.stderr}`);
   const doctorRecord = readRecord(a.recordPath);
@@ -619,19 +620,19 @@ test('doctor 与 models 零 token：doctor 只有 deferred create + close，mode
   assert.equal(doctorRecord.some((m) => m.method === 'session/send'), false);
   const b = await runCli(['models', '--json']);
   assert.equal(b.run.status, 0, `stderr: ${b.run.stderr}`);
-  assert.deepEqual(readRecord(b.recordPath), []); // models 纯本地：连 mock 都没起
+  assert.deepEqual(readRecord(b.recordPath), []); // models is purely local: not even the mock starts
 });
 
-test('未知子命令：退出码 1 并列出可用命令', () => {
+test('unknown subcommand: exit code 1 and the available commands are listed', () => {
   const run = spawnSync(process.execPath, [BIN, 'bogus'], { encoding: 'utf8' });
   assert.equal(run.status, 1);
-  assert.match(run.stderr, /不认识的命令 bogus/);
-  assert.match(run.stderr, /doctor、models/);
+  assert.match(run.stderr, /unknown command bogus/);
+  assert.match(run.stderr, /doctor, models/);
 });
 
-// ---------- T2.2b：白名单 realpath、并发登记簿、参数校验 ----------
+// ---------- T2.2b: whitelist realpath, concurrent registry writes, argument validation ----------
 
-test('new：兄弟目录不误伤——<parent>/x 在白名单，<parent>/x-evil 退出码 2', async () => {
+test('new: sibling directories are not caught in the net — <parent>/x is whitelisted, <parent>/x-evil exits 2', async () => {
   const mock = await startMock({});
   dirs.push(mock.dir);
   const home = await mkdtemp(path.join(os.tmpdir(), 'zcode-t22b-home-'));
@@ -646,13 +647,13 @@ test('new：兄弟目录不误伤——<parent>/x 在白名单，<parent>/x-evil
   await writeFile(path.join(home, 'config.json'), JSON.stringify({ allowedRoots: [path.join(parent, 'x')] }));
   const env = { ...process.env, ZCODE_BIN: mock.zcodePath, ZCODE_EXECUTOR_HOME: home, ZCODE_CONFIG_PATH: await writeZcodeConfig(), ...mock.env };
   const good = spawnSync(process.execPath, [BIN, 'new', '--cwd', path.join(parent, 'x'), '--json'], { encoding: 'utf8', env, timeout: 60_000 });
-  assert.equal(good.status, 0, good.stderr); // <parent>/x 本身放行
+  assert.equal(good.status, 0, good.stderr); // <parent>/x itself passes
   const evil = spawnSync(process.execPath, [BIN, 'new', '--cwd', path.join(parent, 'x-evil'), '--json'], { encoding: 'utf8', env, timeout: 60_000 });
-  assert.equal(evil.status, 2, evil.stderr); // 前缀相同但没有分隔符边界：拒
+  assert.equal(evil.status, 2, evil.stderr); // same prefix but no separator boundary: refused
   assert.match(evil.stderr, /not in the whitelist/);
 });
 
-test('new：白名单内的符号链接解析到外部 → 退出码 2（评审 T2.2b 第 2 条）', async () => {
+test('new: a symlink inside the whitelist resolving outside → exit code 2 (review T2.2b item 2)', async () => {
   const mock = await startMock({});
   dirs.push(mock.dir);
   const home = await mkdtemp(path.join(os.tmpdir(), 'zcode-t22b-home-'));
@@ -663,30 +664,30 @@ test('new：白名单内的符号链接解析到外部 → 退出码 2（评审 
   dirs.push(outside);
   execFileSync('git', ['init', '--quiet', path.join(outside, 'repo')]);
   const link = path.join(workParent, 'link');
-  await symlink(outside, link); // 白名单里放一个指向外部仓库的符号链接
+  await symlink(outside, link); // put a symlink to an outside repo inside the whitelist
   await writeFile(path.join(home, 'config.json'), JSON.stringify({ allowedRoots: [workParent] }));
   const env = { ...process.env, ZCODE_BIN: mock.zcodePath, ZCODE_EXECUTOR_HOME: home, ZCODE_CONFIG_PATH: await writeZcodeConfig(), ...mock.env };
   const run = spawnSync(process.execPath, [BIN, 'new', '--cwd', path.join(link, 'repo')], { encoding: 'utf8', env, timeout: 60_000 });
-  assert.equal(run.status, 2, run.stderr); // realpath 之后指向外部：拒
+  assert.equal(run.status, 2, run.stderr); // after realpath it points outside: refused
   assert.match(run.stderr, /not in the whitelist/);
 });
 
-test('new：/tmp 与 /private/tmp 两种写法都通（realpath 归一，评审 T2.2b 第 1 条）', { skip: process.platform === 'win32' && '验的是 /tmp 这类符号链接的归一，Windows 没有 /tmp' }, async () => {
+test('new: both the /tmp and /private/tmp spellings work (realpath normalization, review T2.2b item 1)', { skip: process.platform === 'win32' && 'this verifies /tmp-style symlink normalization; Windows has no /tmp' }, async () => {
   const mock = await startMock({});
   dirs.push(mock.dir);
   const home = await mkdtemp(path.join(os.tmpdir(), 'zcode-t22b-home-'));
   dirs.push(home);
-  // /tmp 在 macOS 上是 /private/tmp 的符号链接：白名单用符号链接写法，cwd 用解析后写法
+  // on macOS /tmp is a symlink to /private/tmp: the whitelist uses the symlink spelling, the cwd the resolved spelling
   const workDir = await mkdtemp('/tmp/zcode-t22b-XXXX');
   dirs.push(workDir);
   for (const name of ['repo', 'repo2']) {
     execFileSync('git', ['init', '--quiet', path.join(workDir, name)]);
   }
-  await writeFile(path.join(home, 'config.json'), JSON.stringify({ allowedRoots: [workDir] })); // /tmp/... 形式
+  await writeFile(path.join(home, 'config.json'), JSON.stringify({ allowedRoots: [workDir] })); // the /tmp/... spelling
   const env = { ...process.env, ZCODE_BIN: mock.zcodePath, ZCODE_EXECUTOR_HOME: home, ZCODE_CONFIG_PATH: await writeZcodeConfig(), ...mock.env };
   const viaReal = spawnSync(
     process.execPath,
-    [BIN, 'new', '--cwd', realpathSync(path.join(workDir, 'repo'))], // /private/tmp/... 形式
+    [BIN, 'new', '--cwd', realpathSync(path.join(workDir, 'repo'))], // the /private/tmp/... spelling
     { encoding: 'utf8', env, timeout: 60_000 },
   );
   assert.equal(viaReal.status, 0, viaReal.stderr);
@@ -695,25 +696,25 @@ test('new：/tmp 与 /private/tmp 两种写法都通（realpath 归一，评审 
     env,
     timeout: 60_000,
   });
-  assert.equal(viaSym.status, 0, viaSym.stderr); // 反过来 /tmp 形式的 cwd 也要通
+  assert.equal(viaSym.status, 0, viaSym.stderr); // and the other way round, a /tmp-spelled cwd must work too
 });
 
-test('new：--tier 非法 → 退出码 2（PRD 表，评审 T2.2b 第 7 条）', async () => {
+test('new: an invalid --tier exits 2 (PRD table, review T2.2b item 7)', async () => {
   const env = await setupNew();
   const run = runNew(env, ['--cwd', env.cwd, '--tier', 'turbo']);
   assert.equal(run.status, 2, `stderr: ${run.stderr}`);
   assert.match(run.stderr, /must be fast or strong/);
 });
 
-test('new：--provider 给错 → 退出码 2 且不起任何子进程（评审 T2.2b 第 6 条）', async () => {
+test('new: a wrong --provider exits 2 and starts no subprocess (review T2.2b item 6)', async () => {
   const env = await setupNew();
   const run = runNew(env, ['--cwd', env.cwd, '--provider', 'no-such-plan']);
   assert.equal(run.status, 2, `stderr: ${run.stderr}`);
   assert.match(run.stderr, /no-such-plan/);
-  assert.deepEqual(readRecord(env.mock.env.MOCK_APPSERVER_RECORD), []); // mock 没被起过
+  assert.deepEqual(readRecord(env.mock.env.MOCK_APPSERVER_RECORD), []); // the mock was never started
 });
 
-test('new：四个并发 new → 登记簿四条都在（评审 T2.2b 第 3 条）', async () => {
+test('new: four concurrent new calls → all four entries land in the registry (review T2.2b item 3)', async () => {
   const mock = await startMock({});
   dirs.push(mock.dir);
   const home = await mkdtemp(path.join(os.tmpdir(), 'zcode-t22b-home-'));
@@ -742,7 +743,7 @@ test('new：四个并发 new → 登记簿四条都在（评审 T2.2b 第 3 条�
   );
   const registry = JSON.parse(await readFile(path.join(home, 'sessions.json'), 'utf8'));
   const entries = Object.values(registry.sessions);
-  assert.equal(entries.length, 4); // 一条都不少
+  assert.equal(entries.length, 4); // not a single one missing
   assert.deepEqual(
     entries.map((e) => e.title).sort(),
     ['并发0', '并发1', '并发2', '并发3'],
@@ -751,14 +752,14 @@ test('new：四个并发 new → 登记簿四条都在（评审 T2.2b 第 3 条�
 
 // ---------- T2.6 ----------
 
-test('普通 Error（非 ExecutorError）→ 退 1、一行 stderr；ZCODE_EXECUTOR_DEBUG=1 才打堆栈（T2.6 第 2 条）', async () => {
+test('a plain Error (not ExecutorError) → exit 1, one stderr line; the stack is printed only with ZCODE_EXECUTOR_DEBUG=1 (T2.6 item 2)', async () => {
   const plain = spawnSync(process.execPath, [BIN, 'doctor'], {
     encoding: 'utf8',
     env: { ...process.env, ZCODE_EXECUTOR_TEST_THROW: '故意的普通错误' },
     timeout: 60_000,
   });
   assert.equal(plain.status, 1, `stdout: ${plain.stdout} stderr: ${plain.stderr}`);
-  assert.match(plain.stderr, /^doctor: 故意的普通错误\n$/m); // 一行 message，没有堆栈
+  assert.match(plain.stderr, /^doctor: 故意的普通错误\n$/m); // one message line, no stack
   assert.doesNotMatch(plain.stderr, / at /);
 
   const debug = spawnSync(process.execPath, [BIN, 'doctor'], {
@@ -767,12 +768,12 @@ test('普通 Error（非 ExecutorError）→ 退 1、一行 stderr；ZCODE_EXECU
     timeout: 60_000,
   });
   assert.equal(debug.status, 1);
-  assert.match(debug.stderr, / at /); // 排障时才给堆栈
+  assert.match(debug.stderr, / at /); // the stack appears only when troubleshooting
 });
 
-// ---------- 插话路径可见性（2026-09-21 对照 ZCode 源码：3.12.2 起回合中 session/send 被拒 -32010） ----------
+// ---------- steer path visibility (2026-09-21, checked against the ZCode source: since 3.12.2 a mid-turn session/send is rejected with -32010) ----------
 
-// 造一条已登记会话 + runs/<id>/state.json：不做协议交互，send --steer 的前置检查与 status 只读文件
+// Builds a registered session + runs/<id>/state.json: no protocol interaction; send --steer's precondition check and status only read files
 async function setupSessionWithState(t, state) {
   const env = await setupNew();
   t.after(() => {
@@ -795,7 +796,7 @@ async function setupSessionWithState(t, state) {
   return { ...env, entry, spawnEnv };
 }
 
-test('send --steer：state.steerUnavailable 非空且 phase running → 退出码 2，不入队', async (t) => {
+test('send --steer: state.steerUnavailable non-empty and phase running → exit code 2, nothing enqueued', async (t) => {
   const env = await setupSessionWithState(t, {
     phase: 'running',
     steerUnavailable: 'session/send 被拒绝：A prompt is already running for this session',
@@ -808,12 +809,12 @@ test('send --steer：state.steerUnavailable 非空且 phase running → 退出�
   assert.equal(run.status, 2, `stdout: ${run.stdout} stderr: ${run.stderr}`);
   assert.match(run.stderr, /steer path is unavailable/);
   assert.match(run.stderr, /already running/);
-  // 拒绝就不入队：队列目录里没有待投递（runner 也没被拉起）
+  // a refusal means nothing is enqueued: the queue directory holds no delivery (and no runner was started)
   const queue = await readdir(path.join(env.home, 'runs', env.entry.id, 'queue')).catch(() => []);
   assert.equal(queue.filter((f) => f.endsWith('.json')).length, 0);
 });
 
-test('status --json 带 steerUnavailable 字段（字符串或 null），文本模式给「插话: 不可用」一行', async (t) => {
+test('status --json carries a steerUnavailable field (string or null), and text mode shows a "steer: unavailable" line', async (t) => {
   const marked = await setupSessionWithState(t, {
     phase: 'running',
     steerUnavailable: 'session/send 被拒绝：A prompt is already running for this session',
@@ -842,11 +843,11 @@ test('status --json 带 steerUnavailable 字段（字符串或 null），文本�
   assert.doesNotMatch(cleanRun.stdout, /插话/);
 });
 
-test('ZCE-10：investigate 超 900s 未结算 → status 给 steerHint 可复制命令；类型不符/没超时为 null', async (t) => {
-  // phase 判 running 需要 lock 里有个活 pid：spawn 一个 sleep 当替身，结束就杀
+test('ZCE-10: an investigate turn unsettled past 900s → status gives a steerHint with a copyable command; a mismatched type or no timeout gives null', async (t) => {
+  // judging phase as running needs a live pid in the lock: spawn a sleep as a stand-in and kill it at the end
   const env = await setupSessionWithState(t, null);
   const sleeper = spawn('sleep', ['30'], { stdio: 'ignore' });
-  t.after(() => { try { sleeper.kill('SIGKILL'); } catch { /* 已退 */ } });
+  t.after(() => { try { sleeper.kill('SIGKILL'); } catch { /* already exited */ } });
   const runsDir = path.join(env.home, 'runs', env.entry.id);
   const writeLock = () => writeFile(path.join(runsDir, 'lock'), JSON.stringify({ pid: sleeper.pid, startedAt: new Date().toISOString() }));
   const writeState = (current) => writeFile(path.join(runsDir, 'state.json'), JSON.stringify({
@@ -858,7 +859,7 @@ test('ZCE-10：investigate 超 900s 未结算 → status 给 steerHint 可复制
     return JSON.parse(run.stdout);
   };
 
-  // investigate 跑了 1000 秒还在 running：超阈值，给止损提示
+  // the investigate turn has run 1000 seconds and is still running: over the threshold, give the cut-loss hint
   await writeLock();
   await writeState({ text: '排查注入失效', startedAt: new Date(Date.now() - 1000 * 1000).toISOString(), taskType: 'investigate' });
   const over = await statusJson();
@@ -868,19 +869,19 @@ test('ZCE-10：investigate 超 900s 未结算 → status 给 steerHint 可复制
   assert.equal(over.steerHint.thresholdSec, 900);
   assert.match(over.steerHint.command, /^zcode-executor send \S+ 'The investigation has exceeded/);
   assert.match(over.steerHint.command, /--steer$/);
-  assert.equal(over.steerHint.command.includes('\n'), false); // 可复制进 shell：无换行
+  assert.equal(over.steerHint.command.includes('\n'), false); // copyable into a shell: no newline
   const human = spawnSync(process.execPath, [BIN, 'status', env.entry.id], { encoding: 'utf8', env: env.spawnEnv, timeout: 60_000 });
-  assert.match(human.stdout, /止损: investigate/);
+  assert.match(human.stdout, /cut losses: investigate/);
 
-  // 同一个任务只跑了 100 秒：没到点，null
+  // the same task ran only 100 seconds: not yet due, null
   await writeState({ text: '排查注入失效', startedAt: new Date(Date.now() - 100 * 1000).toISOString(), taskType: 'investigate' });
   assert.equal((await statusJson()).steerHint, null);
 
-  // feature 跑再久也没有止损提示
+  // a feature task never gets a cut-loss hint, however long it runs
   await writeState({ text: '做功能', startedAt: new Date(Date.now() - 2000 * 1000).toISOString(), taskType: 'feature' });
   assert.equal((await statusJson()).steerHint, null);
 
-  // 没标类型（老投递）同样没有
+  // an untyped delivery (an older one) gets none either
   await writeState({ text: '做功能', startedAt: new Date(Date.now() - 2000 * 1000).toISOString(), taskType: null });
   assert.equal((await statusJson()).steerHint, null);
 });
