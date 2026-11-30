@@ -41,7 +41,7 @@ test('exited 之后 send --offpeak --resume：只重新拉起 runner（不入队
   await writeFile(s.mock.env.MOCK_APPSERVER_SCRIPT, '{}'); // 子进程这次不再退出
   const resume = await runBin(s.env, ['send', s.entry.id, '--offpeak', '--resume']);
   assert.equal(resume.status, 0, resume.stderr);
-  assert.equal(resume.stdout, `send: 已重新拉起 runner，继续闲时投递 ${offPeakId}\n`);
+  assert.equal(resume.stdout, `send: the runner was restarted; continuing the off-peak dispatch ${offPeakId}\n`);
   await waitFor(() => lastJson(s).outcome === 'done', { timeoutMs: 30000 });
   trackPids(s.runsDir);
   await waitRunnerGone(s.runsDir);
@@ -122,8 +122,8 @@ test('send --offpeak --wait 排号中 runner 被杀：提示用 --offpeak --resu
   process.kill(runnerPid, 'SIGKILL');
   const r = await child;
   assert.equal(r.status, 4, r.stderr);
-  assert.match(r.stdout, new RegExp(`runner 没了（pid ${runnerPid}）.*send ${s.entry.id} --offpeak --resume.*cancel`));
-  assert.doesNotMatch(r.stdout, /再 send 一次会重起 runner/);
+  assert.match(r.stdout, new RegExp(`the runner is gone \\(pid ${runnerPid}\\).*--offpeak --resume.*cancel`));
+  assert.doesNotMatch(r.stdout, /sending again would restart the runner/);
   await assertNoSecrets(s, [r.stdout, r.stderr]);
 });
 

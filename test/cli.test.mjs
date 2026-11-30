@@ -806,7 +806,7 @@ test('send --steer：state.steerUnavailable 非空且 phase running → 退出�
     timeout: 60_000,
   });
   assert.equal(run.status, 2, `stdout: ${run.stdout} stderr: ${run.stderr}`);
-  assert.match(run.stderr, /插话路径不可用/);
+  assert.match(run.stderr, /steer path is unavailable/);
   assert.match(run.stderr, /already running/);
   // 拒绝就不入队：队列目录里没有待投递（runner 也没被拉起）
   const queue = await readdir(path.join(env.home, 'runs', env.entry.id, 'queue')).catch(() => []);

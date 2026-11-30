@@ -396,7 +396,7 @@ test('send --wait prints the plan approval and exits 5; the message waits in the
 
   const run = runBin(env.env, ['send', env.entry.id, 'go ahead', '--wait']);
   assert.equal(run.status, 5, `stdout: ${run.stdout} stderr: ${run.stderr}`);
-  assert.match(run.stdout, new RegExp(`send: 挂起·plan approval —— approve ${env.entry.id} to let zcode build it`));
+  assert.match(run.stdout, new RegExp(`send: pending plan approval — approve ${env.entry.id} to let zcode build it`));
   assert.ok(run.stdout.includes(PLAN), run.stdout);
   // The planning turn's own item stays in queue/ until that turn settles; the new message is queued behind it
   const queueItems = async () =>

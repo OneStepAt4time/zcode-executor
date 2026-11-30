@@ -368,7 +368,7 @@ test('send --wait：挂起回显里的终端控制字符换成看得见的转义
   const run = runBin(env.env, ['send', env.entry.id, '写文件', '--wait']);
   assert.equal(run.status, 5, `stdout: ${run.stdout} stderr: ${run.stderr}`);
   trackRunnerPids(env.runsDir);
-  assert.match(run.stdout, /挂起·审批/);
+  assert.match(run.stdout, /pending approval/);
   assert.doesNotMatch(run.stdout + run.stderr, RAW_CONTROLS, '控制字符不该原样上屏');
   // 内容不丢：换成看得见的转义，人能看出这里被塞了东西
   assert.ok(run.stdout.includes('有副作用\\u001b[2K\\u000d\\u001b]0;pwned\\u0007send: done'), run.stdout);
@@ -405,7 +405,7 @@ test('send --wait：审批挂起 → 5 且 runner 活着；带 requestId 的 ans
   });
   const run = runBin(env.env, ['send', env.entry.id, '写文件', '--wait']);
   assert.equal(run.status, 5, `stdout: ${run.stdout} stderr: ${run.stderr}`);
-  assert.match(run.stdout, /挂起·审批/);
+  assert.match(run.stdout, /pending approval/);
   assert.match(run.stdout, /Write/);
   const pending = JSON.parse(await readFile(path.join(env.runsDir, 'pending.json'), 'utf8'));
   assert.equal(pending.toolName, 'Write');
@@ -483,7 +483,7 @@ test('连发两条不 --wait：队列按时间戳顺序投递，两条都进 eve
   const b = runBin(env.env, ['send', env.entry.id, '第二件']);
   assert.equal(a.status, 0, a.stderr);
   assert.equal(b.status, 0, b.stderr);
-  assert.match(a.stdout, /已排队，runner pid \d+/);
+  assert.match(a.stdout, /queued; runner pid \d+/);
   await waitFor(async () => {
     const events = readEvents(env.runsDir).filter((e) => e.type === 'executor.result');
     return events.length >= 2 ? events : undefined;
@@ -665,7 +665,7 @@ test('send --task：不是普通文件（目录）退出码 1，不入队', asyn
   const env = await setupSend(t);
   const run = runBin(env.env, ['send', env.entry.id, '干活', '--task', env.home]);
   assert.equal(run.status, 1, `stderr: ${run.stderr}`);
-  assert.match(run.stderr, /--task 不是文件/);
+  assert.match(run.stderr, /--task is not a file/);
   assert.equal(existsSync(path.join(env.runsDir, 'queue')), false);
 });
 
@@ -673,7 +673,7 @@ test('send --task：不存在退出码 1；存在则队列项、state.current、
   const env = await setupSend(t, { script: { turns: [{ hang: true }] } });
   const missing = runBin(env.env, ['send', env.entry.id, '干活', '--task', '/nonexistent/task.md']);
   assert.equal(missing.status, 1, `stderr: ${missing.stderr}`);
-  assert.match(missing.stderr, /--task 文件不存在/);
+  assert.match(missing.stderr, /--task file does not exist/);
 
   const taskAbs = path.join(env.home, '任务单.md');
   await writeFile(taskAbs, '# 任务');
@@ -1031,7 +1031,7 @@ test('ZCE-9：--checkpoint 在正文尾部注入断点指令，executor.send 事
   const run = runBin(env.env, ['send', env.entry.id, '长任务', '--checkpoint', '--wait', '--json']);
   assert.equal(run.status, 0, `stderr: ${run.stderr}`);
   const sendEvent = readEvents(env.runsDir).find((e) => e.type === 'executor.send');
-  assert.match(sendEvent.text, /\[断点要求\]/);
+  assert.match(sendEvent.text, /\[Checkpoint instruction\]/);
   assert.match(sendEvent.text, /\.executor-checkpoint\.md/);
   trackRunnerPids(env.runsDir);
 });
@@ -1040,10 +1040,10 @@ test('ZCE-10：--task-type investigate 记进队列项与 state.current；非法
   const env = await setupSend(t, { script: { turns: [{ events: [{ type: 'model.streaming', payload: { kind: 'text_delta', delta: '查着' }, delayMs: 1500 }] }] } });
   const bad = runBin(env.env, ['send', env.entry.id, '查', '--task-type', 'explore']);
   assert.equal(bad.status, 1);
-  assert.match(bad.stderr, /--task-type 只能是/);
+  assert.match(bad.stderr, /--task-type must be/);
   const conflict = runBin(env.env, ['send', env.entry.id, '插话', '--steer', '--task-type', 'investigate']);
   assert.equal(conflict.status, 1);
-  assert.match(conflict.stderr, /--task-type 与 --steer 不能同用/);
+  assert.match(conflict.stderr, /--task-type and --steer cannot be combined/);
 
   const sent = runBin(env.env, ['send', env.entry.id, '排查注入失效', '--task-type', 'investigate']);
   assert.equal(sent.status, 0, sent.stderr);

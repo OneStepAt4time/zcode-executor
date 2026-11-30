@@ -924,7 +924,7 @@ test('挂起人读输出带规则原文（T2.9 第 6 条）', async (t) => {
   // file_path 指在执行副本（repo）之外：红线命中，pending.json 带 ruleId
   const run = runBin(env.env, ['send', env.entry.id, '越界的活', '--wait']);
   assert.equal(run.status, 5, run.stderr);
-  assert.match(run.stdout, /挂起·审批：Write/);
+  assert.match(run.stdout, /pending approval: Write/);
   assert.match(run.stdout, /rule outside-worktree: /); // 规则原文被带出来
   assert.match(run.stdout, /一律转人工/);
   trackRunnerPids(env.runsDir);
