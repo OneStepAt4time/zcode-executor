@@ -1,50 +1,61 @@
-// src/client/register-tab.ts —— 官方右栏接入（两段注册，SPEC 客户端半场）：
-//   1. 类型：ctx.sidebarRightTabs.register({ id, kind, priority: 'extension', title, guide })；
-//   2. 本体：sidebar.right.pane.tab 槽位按 key = 类型 id 挂 pane/index.tsx 的 Body。
-// 注册面与生命周期对照 dsh-better-sidebar 的 native 接入（官方 API 的活样例）：sidebarRightTabs
-// 是宿主（@deepseek-ai/dsh-client-ui-sidebar-right）在客户端 fiber 里提供的服务，本插件的
-// 注册活在 ctx.inject(['sidebarRightTabs']) 的子 fiber 里——服务出现即注册、插件卸载随 fiber
-// 级联清掉；槽位注入用 ctx.slots.inject（等宿主声明槽位，声明在服务之前，两者都会等到）。
-// 老版本 DSH 没有 sidebarRightTabs：inject 永远等不到，到点 console 一行说明、整块不挂载，
-// 插件其余部分照常（tab-def.ts 的 missingServiceNote，test/register-tab.test.mjs 断言）。
+// src/client/register-tab.ts — official right-sidebar integration (two-stage registration, SPEC
+// client half):
+//   1. Type: ctx.sidebarRightTabs.register({ id, kind, priority: 'extension', title, guide });
+//   2. Body: the sidebar.right.pane.tab slot mounts pane/index.tsx's Body with key = type id.
+// The registration surface and lifecycle mirror dsh-better-sidebar's native integration (the
+// working sample of the official API): sidebarRightTabs is a service the host
+// (@deepseek-ai/dsh-client-ui-sidebar-right) provides inside the client fiber, and this plugin's
+// registration runs inside the child fiber of ctx.inject(['sidebarRightTabs']) — register as
+// soon as the service appears, plugin unload clears it via fiber cascade; slot injection uses
+// ctx.slots.inject (waits for the host to declare the slot; the declaration precedes the
+// service, so both are waited on).
+// Older DSH versions lack sidebarRightTabs: inject never resolves, one console note is printed
+// when the deadline passes, the whole block stays unmounted, and the rest of the plugin carries
+// on as usual (missingServiceNote in tab-def.ts, asserted by test/register-tab.test.mjs).
 import type { Context } from '@deepseek-ai/cordis';
 import { Body } from './pane/index.tsx';
 import { TabGlyph } from './pane/icons.tsx';
 import type { SnapshotStore } from './store.ts';
 import { TAB_ID, missingServiceNote, tabDefinition } from './tab-def.ts';
 
-// 纯类型引入：把 sidebar-right 对 cordis Context 的服务声明（sidebarRight/sidebarRightTabs）
-// 与 SlotMap 的右栏槽位声明拉进本程序，不产生运行时代码。运行时不 require 那个包——
-// 老版本 DSH 没有它，静态 require 会在模块表上炸掉整个 bundle。
+// Type-only imports: pull the sidebar-right service declarations on cordis Context
+// (sidebarRight/sidebarRightTabs) and the SlotMap right-sidebar slot declarations into this
+// program without producing runtime code. The package is not required at runtime —
+// older DSH versions lack it, and a static require would blow up the whole bundle in the module
+// table.
 import type {} from '@deepseek-ai/dsh-client-ui-slots/client';
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client';
 
 /**
- * 注册右栏 tab 与本体槽位。挂载失败（比如插件重载时上下文已失活）把类型注册一并回滚，
- * 不留占死 id 的半挂载（better-sidebar 同款防守）。
- * @param ctx - 客户端根上下文。
- * @param store - 面板数据 store，作为 Body 的业务面经槽位 inject 工厂下发。
+ * Register the right-sidebar tab and the body slot. On mount failure (e.g. the context is
+ * already disposed during plugin reload) the type registration is rolled back too, leaving no
+ * half-mounted state occupying the id (the same defensive measure as better-sidebar).
+ * @param ctx - The client root context.
+ * @param store - The pane data store, handed to Body as its business surface via the slot inject factory.
  */
 export function registerTasksTab(ctx: Context, store: SnapshotStore): void {
   let registered = false;
   ctx.inject(['sidebarRightTabs'], (inner) => {
-    // inject 已等到了服务；运行时值仍不受类型标注约束，先认值再存（better-sidebar 同款镜像法）
+    // inject has already waited for the service; the runtime value is still not bound by type
+    // annotations, so verify the value before storing (the better-sidebar mirror approach)
     const tabs = inner.get('sidebarRightTabs') as typeof inner.sidebarRightTabs | undefined;
     if (tabs === undefined) return;
     let disposeType: () => void;
     try {
       disposeType = tabs.register(tabDefinition(TabGlyph));
     } catch (error) {
-      // register 抛错只 console 一行、不 rethrow：cordis 会吞掉 fiber 里的异常，rethrow 等于
-      // 无声失败；标志也不翻真，与下方 slots.inject 的 rollback 防守同款
-      console.error('[dsh-zcode-executor] sidebarRightTabs.register 抛错，右侧栏「zcode 任务」不挂载', error);
+      // A register throw only logs one console line and is not rethrown: cordis swallows
+      // exceptions inside the fiber, so rethrowing equals failing silently; the flag is also
+      // not flipped, matching the rollback defensive measure in slots.inject below
+      console.error('[dsh-zcode-executor] sidebarRightTabs.register threw; the right-sidebar "zcode tasks" tab is not mounted', error);
       return;
     }
     registered = true;
     let disposeSlots: (() => void) | null = null;
     try {
-      // keyed 槽：key = 类型 id（官方两段注册的第二段）；slots.inject 的效果活在
-      // 本 inject 子 fiber 里，插件卸载自动级联；register 的业务面把 store 交给 Body。
+      // Keyed slot: key = type id (stage two of the official two-stage registration); the
+      // slots.inject effect lives inside this inject child fiber and is cascaded away on plugin
+      // unload; the register business surface hands the store to Body.
       disposeSlots = inner.slots.inject('sidebar.right.pane.tab', () =>
         inner.slots.register(
           {
@@ -64,8 +75,10 @@ export function registerTasksTab(ctx: Context, store: SnapshotStore): void {
       disposeType();
     };
   });
-  // 到点说明：到点前 registered 已翻真（服务出现并注册上）就不打印；说明措辞用「仍未出现」
-  // 而非「宿主未提供」——慢宿主 10-15 秒才供上服务时，这行只是到点那刻的快照，不是版本确诊
+  // Deadline note: skipped when registered was already flipped true before the deadline (the
+  // service appeared and registered); the wording is "still absent" rather than "host does not
+  // provide" — when a slow host supplies the service only after 10-15 seconds, this line is
+  // just a snapshot at the deadline moment, not a version verdict
   const timer = setTimeout(() => {
     const note = missingServiceNote(registered);
     if (note !== null) console.info(note);

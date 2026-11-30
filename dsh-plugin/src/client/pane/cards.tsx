@@ -1,8 +1,12 @@
-// src/client/pane/cards.tsx —— 面板的卡片族与回复渲染。信息架构与文案出自 view.ts 的纯函数
-// （headOf/outcomeOf/cornerOf/replyFold），版式对照 mockup/pane.html 的卡片段；样式类见 styles.ts。
-// 回复两条渲染路：宿主 MarkdownText（pane/host-modules.ts 探测，优先）与自绘轻量渲染
-// （段落/加粗/行内码/列表/围栏代码块），replyMarkdown 缺失回退 reply 逐行（view.ts 已有语义）。
-// 面板只看不应答：任何卡片都不得出现 approve/deny/answer 控件（AGENTS.md 硬边界）。
+// src/client/pane/cards.tsx — the pane's card family and reply rendering. The information
+// architecture and copy come from view.ts's pure functions (headOf/outcomeOf/cornerOf/replyFold);
+// layout follows the card section of mockup/pane.html; style classes live in styles.ts.
+// Replies have two render paths: the host MarkdownText (probed in pane/host-modules.ts,
+// preferred) and a self-drawn lightweight renderer (paragraphs/bold/inline code/lists/fenced
+// code blocks); when replyMarkdown is missing, fall back to reply line-by-line (semantics
+// already defined in view.ts).
+// The pane watches only and never answers: no card may show approve/deny/answer controls (a
+// hard boundary from AGENTS.md).
 import { useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { Outcome, SessionSnapshot, ToolCall } from '../view.ts';
@@ -11,32 +15,32 @@ import { hostModules, pickMarkdownText } from './host-modules.ts';
 import { PulseIcon, QueueIcon, StatusIcon } from './icons.tsx';
 import type { StatusIconKey } from './icons.tsx';
 
-/** 卡片公共 props：一条快照 + 走字用的当前时间（分钟精度，pane/index.tsx 每分钟一跳）。 */
+/** Props shared by cards: one snapshot plus the current time for elapsed text (minute precision; pane/index.tsx ticks once a minute). */
 export interface CardProps {
   s: SessionSnapshot;
   now: number;
 }
 
-/** meta 行：会话 id 与任务单名，缺谁跳谁。 */
+/** meta line: session id and task-sheet name; whichever is missing is skipped. */
 function metaOf(s: SessionSnapshot): string {
   return [s.id, s.task].filter((part) => typeof part === 'string' && part !== '').join(' · ');
 }
 
-/** 标题行的显示文字：会话 title 优先（人写的任务名），task 次之（任务单文件名）；空串不算命中，两者皆缺返回 undefined（CardHead 不画）。 */
+/** Display text of the heading line: session title first (a human-written task name), task second (the task-sheet file name); an empty string does not count as a hit, and undefined is returned when both are missing (CardHead draws nothing). */
 function headTitleOf(s: SessionSnapshot): string | undefined {
   if (typeof s.title === 'string' && s.title !== '') return s.title;
   if (typeof s.task === 'string' && s.task !== '') return s.task;
   return undefined;
 }
 
-/** 所属仓库的显示名：路径最后一段。 */
+/** Display name of the owning repo: the last path segment. */
 export function repoNameOf(repo: string | null | undefined): string {
   if (typeof repo !== 'string' || repo === '') return '';
   const parts = repo.split('/').filter(Boolean);
   return parts.length > 0 ? (parts[parts.length - 1] ?? repo) : repo;
 }
 
-/** 结束时刻的 HH:MM（卡片右上角与已结束行）；解析不了返回 null（不显示）。 */
+/** HH:MM of the end time (card corner and ended rows); null when unparseable (not shown). */
 export function endClockOf(iso: string | null | undefined): string | null {
   const t = typeof iso === 'string' ? Date.parse(iso) : NaN;
   if (Number.isNaN(t)) return null;
@@ -45,36 +49,36 @@ export function endClockOf(iso: string | null | undefined): string | null {
   return `${two(d.getHours())}:${two(d.getMinutes())}`;
 }
 
-/** 结果 → 图标键：与 outcomeOf 的文案一一对应，认不出的按已退出画。 */
+/** Outcome to icon key: one-to-one with outcomeOf's copy; unrecognized outcomes draw as exited. */
 function outcomeIconOf(outcome: Outcome): StatusIconKey {
-  if (outcome.label === '已完成') return 'done';
-  if (outcome.label === '已超时') return 'timeout';
-  if (outcome.label === '执行失败') return 'fail';
-  if (outcome.label === '已取消') return 'cancel';
-  if (outcome.label === '空闲') return 'idle';
+  if (outcome.label === 'Done') return 'done';
+  if (outcome.label === 'Timed out') return 'timeout';
+  if (outcome.label === 'Failed') return 'fail';
+  if (outcome.label === 'Cancelled') return 'cancel';
+  if (outcome.label === 'Idle') return 'idle';
   return 'exited';
 }
 
-/** 结果 → 卡片 data-outcome / 行类名（styles.ts 按它染状态色）。 */
+/** Outcome to card data-outcome / row class name (styles.ts colors the status from it). */
 function outcomeAttrOf(outcome: Outcome): 'done' | 'timeout' | 'failed' | 'cancel' | 'idle' | 'exited' {
   if (outcome.color === 'success') return 'done';
   if (outcome.color === 'warning') return 'timeout';
   if (outcome.color === 'error') return 'failed';
-  if (outcome.label === '空闲') return 'idle';
-  if (outcome.label === '已取消') return 'cancel';
+  if (outcome.label === 'Idle') return 'idle';
+  if (outcome.label === 'Cancelled') return 'cancel';
   return 'exited';
 }
 
-// ---- 回复渲染 ----
+// ---- Reply rendering ----
 
-/** 宿主 MarkdownText 的探测结果与固定文案：模块加载时探测一次，labels 引用稳定（官方要求）。 */
+/** Probe result of the host MarkdownText plus fixed copy: probed once at module load; labels has a stable reference (an official requirement). */
 const HOST_MARKDOWN = pickMarkdownText(hostModules());
 const MARKDOWN_LABELS = {
-  code: { copyLabel: '复制', copiedLabel: '已复制' },
-  footnotes: '脚注',
+  code: { copyLabel: 'Copy', copiedLabel: 'Copied' },
+  footnotes: 'Footnotes',
 } as const;
 
-/** 行内记号的最小切分：反引号代码与加粗，其余原样。 */
+/** Minimal split of inline markers: backtick code and bold; everything else verbatim. */
 function renderInline(text: string, keyBase: string): Array<string | ReactElement> {
   const parts = text.split(/(`[^`]*`|\*\*[^*]+\*\*)/g).filter((part) => part !== '');
   return parts.map((part, i) => {
@@ -85,7 +89,7 @@ function renderInline(text: string, keyBase: string): Array<string | ReactElemen
   });
 }
 
-/** 自绘轻量 Markdown：段落、加粗、行内码、列表、围栏代码块——宿主拿不到时的降级路。 */
+/** Self-drawn lightweight Markdown: paragraphs, bold, inline code, lists, fenced code blocks — the fallback path when the host is unavailable. */
 function SelfMarkdown(props: { text: string }): ReactElement {
   const blocks = useMemo(() => {
     type ListBlock = { kind: 'ul' | 'ol'; items: string[] };
@@ -122,7 +126,7 @@ function SelfMarkdown(props: { text: string }): ReactElement {
         fence.push(line);
         continue;
       }
-      // 列表行：`- `/`* ` 无序、`N. `/`N) ` 有序（`*` 后必须空白，不吞 `**加粗**` 行）；同类行聚进当前列表
+      // List lines: `- `/`* ` unordered, `N. `/`N) ` ordered (whitespace must follow `*`, so `**bold**` lines are not swallowed); same-kind lines group into the current list
       const ulItem = /^(?:-|\*)\s+(.+)$/.exec(line);
       const olItem = ulItem === null ? /^\d+[.)]\s+(.+)$/.exec(line) : null;
       const listMatch = ulItem ?? olItem;
@@ -154,7 +158,7 @@ function SelfMarkdown(props: { text: string }): ReactElement {
     <>
       {blocks.map((block, i) => {
         if (block.kind === 'pre') {
-          // 内容是纯文本节点，React 转义；不存在 HTML 注入面
+          // The content is a plain text node, escaped by React; there is no HTML injection surface
           return (
             <pre className="zxe-mono" key={i}>
               <code>{block.text}</code>
@@ -162,7 +166,7 @@ function SelfMarkdown(props: { text: string }): ReactElement {
           );
         }
         if (block.kind === 'p') return <p key={i}>{renderInline(block.text, String(i))}</p>;
-        // 剩下 ul | ol（pre 与 p 已在上面 return）
+        // What remains is ul | ol (pre and p already returned above)
         const items = block.items.map((item, j) => <li key={j}>{renderInline(item, `${i}-${j}`)}</li>);
         return block.kind === 'ul' ? <ul key={i}>{items}</ul> : <ol key={i}>{items}</ol>;
       })}
@@ -170,7 +174,7 @@ function SelfMarkdown(props: { text: string }): ReactElement {
   );
 }
 
-/** 全文按 Markdown 渲染：宿主 MarkdownText 优先，探测不到退 SelfMarkdown。 */
+/** Render the full text as Markdown: host MarkdownText first, falling back to SelfMarkdown when not detected. */
 function MarkdownBody(props: { text: string }): ReactElement {
   if (HOST_MARKDOWN === null) return <SelfMarkdown text={props.text} />;
   const HostMarkdownText = HOST_MARKDOWN;
@@ -182,15 +186,19 @@ function MarkdownBody(props: { text: string }): ReactElement {
 }
 
 /**
- * 回复的取值（2026-10-07 真机排障定案）：快照的 replyMarkdown 是「最新一条消息」，工具消息
- * 穿插或消息切换的空窗里会短暂为空——面板若照单全收就会把已显示的中途回复顶掉。这里取
- * 「快照里最新的非空值（replyMarkdown 优先，空则 reply 行拼），仍空则沿用该会话上一次的
- * 非空值」（粘滞）；两条都没有且无缓存才不画回复区。模块级缓存随面板活，超上限清空防膨胀。
+ * Where the reply value comes from (settled during live debugging on 2026-10-07): the snapshot's
+ * replyMarkdown is "the latest message" and can briefly go empty while tool messages interleave
+ * or between message switches — if the pane accepted that verbatim it would wipe out an
+ * already-shown mid-turn reply. This takes "the latest non-empty value in the snapshot
+ * (replyMarkdown first, the reply lines joined when empty), and if still empty keeps that
+ * session's previous non-empty value" (sticky). Only when both are absent and there is no cache
+ * does the reply area go undrawn. The module-level cache lives with the pane and is cleared past
+ * its cap to prevent bloat.
  */
 const lastReplyOf = new Map<string, string>();
 const REPLY_CACHE_CAP = 200;
 
-/** 会话 → 当前应显示的回复全文；null = 不画回复区。 */
+/** Session to the reply full text that should currently show; null = draw no reply area. */
 function resolveReply(s: SessionSnapshot): string | null {
   const md = typeof s.replyMarkdown === 'string' && s.replyMarkdown.trim() !== '' ? s.replyMarkdown : null;
   const lines = Array.isArray(s.reply) && s.reply.length > 0 ? s.reply.join('\n') : null;
@@ -204,12 +212,16 @@ function resolveReply(s: SessionSnapshot): string | null {
 }
 
 /**
- * 回复区：复刻 CC mod replyOf 的折叠语义——有内容的行 ≤2（replyFold 判定）整段按 Markdown
- * 显示、不出按钮（zxe-flat，CSS 里与展开态同显全文）；超过 2 行默认收起成前两行 +「展开回复」，
- * 展开后全文 +「收起」。fold=false 整段显示是 CC mod 的原行为，2026-10-07 晚间修复：此前该
- * 分支渲染进 .zxe-full 却被 CSS 无条件藏死、又没有展开按钮——单段无换行的回复（真实数据约
- * 一成）与执行中每条新消息的开头整段不可见。
- * 来源 resolveReply（replyMarkdown 优先、空窗粘滞上一条；缺失回退 reply 逐行）。
+ * Reply area: mirrors CC mod replyOf's fold semantics — with at most 2 content-bearing lines
+ * (decided by replyFold) the whole text renders as Markdown with no button (zxe-flat, CSS shows
+ * it the same as the expanded state); past 2 lines it defaults to collapsed as the first two
+ * lines + "Expand reply", and expanded shows the full text + "Collapse". fold=false showing the
+ * whole text is CC mod's original behavior, fixed the evening of 2026-10-07: before that the
+ * branch rendered into .zxe-full but was unconditionally hidden by CSS with no expand button —
+ * single-paragraph replies without line breaks (about a tenth of real data) and the start of
+ * each new message while running were entirely invisible.
+ * Source is resolveReply (replyMarkdown first, sticky to the previous value across gaps;
+ * falls back to reply line-by-line when missing).
  */
 export function ReplyView(props: { s: SessionSnapshot }): ReactElement | null {
   const [open, setOpen] = useState(false);
@@ -237,22 +249,22 @@ export function ReplyView(props: { s: SessionSnapshot }): ReactElement | null {
         <MarkdownBody text={markdown} />
       </div>
       <button className="zxe-fold" type="button" onClick={() => setOpen(!open)}>
-        {open ? '收起' : '展开回复'}
+        {open ? 'Collapse' : 'Expand reply'}
       </button>
     </div>
   );
 }
 
-// ---- 工具行 ----
+// ---- Tool rows ----
 
-/** 一行工具：▸ 正在执行（绿）/ ✓ 完成 / ✕ 失败；摘要超长省略。 */
+/** One tool row: ▸ running (green) / ✓ done / ✕ failed; overlong summaries are ellipsized. */
 function ToolRow(props: { tool: ToolCall; active: boolean }): ReactElement {
   const bad = props.tool.ok === false;
   const cls = props.active ? 'zxe-tool zxe-active' : bad ? 'zxe-tool zxe-bad' : 'zxe-tool zxe-ok';
   return (
     <div className={cls}>
       <span className="zxe-g">{props.active ? '▸' : bad ? '✕' : '✓'}</span>
-      <span className="zxe-tn">{props.tool.toolName ?? '未知工具'}</span>
+      <span className="zxe-tn">{props.tool.toolName ?? 'unknown tool'}</span>
       {typeof props.tool.summary === 'string' && props.tool.summary !== '' ? (
         <span className="zxe-ts zxe-mono">{props.tool.summary}</span>
       ) : null}
@@ -260,7 +272,7 @@ function ToolRow(props: { tool: ToolCall; active: boolean }): ReactElement {
   );
 }
 
-/** 执行中卡片的工具区：正在执行的一行 + 最近完成的至多五行（快照 recentTools 上限 5）；两者皆空则整块不画。 */
+/** The tools area of a running card: the running row plus at most five recently finished ones (snapshot recentTools caps at 5); when both are empty the whole area goes undrawn. */
 function ToolsView(props: { s: SessionSnapshot }): ReactElement | null {
   const { activeTool, recentTools } = props.s;
   const recent = Array.isArray(recentTools) ? recentTools.slice(0, 5) : [];
@@ -275,9 +287,9 @@ function ToolsView(props: { s: SessionSnapshot }): ReactElement | null {
   );
 }
 
-// ---- 卡片 ----
+// ---- Cards ----
 
-/** 卡片头：状态图标芯片 + 文案（headOf）+ 标题 + 时长角标（cornerOf）。 */
+/** Card head: status icon chip + copy (headOf) + title + elapsed badge (cornerOf). */
 function CardHead(props: {
   icon: ReactElement;
   label: string;
@@ -294,7 +306,7 @@ function CardHead(props: {
   );
 }
 
-/** 挂起卡片（待处理段）：审批请求带工具名与命令全文，提问带条数与问题文本；下方最新回复（2026-10-07 用户要求补，原版无）。 */
+/** Pending card (todo section): approval requests carry the tool name and full command, questions the count and question texts; the latest reply below (added at the user's request on 2026-10-07; the original had none). */
 export function PendingCard(props: CardProps): ReactElement {
   const { s, now } = props;
   const head = headOf(s);
@@ -315,16 +327,16 @@ export function PendingCard(props: CardProps): ReactElement {
       {body !== '' ? (
         <div className="zxe-pend-body">
           <pre className="zxe-mono">{body}</pre>
-          {reason !== null ? <div className="zxe-reason">原因：{reason}</div> : null}
+          {reason !== null ? <div className="zxe-reason">Reason: {reason}</div> : null}
         </div>
       ) : null}
       <ReplyView s={s} />
-      <div className="zxe-hint">由派单智能体在对话中处理</div>
+      <div className="zxe-hint">Handled by the dispatching agent in the conversation</div>
     </article>
   );
 }
 
-/** 中断卡片（待处理段）：回合没有正常收尾，重投或取消仍由派单智能体在对话里处理。 */
+/** Stale card (todo section): the turn did not finish cleanly; re-dispatch or cancel remains handled by the dispatching agent in the conversation. */
 export function StaleCard(props: CardProps): ReactElement {
   const { s, now } = props;
   return (
@@ -337,12 +349,12 @@ export function StaleCard(props: CardProps): ReactElement {
       />
       <div className="zxe-meta">{metaOf(s)}</div>
       <ReplyView s={s} />
-      <div className="zxe-hint">回合没有正常收尾；重投或取消由派单智能体在对话里处理</div>
+      <div className="zxe-hint">The turn did not finish cleanly; re-dispatch or cancel is handled by the dispatching agent in the conversation</div>
     </article>
   );
 }
 
-/** 闲时排队卡片（执行中段）：转弧动态图标 + 排位，就绪后文案换「闲时已就绪」。 */
+/** Off-peak queue card (doing section): spinner icon + queue position; once ready the copy switches to "Off-peak slot ready". */
 export function QueueCard(props: CardProps): ReactElement {
   const { s, now } = props;
   const head = headOf(s);
@@ -351,14 +363,14 @@ export function QueueCard(props: CardProps): ReactElement {
     <article className="zxe-card zxe-k-queue">
       <CardHead icon={<QueueIcon size={16} />} label={head.label} corner={cornerOf(s, now)} />
       <div className="zxe-meta">
-        {[s.id, s.task, queued ? '等服务器放出闲时算力' : ''].filter((part) => typeof part === 'string' && part !== '').join(' · ')}
+        {[s.id, s.task, queued ? 'waiting for the server to free off-peak capacity' : ''].filter((part) => typeof part === 'string' && part !== '').join(' · ')}
         <span className="zxe-repotag">{s.repo ? ` · ${repoNameOf(s.repo)}` : ''}</span>
       </div>
     </article>
   );
 }
 
-/** 执行中卡片：脉冲图标、回复（Markdown + 折叠）、正在执行与最近完成的工具。 */
+/** Running card: pulse icon, reply (Markdown + fold), running and recently finished tools. */
 export function RunningCard(props: CardProps): ReactElement {
   const { s, now } = props;
   return (
@@ -372,11 +384,12 @@ export function RunningCard(props: CardProps): ReactElement {
 }
 
 /**
- * 刚结束的卡片（已结束段，30 分钟内；已结束行点开也复用它）：结果配色 + 最后回复（默认一行+展开）。
- * onCollapse 有值时多出「收起」按钮——已结束行点开成卡片的收回入口。
+ * Just-ended card (ended section, within 30 minutes; ended rows reuse it when expanded): outcome
+ * color + last reply (default one line + expand). When onCollapse is present an extra "Collapse"
+ * button appears — the collapse entry for an ended row expanded into a card.
  */
 export function RecentCard(props: CardProps & { onCollapse?: (() => void) | undefined }): ReactElement {
-  // now 只为与其它卡片同构的 props 签名存在（已结束卡片没有时长角标）
+  // now exists only for the props signature shared with the other cards (ended cards have no elapsed badge)
   const { s, onCollapse } = props;
   const outcome = outcomeOf(s);
   return (
@@ -394,14 +407,14 @@ export function RecentCard(props: CardProps & { onCollapse?: (() => void) | unde
       <ReplyView s={s} />
       {onCollapse !== undefined ? (
         <button className="zxe-fold" type="button" onClick={onCollapse}>
-          收起
+          Collapse
         </button>
       ) : null}
     </article>
   );
 }
 
-/** 已结束的一行（超出 30 分钟的）：图标 + 结果 + 标题 +（全部项目时的仓库名，repo 缺失回退 cwd）+ 时刻；点行展开成卡片。 */
+/** One ended row (past the 30-minute window): icon + outcome + title + (repo name when showing all projects, falling back to cwd when repo is missing) + time; click the row to expand into a card. */
 export function EndedRow(props: CardProps & { onToggle?: (() => void) | undefined }): ReactElement {
   const { s, onToggle } = props;
   const outcome = outcomeOf(s);

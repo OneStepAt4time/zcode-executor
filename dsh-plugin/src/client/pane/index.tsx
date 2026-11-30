@@ -1,9 +1,13 @@
-// src/client/pane/index.tsx —— 观察面板 Body：右栏 tab 的组件本体（register-tab.ts 挂它进
-// sidebar.right.pane.tab 槽）。信息架构照 view.ts 的三段语义与 mockup/pane.html 的版式：
-// 摘要计数行（可点跳分段）+ 实时指示 + 时钟、范围切换（本项目/全部项目，chip 态组件内自持）、
-// 断连横幅、三段（吸顶标题、计数；挂起/中断/执行中/闲时排队/刚结束成卡片、其余一行一条且
-// 点行展开成卡片看回复、上限 20 条）、空态文案。数据来自 store，过滤与文案全部走 view.ts 纯函数。
-// 面板只看不应答：全树没有任何 approve/deny/answer 控件（AGENTS.md 硬边界）。
+// src/client/pane/index.tsx — the watch pane Body: the component body of the right-sidebar tab
+// (register-tab.ts mounts it into the sidebar.right.pane.tab slot). The information architecture
+// follows view.ts's three-section semantics and the layout of mockup/pane.html: a summary count
+// row (clickable to jump to a section) + live indicator + clock, scope switch (this project / all
+// projects, chip state held inside the component), disconnect banner, three sections (sticky
+// headers with counts; pending/stale/running/off-peak queued/just ended become cards, the rest
+// one row each, click a row to expand into a card with the reply, capped at 20), and empty-state
+// copy. Data comes from the store; filtering and copy all go through view.ts pure functions.
+// The pane watches only and never answers: the whole tree has no approve/deny/answer controls (a
+// hard boundary from AGENTS.md).
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { ReactElement } from 'react';
 import type { SnapshotStore, SnapshotStoreState } from '../store.ts';
@@ -12,14 +16,14 @@ import type { SessionSnapshot } from '../view.ts';
 import { EndedRow, PendingCard, QueueCard, RecentCard, RunningCard, StaleCard, repoNameOf } from './cards.tsx';
 import { PulseIcon } from './icons.tsx';
 
-/** 面板的「已结束」条数上限（CC mod 是 5，面板放宽到 20；SPEC 用户故事 13）。 */
+/** The pane's cap on the "ended" count (CC mod is 5, the pane widens it to 20; SPEC user story 13). */
 export const PANE_DONE_LIMIT = 20;
 
 type Link = SnapshotStoreState['link'];
 type ScopeChip = 'proj' | 'all';
 type SectionKey = 'todo' | 'doing' | 'done';
 
-/** 每隔 tickMs 跳一次的当前时间：时长角标（已运行 N 分钟）的燃料。 */
+/** Current time ticking every tickMs: the fuel for elapsed badges ("Running N min"). */
 function useNow(tickMs: number): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -35,7 +39,7 @@ function useNow(tickMs: number): number {
 
 const twoDigits = (n: number): string => String(n).padStart(2, '0');
 
-/** 实时时钟 HH:MM:SS，每秒一跳（独立小组件，整面板不必跟着每秒重渲）。 */
+/** Live clock HH:MM:SS, ticking every second (an isolated widget so the whole pane need not re-render each second). */
 function LiveClock(): ReactElement {
   const now = useNow(1000);
   const d = new Date(now);
@@ -46,8 +50,10 @@ function LiveClock(): ReactElement {
   );
 }
 
-/** 摘要行：三段计数（点击滚动到对应分段）+ 实时指示（连接态着色，live 带脉冲点与时钟）+
- * 数据时钟（最后一次数据变化的时刻——与走秒的本地钟对比即可看出数据流是否停格，2026-10-07 排障加）。 */
+/** Summary row: three section counts (click to scroll to the section) + live indicator (colored by
+ * connection state, live with a pulse dot and clock) + data clock (the moment of the last data
+ * change — compare it against the ticking local clock to see whether the data stream has stalled;
+ * added while debugging on 2026-10-07). */
 function SummaryRow(props: {
   counts: { todo: number; doing: number; done: number };
   link: Link;
@@ -67,11 +73,11 @@ function SummaryRow(props: {
     : '--:--:--';
   return (
     <div className="zxe-summary">
-      {chip('todo', 'zxe-c-todo', '待处理', counts.todo)}
-      {chip('doing', 'zxe-c-doing', '执行中', counts.doing)}
-      {chip('done', 'zxe-c-done', '已结束', counts.done)}
-      <span className="zxe-live" data-link={link} title="「数据」是最后一次数据到达的时刻：和右侧走秒的本地钟差距变大，说明数据流停格">
-        <span className="zxe-dclock">数据 {dataClock}</span>
+      {chip('todo', 'zxe-c-todo', 'Pending', counts.todo)}
+      {chip('doing', 'zxe-c-doing', 'Running', counts.doing)}
+      {chip('done', 'zxe-c-done', 'Ended', counts.done)}
+      <span className="zxe-live" data-link={link} title='"Data" is the moment the last data arrived: if the gap to the second-ticking local clock on the right grows, the data stream has stalled'>
+        <span className="zxe-dclock">Data {dataClock}</span>
         <PulseIcon size={12} />
         <LiveClock />
       </span>
@@ -79,7 +85,7 @@ function SummaryRow(props: {
   );
 }
 
-/** 范围切换：本项目 / 全部项目（chip 态在 Body 自持）；旁注当前仓库名或「显示全部项目」。 */
+/** Scope switch: this project / all projects (chip state held in Body); a side note with the current repo name or "showing all projects". */
 function ScopeBar(props: {
   scope: ScopeChip;
   scopeRepo: string | null;
@@ -87,15 +93,15 @@ function ScopeBar(props: {
 }): ReactElement {
   const { scope, scopeRepo, onChange } = props;
   const note =
-    scope === 'all' ? '显示全部项目' : scopeRepo !== null ? repoNameOf(scopeRepo) : '未识别当前项目，显示全部';
+    scope === 'all' ? 'Showing all projects' : scopeRepo !== null ? repoNameOf(scopeRepo) : 'Current project not recognized, showing all';
   return (
     <div className="zxe-scopebar">
-      <span className="zxe-seg" role="group" aria-label="显示范围">
+      <span className="zxe-seg" role="group" aria-label="Display scope">
         <button type="button" aria-pressed={scope === 'proj'} onClick={() => onChange('proj')}>
-          本项目
+          This project
         </button>
         <button type="button" aria-pressed={scope === 'all'} onClick={() => onChange('all')}>
-          全部项目
+          All projects
         </button>
       </span>
       <span className="zxe-scope-note">{note}</span>
@@ -103,7 +109,7 @@ function ScopeBar(props: {
   );
 }
 
-/** 分段：吸顶标题（可被摘要行计数点跳过来）+ 计数 + 内容。 */
+/** Section: sticky title (jump targets of the summary row counts) + count + content. */
 function Section(props: {
   title: string;
   count: string;
@@ -122,19 +128,19 @@ function Section(props: {
   );
 }
 
-/** 断连 / 启动失败横幅的文案：down 用服务端带来的原因，failed 指向 execPath 配置。 */
+/** Copy of the disconnected / start-failed banner: down uses the reason from the server, failed points at the execPath setting. */
 function bannerOf(state: SnapshotStoreState): string | null {
-  if (state.link === 'down') return state.message ?? '实时连接中断，正在重连。重连完成前的变化不补提示。';
-  if (state.link === 'failed') return state.message ?? 'watch 进程启动失败：请检查插件设置里的 execPath（zcode-executor 可执行文件路径）。';
+  if (state.link === 'down') return state.message ?? 'Live connection lost, reconnecting. Changes made before the reconnect completes are not backfilled.';
+  if (state.link === 'failed') return state.message ?? 'watch process failed to start: check execPath in the plugin settings (the zcode-executor executable path).';
   return null;
 }
 
-/** 卡片选择：待处理段挂起 → PendingCard、中断 → StaleCard。 */
+/** Card selection for the todo section: pending renders PendingCard, stale renders StaleCard. */
 function TodoCard(props: { s: SessionSnapshot; now: number }): ReactElement {
   return props.s.phase === 'stale' ? <StaleCard s={props.s} now={props.now} /> : <PendingCard s={props.s} now={props.now} />;
 }
 
-/** 执行中段：闲时排队 → QueueCard，其余 → RunningCard。 */
+/** The doing section: off-peak queued renders QueueCard, the rest renders RunningCard. */
 function DoingCard(props: { s: SessionSnapshot; now: number }): ReactElement {
   return props.s.offpeakQueue !== undefined && props.s.offpeakQueue !== null ? (
     <QueueCard s={props.s} now={props.now} />
@@ -144,21 +150,23 @@ function DoingCard(props: { s: SessionSnapshot; now: number }): ReactElement {
 }
 
 /**
- * 面板 Body。props 的其余成员是槽位框架注入的（hooks/useSession 等），这里只用得到 store；
- * inject 工厂由 register-tab.ts 提供 { store }。
- * @param props - store 与槽位框架的标准注入。
+ * The pane Body. The other props members are injected by the slot framework (hooks/useSession
+ * etc.); only the store is used here. The inject factory is provided by register-tab.ts as
+ * { store }.
+ * @param props - The store plus the slot framework's standard injections.
  */
 export function Body(props: { store: SnapshotStore }): ReactElement {
   const { store } = props;
-  // 第三参 getServerSnapshot 只在服务端渲染取快照时用（scripts/preview.mjs 的静态预览走这条
-  // 路，缺它 react-dom/server 直接抛「Missing getServerSnapshot」）；客户端挂载后仍只用第二
-  // 参，行为不变——两参是同一个 getState。
+  // The third getServerSnapshot argument is only used when server rendering takes a snapshot
+  // (scripts/preview.mjs's static preview goes down that path; without it react-dom/server
+  // throws "Missing getServerSnapshot"); after client mount only the second argument is used and
+  // behavior is unchanged — both are the same getState.
   const state = useSyncExternalStore(store.subscribe, store.getState, store.getState);
-  // 时长角标的走字（每分钟）；时钟的每秒跳在 LiveClock 自持
+  // Elapsed badges tick once a minute; the clock's once-per-second tick lives in LiveClock
   const now = useNow(60_000);
-  // 范围 chip：本项目（按所属仓库过滤）/ 全部项目（旁路过滤并标注仓库名）
+  // Scope chip: this project (filtered by owning repo) / all projects (bypasses the filter and annotates the repo name)
   const [scope, setScope] = useState<ScopeChip>('proj');
-  // 已结束行点开的会话 id 集合：点行展开成卡片（看回复），卡片上「收起」收回成行
+  // Set of session ids expanded from ended rows: click a row to expand into a card (to see the reply), "Collapse" on the card folds it back into a row
   const [expandedEnded, setExpandedEnded] = useState<ReadonlySet<string>>(() => new Set());
   const toggleEnded = (id: string): void => {
     setExpandedEnded((prev) => {
@@ -178,7 +186,7 @@ export function Body(props: { store: SnapshotStore }): ReactElement {
   };
 
   const sessions = Object.values(state.table);
-  // 本项目 chip 且识别到了过滤仓库才过滤；范围仓库 null（未识别）时显示全部并注明
+  // Filter only when the this-project chip is active and a filter repo was recognized; when the scope repo is null (unrecognized), show all and say so
   const repoActive = scope === 'proj' && state.scopeRepo !== null;
   const visible = repoActive ? filterByRepo(sessions, state.scopeRepo) : sessions;
   const sections = sectionsOf(visible, now, PANE_DONE_LIMIT);
@@ -193,20 +201,22 @@ export function Body(props: { store: SnapshotStore }): ReactElement {
         <ScopeBar scope={scope} scopeRepo={state.scopeRepo} onChange={setScope} />
         {banner !== null ? <div className="zxe-banner">{banner}</div> : null}
         {isEmptyPane ? (
-          <div className="zxe-empty">没有 zcode 会话。</div>
+          <div className="zxe-empty">No zcode sessions.</div>
         ) : (
           <>
             <Section
-              title="待处理"
+              title="Pending"
               count={String(sections.counts.todo)}
               innerRef={(el) => {
                 sectionRefs.todo.current = el;
               }}
               isEmpty={sections.todo.length === 0}
-              empty="没有挂起的回合。"
+              empty="No pending turns."
             >
-              {/* 与已结束段同款容器：卡片族的横向留白与间距都在 .zxe-cards 上（2026-10-07 修复：
-                  此前两段裸渲染导致贴边，已结束段改的 padding 对它们不生效） */}
+              {/* Same container as the ended section: the card family's horizontal padding and
+                  spacing live on .zxe-cards (fixed on 2026-10-07: the two sections previously
+                  rendered bare and hugged the edges; the padding added for the ended section did
+                  not apply to them) */}
               <div className="zxe-cards">
                 {sections.todo.map((s) => (
                   <TodoCard key={s.id} s={s} now={now} />
@@ -214,13 +224,13 @@ export function Body(props: { store: SnapshotStore }): ReactElement {
               </div>
             </Section>
             <Section
-              title="执行中"
+              title="Running"
               count={String(sections.counts.doing)}
               innerRef={(el) => {
                 sectionRefs.doing.current = el;
               }}
               isEmpty={sections.doing.length === 0}
-              empty="没有执行中的回合。"
+              empty="No running turns."
             >
               <div className="zxe-cards">
                 {sections.doing.map((s) => (
@@ -229,13 +239,13 @@ export function Body(props: { store: SnapshotStore }): ReactElement {
               </div>
             </Section>
             <Section
-              title="已结束"
-              count={shownDone > 0 ? `最近 ${shownDone} 条` : '0'}
+              title="Ended"
+              count={shownDone > 0 ? `last ${shownDone}` : '0'}
               innerRef={(el) => {
                 sectionRefs.done.current = el;
               }}
               isEmpty={shownDone === 0}
-              empty="还没有结束的回合。"
+              empty="No ended turns yet."
             >
               <>
                 {sections.recent.length > 0 ? (

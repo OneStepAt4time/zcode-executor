@@ -1,28 +1,38 @@
-// scripts/preview.mjs —— 观察面板「真实渲染预览」harness：不起 DSH 宿主，把真实的
-// lib/client.js bundle、真实的 store、真实的样式渲染成浏览器可直接打开的静态 HTML
-// （.preview/pane.html），给 T6 视觉打磨与 mockup/pane.html 并排比对用。
+// scripts/preview.mjs — watch pane "real-render preview" harness: without starting the DSH
+// host, it renders the real lib/client.js bundle, the real store, and the real styles into a
+// static HTML page a browser can open directly (.preview/pane.html), for T6 visual polish and
+// side-by-side comparison with mockup/pane.html.
 //
-// 用法：node scripts/preview.mjs（或 npm run preview）。只读现有产物，只写 .preview/。
+// Usage: node scripts/preview.mjs (or npm run preview). Reads existing build output only and
+// writes only .preview/.
 //
-// 与真实宿主的对应关系：
-// · window.__ModuleLoader__.load({ id, factory })：假 loader 收下 factory，本脚本用
-//   自己的模块表调 factory(require)——react 与 react/jsx-runtime 用 dsh-web-mobile 的
-//   react@18.3.1 / react-dom@18.3.1（同一份 realpath，防双 React hooks 崩，脚本内断言）；
-//   @deepseek-ai/dsh-client-ui-primitives 不提供，require 抛错被 host-modules.ts 的
-//   try/catch 探测落 null——面板走自绘图标与自绘 Markdown 回退，这是真实回退代码路径。
-// · document：最小假对象（createElement('style') 出带 dataset/textContent/remove 的轻量
-//   节点，head.appendChild 收集），只够 apply 的样式注入用。
-// · ctx：最小假上下文——effect 立即执行并收集 dispose；inject(['sidebarRightTabs'])
-//   当场给服务（cordis「等服务」的等待语义不在预览范围）；sessions/workspaces 各给一个
-//   不变化的 observable，主视图行带样例仓库的 cwd，让 apply 的 scope 派生真实走到 repo 路由。
-// · 数据：node:http 桩服务器喂 store 的流端点，样例行照搬 test/reducer.test.mjs:154-203
-//   对齐 mockup/pane.html 的那组（hello → 挂起审批 / 执行中 / 闲时排队 / 刚结束卡 /
-//   已结束五行 → synced）；唯一改动是把 since 换成相对当前时钟，卡片/行分段与时长角标才
-//   和 mockup 同款，另有两处按 ask 标注（见 SAMPLE_SESSIONS 上方注释）。
-// · 渲染：react-dom/server 的 renderToStaticMarkup 渲染槽位注册的 Body；渲染前等 store
-//   到 synced。useSyncExternalStore 的第三参 getServerSnapshot 由 src/client/pane/index.tsx
-//   提供（仅 SSR 取快照用，客户端行为不变，理由见该处注释）。
-// 自检断言失败即非零退出。
+// Correspondence with the real host:
+// · window.__ModuleLoader__.load({ id, factory }): a fake loader receives the factory, and this
+//   script calls factory(require) with its own module table — react and react/jsx-runtime use
+//   dsh-web-mobile's react@18.3.1 / react-dom@18.3.1 (the same copy, guarding against the
+//   dual-React hooks crash; asserted in the script);
+//   @deepseek-ai/dsh-client-ui-primitives is not provided, so its require throws and
+//   host-modules.ts's try/catch probe lands on null — the pane uses the self-drawn icons and
+//   the self-drawn Markdown fallback, which is the real fallback code path.
+// · document: a minimal fake object (createElement('style') returns a lightweight node with
+//   dataset/textContent/remove, and head.appendChild collects them), just enough for apply's
+//   style injection.
+// · ctx: a minimal fake context — effects run immediately and their disposers are collected;
+//   inject(['sidebarRightTabs']) hands over the service on the spot (cordis's "wait for
+//   service" semantics are out of preview scope); sessions/workspaces each get an observable
+//   that never changes, and the main-view row carries the sample repo's cwd so apply's scope
+//   derivation really exercises the repo routing.
+// · Data: a node:http stub server feeds the store's stream endpoint; the sample rows are taken
+//   from test/reducer.test.mjs:154-203, the set aligned with mockup/pane.html
+//   (hello → pending approval / running / off-peak queued / just-ended card /
+//   five ended rows → synced); the only change is making since relative to the current clock,
+//   so card/row segmentation and duration badges match the mockup, plus two ask-flagged tweaks
+//   (see the comment above SAMPLE_SESSIONS).
+// · Rendering: react-dom/server's renderToStaticMarkup renders the Body registered at the
+//   slot; before rendering it waits for the store to reach synced. useSyncExternalStore's
+//   third argument getServerSnapshot is provided by src/client/pane/index.tsx (used only to
+//   take the SSR snapshot; client behavior is unchanged; see the comment there for why).
+// A failing self-check assertion exits non-zero.
 import { readFile, writeFile, mkdir, readdir } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
@@ -35,29 +45,29 @@ const bundlePath = join(root, 'lib', 'client.js');
 const outDir = join(root, '.preview');
 const outPath = join(outDir, 'pane.html');
 
-// 样例所属仓库（reducer.test.mjs:155 同款）：apply 的 scope 派生把 repo 路由解析到它。
+// Repo the samples belong to (same as reducer.test.mjs:155): apply's scope derivation routes the repo to it.
 const SAMPLE_REPO = '/Volumes/MacData/projects/zcode-executor';
 
-// ---- React 18.3.1：从 dsh-web-mobile 的 .pnpm 取，react 与 react-dom 必须同一份 ----
+// ---- React 18.3.1: taken from dsh-web-mobile's .pnpm; react and react-dom must be the same copy ----
 const pnpmDir = join(dirname(root), 'dsh-web-mobile', 'node_modules', '.pnpm');
 const reactDir = join(pnpmDir, 'react@18.3.1', 'node_modules', 'react');
 const pnpmEntries = await readdir(pnpmDir).catch(() => []);
 const reactDomEntry = pnpmEntries.find((name) => name.startsWith('react-dom@18.3.1'));
 if (!reactDomEntry) {
-  console.error(`[preview] 在 ${pnpmDir} 下找不到 react-dom@18.3.1（找到了：${pnpmEntries.filter((n) => n.startsWith('react-dom')).join(', ') || '无'}）`);
+  console.error(`[preview] react-dom@18.3.1 not found under ${pnpmDir} (found: ${pnpmEntries.filter((n) => n.startsWith('react-dom')).join(', ') || 'none'})`);
   process.exit(1);
 }
 const reactDomDir = join(pnpmDir, reactDomEntry, 'node_modules', 'react-dom');
-// 锚在 react-dom 目录里解析：它内部 require('react') 走的正是这里，拿到的必是同一份
+// Resolve anchored inside the react-dom directory: its internal require('react') goes through exactly here, so it must get the same copy
 const reqFromDom = createRequire(join(reactDomDir, 'index.js'));
 const React = reqFromDom('react');
 const jsxRuntime = reqFromDom('react/jsx-runtime');
 const ReactDOMServer = reqFromDom('react-dom/server');
 const ReactDirect = createRequire(join(reactDir, 'index.js'))('react');
-assert.equal(React.version, '18.3.1', `react 版本应为 18.3.1，收到 ${React.version}`);
-assert.equal(ReactDirect, React, 'react 与 react-dom 必须同一份，防双 React hooks 崩');
+assert.equal(React.version, '18.3.1', `react version should be 18.3.1, got ${React.version}`);
+assert.equal(ReactDirect, React, 'react and react-dom must be the same copy (guards the dual-React hooks crash)');
 
-// ---- 假 window / 假 loader：收下 factory（真实宿主在这里把 bundle 激活） ----
+// ---- Fake window / fake loader: receives the factory (the real host activates the bundle here) ----
 const loaded = { id: null, factory: null };
 globalThis.window = {
   __ModuleLoader__: {
@@ -67,7 +77,7 @@ globalThis.window = {
     },
   },
 };
-// 假 document：够 apply 的 <style data-plugin> 注入即可
+// Fake document: just enough for apply's <style data-plugin> injection
 const styleTags = [];
 globalThis.document = {
   head: {
@@ -89,27 +99,30 @@ globalThis.document = {
 };
 
 const source = await readFile(bundlePath, 'utf8');
-new Function(source)(); // 顶层只调 window.__ModuleLoader__.load，工厂先收着
+new Function(source)(); // top level only calls window.__ModuleLoader__.load; the factory is held for later
 if (typeof loaded.factory !== 'function') {
-  console.error('[preview] bundle 没把工厂交给 __ModuleLoader__.load，lib/client.js 形状变了？');
+  console.error('[preview] bundle did not hand a factory to __ModuleLoader__.load — has lib/client.js changed shape?');
   process.exit(1);
 }
 
-// 工厂的模块表：react 同份供给；primitives 故意不提供（老宿主的真实形状，探测自然落 null）
+// The factory's module table: react supplied as the same copy; primitives deliberately absent (the real shape on old hosts; the probe naturally lands on null)
 const provided = { react: React, 'react/jsx-runtime': jsxRuntime };
 const hostRequire = (id) => {
   if (id in provided) return provided[id];
-  throw new Error(`[preview] 模块表没有 ${id}（宿主未提供，面板探测落 null 走自绘回退）`);
+  throw new Error(`[preview] module table has no ${id} (not provided by the host; the pane probe lands on null and uses the self-drawn fallback)`);
 };
 const plugin = loaded.factory(hostRequire); // { name, inject, apply }
 
-// ---- 桩 stream 服务器：样例行照搬 test/reducer.test.mjs:154-203（对齐 mockup/pane.html） ----
-// 两处与夹具的偏差（都有 ask/比对理由）：
-// 1. since 改为相对当前时钟（夹具固定在 2026-10-02，相对渲染时刻才能复现 mockup 的
-//    卡片/行分段与「已等待 3 分钟」这类角标——归约器测试注释本就说各行时刻是相对钟面的换算）。
-// 2. 执行中卡的 replyMarkdown 按夹具前两句续写 mockup/pane.html:435-449 的回复全文
-//    （ask 指定「replyMarkdown 含代码块」：围栏代码块 + 列表行，顺带如实暴露自绘
-//    Markdown 不渲染列表的回退效果）。
+// ---- Stub stream server: sample rows taken from test/reducer.test.mjs:154-203 (aligned with mockup/pane.html) ----
+// Two deviations from the fixture (both have ask/comparison rationale):
+// 1. since is made relative to the current clock (the fixture is pinned to 2026-10-02; only a
+//    since relative to render time reproduces the mockup's card/row segmentation and badges
+//    like "waited 3 minutes" — the reducer test comments already say each row's times are
+//    conversions from a relative clock face).
+// 2. The running card's replyMarkdown extends the fixture's first two sentences into the full
+//    reply text from mockup/pane.html:435-449
+//    (the ask requires "replyMarkdown contains a code block": a fenced code block plus list
+//    rows, which also honestly exposes the self-drawn Markdown fallback of not rendering lists).
 const NOW = Date.now();
 const ago = (min) => new Date(NOW - min * 60_000).toISOString();
 const snap = (over) => ({
@@ -170,7 +183,7 @@ const SAMPLE_SESSIONS = [
     offpeakQueue: { phase: 'queued', position: 2 } }),
   snap({ id: 'x_4e0b19cc', title: 'T1-api-client', task: 'tasks/T1-api.md', phase: 'exited', lastOutcome: 'done', since: ago(2), repo: SAMPLE_REPO,
     reply: ['client 封装完成，四个端点都有测试覆盖，npm test 41 个用例全绿。'] }),
-  // 已结束五行（reducer.test.mjs:176-182 同款）：已超时（40 分钟，30 分钟窗口外稳定成行；避开 30 分钟整点边界防抖动）/ 执行失败 / 已取消（zeta-base，本项目范围被过滤）/ 空闲 / 已退出
+  // Five ended rows (same as reducer.test.mjs:176-182): timed out (40 min, stably outside the 30-min window; avoids the 30-min boundary to prevent jitter) / failed / cancelled (zeta-base, filtered out by this project's scope) / idle / exited
   snap({ id: 'x_11aaaaaa', title: 'T0-probe', phase: 'exited', lastOutcome: 'timeout', since: ago(40), repo: SAMPLE_REPO }),
   snap({ id: 'x_22bbbbbb', title: 'T3-flaky-test', phase: 'exited', lastOutcome: 'failed', since: ago(48), repo: SAMPLE_REPO }),
   snap({ id: 'x_33cccccc', title: 'T6-bench', phase: 'exited', lastOutcome: 'cancelled', since: ago(101), repo: '/Volumes/MacData/projects/zeta-base' }),
@@ -183,17 +196,17 @@ const stubBase = await new Promise((resolveServer) => {
   const server = createServer((req, res) => {
     const { pathname } = new URL(req.url ?? '/', 'http://stub');
     if (pathname === '/zcode-executor/stream') {
-      // 回放形状照 routes.ts 的 stream 路由：connection live + hello + 表 + synced
+      // Replay shape mirrors routes.ts's stream route: connection live + hello + table + synced
       res.writeHead(200, { 'Content-Type': 'application/x-ndjson' });
       const send = (line) => res.write(`${JSON.stringify(line)}\n`);
       send({ type: 'connection', link: 'live', message: null });
-      send({ type: 'hello', repo: null }); // 插件从用户主目录 spawn，范围仓库为 null
+      send({ type: 'hello', repo: null }); // plugin spawns from the user's home directory, so the scope repo is null
       for (const session of SAMPLE_SESSIONS) send({ type: 'session', session });
       send({ type: 'synced' });
       return;
     }
     if (pathname === '/zcode-executor/snapshot') {
-      // 流健康时 store 绝不该轮询到这里；给出同表的全量兜底，万一轮询也不倒拨状态
+      // While the stream is healthy the store should never poll here; serves a full fallback of the same table so a stray poll never rolls state back
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ link: 'live', message: null, synced: true, table: sampleTable }));
       return;
@@ -211,20 +224,20 @@ const stubBase = await new Promise((resolveServer) => {
     globalThis.__previewServer = server;
   });
 });
-// store 的 baseUrl 是空串（同源相对路径，浏览器语义）；Node 的 fetch 要绝对地址，这里补桩根
+// The store's baseUrl is an empty string (same-origin relative paths, browser semantics); Node's fetch needs absolute URLs, so the stub root is prepended here
 const realFetch = globalThis.fetch;
 globalThis.fetch = (input, init) => {
   const url = typeof input === 'string' ? input : String(input?.url ?? input);
   return realFetch(new URL(url, stubBase), init);
 };
 
-// ---- 假 ctx：effect 即执行并收集 dispose；inject 当场给 sidebarRightTabs；两个 observable 不变化 ----
+// ---- Fake ctx: effects run immediately and their disposers are collected; inject hands over sidebarRightTabs on the spot; both observables never change ----
 const disposables = [];
 const captured = { body: null, slotDef: null, tabDef: null };
 const makeObservable = (snapshot) => ({
   getSnapshot: () => snapshot,
   subscribe: (fn) => {
-    void fn; // cwd 不变化，预览期间没有通知
+    void fn; // cwd never changes, no notifications during the preview
     return () => {};
   },
 });
@@ -254,7 +267,7 @@ const ctx = {
     const dispose = fn({ get: (name) => (name === 'sidebarRightTabs' ? tabsService : undefined), slots });
     if (typeof dispose === 'function') disposables.push(dispose);
   },
-  // 主视图行带样例仓库的 cwd：mainSessionCwdOf 选中它 → repo 路由 → store.setScopeRepo
+  // The main-view row carries the sample repo's cwd: mainSessionCwdOf picks it → repo routing → store.setScopeRepo
   sessions: { list: makeObservable({ byId: { 'host-main': { id: 'host-main', cwd: SAMPLE_REPO, retainedBy: { mainView: 1 } } } }) },
   workspaces: { list: makeObservable({ items: [] }) },
 };
@@ -263,7 +276,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 async function waitFor(fn, label, ms = 10_000) {
   const deadline = Date.now() + ms;
   while (!fn()) {
-    if (Date.now() > deadline) throw new Error(`waitFor 超时：${label}`);
+    if (Date.now() > deadline) throw new Error(`waitFor timed out: ${label}`);
     await sleep(10);
   }
 }
@@ -271,41 +284,41 @@ async function waitFor(fn, label, ms = 10_000) {
 plugin.apply(ctx);
 const store = captured.slotDef?.inject?.().store;
 if (!store) {
-  console.error('[preview] 没捕获到 sidebar.right.pane.tab 槽位的注册（Body / inject），假 ctx 的 slots 形状对不上？');
+  console.error('[preview] no sidebar.right.pane.tab slot registration captured (Body / inject) — fake ctx slots shape mismatch?');
   process.exit(1);
 }
 
-// 渲染前等 store 到 synced（桩发完行后轮询 getState），scope 派生也落地
-await waitFor(() => store.getState().synced, 'store 同步（桩已吐完 hello→session×9→synced）');
-await waitFor(() => Object.keys(store.getState().table).length === SAMPLE_SESSIONS.length, '9 条样例会话全部进表');
-await waitFor(() => store.getState().scopeRepo === SAMPLE_REPO, 'scope 派生到样例仓库');
+// Before rendering, wait for the store to reach synced (the stub polls getState after finishing its lines); the scope derivation also lands
+await waitFor(() => store.getState().synced, 'store synced (stub finished emitting hello→session×9→synced)');
+await waitFor(() => Object.keys(store.getState().table).length === SAMPLE_SESSIONS.length, 'all 9 sample sessions entered the table');
+await waitFor(() => store.getState().scopeRepo === SAMPLE_REPO, 'scope derived to the sample repo');
 
-// ---- SSR 渲染：Body 的 props 照 pane/index.tsx 的期望形状（store 由槽位 inject 下发） ----
+// ---- SSR render: Body's props follow the shape pane/index.tsx expects (the store is passed down via slot inject) ----
 const Body = captured.body;
-assert.equal(typeof Body, 'function', '槽位注册的 Body 应是函数组件');
+assert.equal(typeof Body, 'function', 'Body registered at the slot should be a function component');
 const dom = ReactDOMServer.renderToStaticMarkup(React.createElement(Body, captured.slotDef.inject()));
 
-// 样式文本先留快照再收摊：dispose 会真实地 tag.remove()（忠实行为），收摊后 styleTags 就空了
+// Snapshot the style text before teardown: dispose really calls tag.remove() (faithful behavior), so styleTags is empty after teardown
 const paneCss = styleTags.map((t) => t.textContent).join('\n');
 
-// 收摊：停 store、清定时器、关服务器（10 秒的到点说明定时器也在 dispose 里）
+// Teardown: stop the store, clear timers, close the server (everything expiring at 10 seconds confirms timers are disposed too)
 for (const dispose of disposables.reverse()) dispose();
 globalThis.fetch = realFetch;
 globalThis.__previewServer.closeAllConnections();
 await new Promise((resolve) => globalThis.__previewServer.close(resolve));
 
-// ---- 组装完整文档：mockup 主题令牌（照搬）+ 预览控件 + 插件样式 + 渲染 DOM ----
+// ---- Assemble the full document: mockup theme tokens (copied verbatim) + preview controls + plugin styles + rendered DOM ----
 if (!paneCss) {
-  console.error('[preview] 没捕获到插件注入的 <style>（apply 的样式 effect 没跑？）');
+  console.error('[preview] no plugin-injected <style> captured (did apply\'s style effect not run?)');
   process.exit(1);
 }
 
-// 主题令牌：逐字照搬 mockup/pane.html:24-69（浅 :root 与深 body[data-ds-dark-theme]）
-const THEME_CSS = `  /* ---- 主题令牌：照搬 mockup/pane.html:24-69（真实插件由宿主提供，这里自带近似取值以便独立预览） ---- */
+// Theme tokens: copied verbatim from mockup/pane.html:24-69 (light :root and dark body[data-ds-dark-theme])
+const THEME_CSS = `  /* ---- Theme tokens: copied from mockup/pane.html:24-69 (the real plugin gets them from the host; approximate values bundled here so the preview stands alone) ---- */
   :root {
-    --dsw-alias-bg-base: #f4f5f7;            /* 应用底 */
-    --dsw-alias-bg-layer-1: #ffffff;         /* 面板/卡片面 */
-    --dsw-alias-bg-layer-2: #eef0f3;         /* 次级面（代码块、分段控件槽） */
+    --dsw-alias-bg-base: #f4f5f7;            /* app base */
+    --dsw-alias-bg-layer-1: #ffffff;         /* pane/card surfaces */
+    --dsw-alias-bg-layer-2: #eef0f3;         /* secondary surfaces (code blocks, segmented-control slots) */
     --dsw-alias-bg-layer-3: #e4e7ec;
     --dsw-alias-border-l1: #e6e8ec;
     --dsw-alias-border-l2: #d6dae1;
@@ -321,7 +334,7 @@ const THEME_CSS = `  /* ---- 主题令牌：照搬 mockup/pane.html:24-69（真�
     --dsw-alias-state-idle-primary: #6e7681;
     --dsw-alias-state-business-primary: #4f6ef7;
     --dsw-focus-ring-color: #4176e6;
-    /* 插件自有派生色（同风格状态色，深浅各配） */
+    /* Plugin-owned derived colors (state colors in the same style, paired light/dark) */
     --zxe-ok: var(--dsw-alias-state-success-primary);
     --zxe-warn: var(--dsw-alias-state-warn-primary);
     --zxe-err: var(--dsw-alias-state-error-primary);
@@ -349,7 +362,7 @@ const THEME_CSS = `  /* ---- 主题令牌：照搬 mockup/pane.html:24-69（真�
     --dsw-focus-ring-color: #7aaaff;
   }`;
 
-// 舞台与右栏容器：照搬 mockup/pane.html 的 .stage/.sidebar/.tabbar（.pane 换成槽位容器）
+// Stage and right-sidebar containers: copied from mockup/pane.html's .stage/.sidebar/.tabbar (.pane becomes the slot container)
 const SHELL_CSS = `
   * { box-sizing: border-box; }
   html, body { height: 100%; }
@@ -372,7 +385,7 @@ const SHELL_CSS = `
     border-left: 1px solid var(--dsw-alias-border-l2);
     display: flex; flex-direction: column;
   }
-  .tabbar { /* 宿主提供的 tab 标题行，仅示意（照搬 mockup） */
+  .tabbar { /* host-provided tab title row, for illustration only (copied from the mockup) */
     display: flex; align-items: center; gap: 8px;
     height: 38px; padding: 0 12px; flex: none;
     border-bottom: 1px solid var(--dsw-alias-border-l1);
@@ -385,9 +398,9 @@ const SHELL_CSS = `
     color: var(--dsw-alias-label-dimmed); display: grid; place-items: center; cursor: default;
   }
   .tabbar .icon { display: block; }
-  .pane-slot { flex: 1; min-height: 0; } /* 宿主槽位容器：.zxe-pane 在里面 height:100% */
+  .pane-slot { flex: 1; min-height: 0; } /* host slot container: .zxe-pane gets height:100% inside */
 
-  /* ---- 预览控件（照 mockup 控件区，只留主题切换） ---- */
+  /* ---- Preview controls (modeled on the mockup controls area, theme toggle only) ---- */
   .controls {
     position: fixed; left: 16px; top: 16px; width: 250px;
     background: var(--dsw-alias-bg-layer-1); border: 1px solid var(--dsw-alias-border-l2);
@@ -405,7 +418,7 @@ const SHELL_CSS = `
   .controls .cap { margin-top: 8px; color: var(--dsw-alias-label-dimmed); font-size: 11px; }
   @media (max-width: 900px) { .controls { display: none; } }`;
 
-// 静态图标 <symbol>：照搬 mockup/pane.html:350-363（tabbar 示意图标用；面板本体自绘 SVG 内联，不依赖这里）
+// Static icon <symbol>s: copied from mockup/pane.html:350-363 (for the tabbar illustration icons; the pane body inlines its own SVG and does not depend on these)
 const SYMBOLS = `<svg width="0" height="0" style="position:absolute" aria-hidden="true">
   <defs>
     <symbol id="i-tab" viewBox="0 0 20 20"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="3.5" width="13" height="13" rx="3"/><path d="M7 12.5V10c0-1.7 1.3-3 3-3s3 1.3 3 3v2.5"/></g></symbol>
@@ -419,12 +432,13 @@ const html = `<!DOCTYPE html>
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>zcode 任务 · 真实渲染预览（scripts/preview.mjs）</title>
+<title>zcode tasks · real-render preview (scripts/preview.mjs)</title>
 <!--
-  dsh-zcode-executor 观察面板「真实渲染预览」：node scripts/preview.mjs 生成，勿手改。
-  与 mockup/pane.html 的差别：面板 DOM 不是手摆的，是真实 lib/client.js 的 Body 组件经
-  react-dom/server 渲染的产物；primitives 模块不提供，走面板的自绘图标与自绘 Markdown 回退
-  （真实回退代码路径）。数据是桩 stream 喂的样例行（test/reducer.test.mjs 对齐 mockup 的那组）。
+  dsh-zcode-executor watch pane "real-render preview": generated by node scripts/preview.mjs, do not edit by hand.
+  Difference from mockup/pane.html: the pane DOM is not hand-arranged; it is the output of rendering the real
+  lib/client.js Body component through react-dom/server. The primitives module is not provided, so the pane's
+  self-drawn icons and self-drawn Markdown fallback apply (the real fallback code path). Data comes from sample
+  rows fed by the stub stream (the test/reducer.test.mjs set aligned with the mockup).
 -->
 <style>
 ${THEME_CSS}
@@ -440,71 +454,72 @@ ${SYMBOLS}
   <aside class="sidebar" data-link="live">
     <div class="tabbar">
       <span class="t-ico"><svg class="icon" width="16" height="16"><use href="#i-tab"/></svg></span>
-      <span class="t-title">zcode 任务</span>
+      <span class="t-title">zcode tasks</span>
       <span class="t-sp"></span>
       <span class="t-btn"><svg class="icon" width="14" height="14"><use href="#i-idle"/></svg></span>
       <span class="t-btn"><svg class="icon" width="14" height="14"><use href="#i-cancel"/></svg></span>
     </div>
-    <!-- Body 渲染 DOM：renderToStaticMarkup(<Body store={store}/>)，props 由槽位 inject 下发 -->
+    <!-- Body rendered DOM: renderToStaticMarkup(<Body store={store}/>), props passed down via slot inject -->
     <div class="pane-slot">
 ${dom}
     </div>
   </aside>
 </div>
 
-<!-- ======== 预览控件（不进面板） ======== -->
+<!-- ======== Preview controls (not part of the pane) ======== -->
 <div class="controls">
-  <h3>预览控件 · 不属于面板</h3>
+  <h3>Preview controls · not part of the pane</h3>
   <div class="btns">
-    <button type="button" id="btnTheme">切换 浅色 / 深色</button>
+    <button type="button" id="btnTheme">Toggle light / dark</button>
   </div>
-  <div class="cap">主题钩子照 mockup：body[data-ds-dark-theme] 翻转 --dsw-alias-* 令牌。面板本体是静态渲染的快照，范围切换与回复展开按钮不响应点击。</div>
+  <div class="cap">The theme hook mirrors the mockup: body[data-ds-dark-theme] flips the --dsw-alias-* tokens. The pane body is a statically rendered snapshot; scope switching and the expand-reply button do not respond to clicks.</div>
 </div>
 
-<div class="preview-note">真实 lib/client.js 渲染 · primitives 缺席（自绘回退） · 样例行照 test/reducer.test.mjs 对齐 mockup/pane.html 的那组 · 生成于 ${new Date().toISOString()}</div>
+<div class="preview-note">Real lib/client.js render · primitives absent (self-drawn fallback) · sample rows taken from the test/reducer.test.mjs set aligned with mockup/pane.html · generated at ${new Date().toISOString()}</div>
 
 <script>
-  // 预览控件：主题切换（真实实现里宿主已经切好 body[data-ds-dark-theme]，插件只需用令牌）
+  // Preview controls: theme toggle (in the real implementation the host has already set body[data-ds-dark-theme]; the plugin only consumes the tokens)
   document.getElementById('btnTheme').addEventListener('click', () => {
     const dark = document.body.toggleAttribute('data-ds-dark-theme');
-    document.getElementById('btnTheme').textContent = dark ? '当前深色 · 点切浅色' : '切换 浅色 / 深色';
+    document.getElementById('btnTheme').textContent = dark ? 'Dark now · click for light' : 'Toggle light / dark';
   });
 </script>
 </body>
 </html>
 `;
 
-// ---- 自检断言：T6 视觉差异修复的六项 + 原有廉价附带检查；失败非零退出 ----
-// 令牌对账：插件样式引用的每个 --dsw-* 名字必须在 THEME_CSS 有定义（名字集以宿主 app.asar
-// 实测为准）——防止再造出宿主不存在的短名（2026-10-07 真机全灰阶事故的根因）
+// ---- Self-check assertions: the six T6 visual-difference fixes plus the earlier cheap bonus checks; failure exits non-zero ----
+// Token reconciliation: every --dsw-* name referenced by the plugin styles must be defined in THEME_CSS (the
+// name set is based on measurements of the host app.asar) — prevents inventing short names the host
+// does not have (root cause of the 2026-10-07 all-grayscale incident on a real machine)
 const usedTokens = [...new Set([...paneCss.matchAll(/--dsw-[a-z0-9-]+/g)].map((m) => m[0]))];
 const definedTokens = new Set([...THEME_CSS.matchAll(/--dsw-[a-z0-9-]+(?=\s*:)/g)].map((m) => m[0]));
 const missingTokens = usedTokens.filter((t) => !definedTokens.has(t));
 const checks = [
-  ['样例的挂起标题「挂起：审批请求（Bash）」', html.includes('挂起：审批请求（Bash）')],
-  ['闲时排队「第 2 位」', html.includes('第 2 位')],
-  ['已结束行标题 title 优先：「T3-flaky-test」出现（夹具该行有 title 无 task）', html.includes('T3-flaky-test')],
-  ['已结束行不再裸奔本地 id：「x_22bbbbbb」不出现', !html.includes('x_22bbbbbb')],
-  ['已结束行 id 兜底仍在：「x_5f0d21ab」出现（title 空串不算命中、无 task）', html.includes('x_5f0d21ab')],
-  ['失败工具行可见：第 4 条 recentTools（ok:false）出 zxe-bad（工具区画满 5 条）', html.includes('zxe-bad')],
-  ['自绘 Markdown 列表渲染：replyMarkdown 的 - 行聚成 <ul>（renderToStaticMarkup 产物是小写标签）', html.includes('<ul>')],
-  ['排队卡 task 不进标题行：「tasks/T5-rename.md」恰好出现 1 次（只剩 meta 行那次）', (html.match(/tasks\/T5-rename\.md/g) ?? []).length === 1],
-  ['执行中卡标题行显示会话 title：「T2-auth-flow」出现', html.includes('T2-auth-flow')],
-  ['zxe- 根类名「zxe-pane」', html.includes('zxe-pane')],
-  ['插件 <style> 已捕获且含面板根样式', paneCss.includes('.zxe-pane {')],
-  ['自绘图标回退在用（zxe-icon，宿主图标缺席的真实路径）', html.includes('zxe-icon')],
-  ['回复折叠在用（执行中卡的「展开回复」按钮恰好 1 个；挂起卡与已结束卡 ≤2 行走平铺无按钮。样式注释里也写了「展开回复」，故只数按钮元素）', (html.match(/>展开回复<\/button>/g) ?? []).length === 1],
-  ['回复默认收起前两行（复刻 CC mod）：执行中卡的 zxe-peek 恰好一个、含两个 <p>', (html.match(/<div class="zxe-peek"><p>[^<]*<\/p><p>[^<]*<\/p><\/div>/g) ?? []).length === 1],
-  ['不折叠回复平铺可见（复刻 CC mod）：挂起卡与已结束卡的短回复走 zxe-flat 整段显示（DOM class 恰好 2 处，CSS 规则文本另算）', (html.match(/class="zxe-reply zxe-flat"/g) ?? []).length === 2],
-  ['已结束卡回复不再被藏：reply 文字「client 封装完成」直接出现在 HTML（fold=false 平铺）', html.includes('client 封装完成')],
-  ['已结束行可点开（2026-10-07 规格）：行带 role="button"', html.includes('role="button"')],
-  [`插件样式引用的 --dsw-* 令牌全部在 THEME_CSS 有定义（缺 ${missingTokens.join('、') || '无'}）`, missingTokens.length === 0],
+  ['Sample pending title "Pending: approval request (Bash)"', html.includes('Pending: approval request (Bash)')],
+  ['Off-peak queued "#2"', html.includes('#2')],
+  ['Ended row title prefers title: "T3-flaky-test" appears (that fixture row has a title and no task)', html.includes('T3-flaky-test')],
+  ['Ended rows no longer expose the raw local id: "x_22bbbbbb" absent', !html.includes('x_22bbbbbb')],
+  ['Ended row id fallback still works: "x_5f0d21ab" appears (an empty title does not count as a hit, no task)', html.includes('x_5f0d21ab')],
+  ['Failed tool row visible: recentTools #4 (ok:false) gets zxe-bad (the tools area draws all 5 rows)', html.includes('zxe-bad')],
+  ['Self-drawn Markdown list rendering: replyMarkdown "-" lines gather into <ul> (renderToStaticMarkup emits lowercase tags)', html.includes('<ul>')],
+  ['Queued card task stays out of the title row: "tasks/T5-rename.md" appears exactly once (only the meta line)', (html.match(/tasks\/T5-rename\.md/g) ?? []).length === 1],
+  ['Running card title row shows the session title: "T2-auth-flow" appears', html.includes('T2-auth-flow')],
+  ['zxe- root class "zxe-pane"', html.includes('zxe-pane')],
+  ['Plugin <style> captured and contains the pane root styles', paneCss.includes('.zxe-pane {')],
+  ['Self-drawn icon fallback in use (zxe-icon, the real path when host icons are absent)', html.includes('zxe-icon')],
+  ['Reply collapsing in use (the running card has exactly 1 "Expand reply" button; pending and ended cards with ≤2 lines render flat with no button. The style comments also mention "Expand reply", so only button elements are counted)', (html.match(/>Expand reply<\/button>/g) ?? []).length === 1],
+  ['Reply collapsed to its first two lines by default (mirrors the CC mod): the running card has exactly one zxe-peek containing two <p>', (html.match(/<div class="zxe-peek"><p>[^<]*<\/p><p>[^<]*<\/p><\/div>/g) ?? []).length === 1],
+  ['Unfolded replies render flat (mirrors the CC mod): short replies of pending and ended cards use zxe-flat to show the whole text (exactly 2 DOM classes; CSS rule text not counted)', (html.match(/class="zxe-reply zxe-flat"/g) ?? []).length === 2],
+  ['Ended card reply no longer hidden: reply text "client 封装完成" appears directly in the HTML (fold=false, flat)', html.includes('client 封装完成')],
+  ['Ended rows clickable (2026-10-07 spec): row carries role="button"', html.includes('role="button"')],
+  [`Every --dsw-* token referenced by the plugin styles is defined in THEME_CSS (missing ${missingTokens.join(', ') || 'none'})`, missingTokens.length === 0],
 ];
 const failed = checks.filter(([, ok]) => !ok);
-for (const [label] of failed) console.error(`[preview] 自检失败：HTML 里没有 ${label}`);
+for (const [label] of failed) console.error(`[preview] self-check failed: not found in HTML: ${label}`);
 if (failed.length > 0) process.exit(1);
 
 await mkdir(outDir, { recursive: true });
 await writeFile(outPath, html);
-console.log(`[preview] 面板 tab「${captured.tabDef ? captured.tabDef.id : '?'}」Body 已渲染，插件样式 ${paneCss.length} 字节`);
-console.log(`[preview] 产物：${outPath}（${html.length} 字节；自检 ${checks.length}/${checks.length} 通过）`);
+console.log(`[preview] pane tab "${captured.tabDef ? captured.tabDef.id : '?'}" Body rendered, plugin styles ${paneCss.length} bytes`);
+console.log(`[preview] output: ${outPath} (${html.length} bytes; self-check ${checks.length}/${checks.length} passed)`);

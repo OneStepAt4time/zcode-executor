@@ -1,28 +1,35 @@
 /**
- * 配置热重载守卫。execPath / watchMode / announceToAgent
- * 三个 Config 字段全是 volatile（DSH 的设置服务只渲染 volatile 字段，src/config.ts），于是
- * 「保存了要重载才生效的配置」没法骑在 volatility 旗标上：DSH 对 volatile-only 的保存**不重启
- * 插件行**，只在本行上下文广播 `loader/volatile-update` 事件（cordis-plugin-loader 1.0.5 /
- * DSH 0.2.0-rc.1 实证，dsh-zen-remote src/index.ts:949-997 注释）。本模块监听该事件并对
- * **解析后的**设置值做指纹比对，变了就 `fiber.restart` 重载插件行——apply() 重跑，watch 进程
- * 与三条路由随之用新配置重建；announceToAgent 的变更同样走行重载（systemPrompt 公告的
- * 生命周期挂在行上，不精细到只撤销公告）。
+ * Config hot-reload guard. The three Config fields execPath / watchMode / announceToAgent
+ * are all volatile (DSH's settings service renders only volatile fields, src/config.ts), so
+ * "saving config that needs a reload to take effect" cannot ride on the volatility flag: for
+ * volatile-only saves DSH **does not restart the plugin row**, it only broadcasts the
+ * `loader/volatile-update` event on this row's context (verified on cordis-plugin-loader 1.0.5 /
+ * DSH 0.2.0-rc.1, see dsh-zen-remote src/index.ts:949-997 comments). This module listens for that
+ * event and compares fingerprints of the **resolved** setting values, reloading the plugin row via
+ * `fiber.restart` on change — apply() reruns, and the watch process and three routes are rebuilt
+ * with the new config; announceToAgent changes likewise go through a row reload (the systemPrompt
+ * announcement's lifecycle is tied to the row, not fine-grained to just the announcement).
  *
- * 照 zen-remote 的先例（src/restart-watcher.ts + src/index.ts:970-997）：
- * - 比对的是 resolveWatchSettings 的产物而非配置原文——垃圾进/缺省出归解析管，原文改了
- *   但解析值没变（如 execPath 多敲了空格）不值得重载一次行；
- * - 双触发：事件即时比对 + 2 秒轮询兜底（老版本宿主不发事件时轮询仍能生效）；
- * - fire-at-most-once：触发即自解除武装，行重载本身会重跑 apply()、起新的守卫。
+ * Following zen-remote's precedent (src/restart-watcher.ts + src/index.ts:970-997):
+ * - What is compared is the product of resolveWatchSettings, not the raw config — garbage in/fallback
+ *   out is the parser's job; a raw-text change with an unchanged resolved value (e.g. extra spaces
+ *   typed into execPath) is not worth a row reload;
+ * - Dual trigger: immediate comparison on the event + a 2-second polling fallback (polling still
+ *   works when older hosts do not emit the event);
+ * - fire-at-most-once: the trigger disarms itself; the row reload itself reruns apply() and starts
+ *   a new guard.
  *
- * 纯逻辑 + 可注入计时（测试驱动每一次 tick），ctx 面是最小结构（ReloadCtxFace）。
+ * Pure logic + injectable timing (tests drive every tick); the ctx face is the minimal structure
+ * (ReloadCtxFace).
  */
 
 import { resolveWatchSettings } from './config.ts'
 import type { RowConfig, WatchSettings } from './config.ts'
 
 /**
- * 重载指纹：三项解析值按稳定键序 JSON 串。键序排过序，深等值的配置必得同串，
- * 与键的书写顺序无关（zen-remote restartKey 同款）。
+ * Reload fingerprint: the three resolved values as a JSON string in stable key order. Keys are
+ * sorted, so deeply equal configs always yield the same string regardless of the order the keys
+ * are written in (same as zen-remote's restartKey).
  */
 export function settingsKey(values: WatchSettings): string {
   const picked: Record<string, unknown> = {}
@@ -31,41 +38,44 @@ export function settingsKey(values: WatchSettings): string {
   return JSON.stringify(picked)
 }
 
-/** 计时半边的 duck 类型：运行时是 Node 的 setInterval/clearInterval，测试注假钟。 */
+/** Duck type for the timing half: at runtime Node's setInterval/clearInterval; tests inject a fake clock. */
 type StartInterval = (callback: () => void, ms: number) => unknown
 type ClearInterval = (handle: unknown) => void
 
 export interface ReloadWatcherOptions {
-  /** 读当前的解析设置；启动时读一次作基线，之后每个触发各读一次。 */
+  /** Reads the current resolved settings; read once at startup as the baseline, then once per trigger. */
   getValues: () => WatchSettings
-  /** 指纹偏离基线时调，至多一次（调用前先自停，回调不可能再触发或与下一 tick 竞争）。 */
+  /** Called when the fingerprint deviates from the baseline, at most once (self-stops before calling; the callback can neither retrigger nor race the next tick). */
   onChange: () => void
-  /** 轮询兜底的节奏，默认 2000ms。 */
+  /** Polling fallback cadence, default 2000ms. */
   intervalMs?: number
-  /** 可注入计时（测试驱动 tick）。 */
+  /** Injectable timing (tests drive ticks). */
   setIntervalImpl?: StartInterval
   clearIntervalImpl?: ClearInterval
 }
 
 export interface ReloadWatcher {
-  /** 轮询的停止函数（宿主半场把它交给 ctx.effect 当 disposer）。 */
+  /** The polling stop function (the host half hands it to ctx.effect as a disposer). */
   stop(): void
-  /** 立即做一次指纹比对，语义同见到变化的轮询 tick：至多 fire 一次然后自解除武装。 */
+  /** Runs one fingerprint comparison immediately, with the same semantics as a polling tick that sees a change: fires at most once, then disarms itself. */
   checkNow(): void
 }
 
 /**
- * 监视重载指纹，解析值偏离启动时的基线就调一次 onChange。两个触发（`checkNow()`——
- * 即 loader/volatile-update 事件的监听体——与轮询 tick）共用同一个「至多一次」闸门。
- * 基线或比对读值抛错都不致命：基线失败延到首个成功触发补记（不 fire），比对失败等下个触发。
- * 轮询计时器 unref：光靠兜底轮询不托住宿主进程。
+ * Watches the reload fingerprint and calls onChange once when the resolved values deviate from the
+ * startup baseline. The two triggers (`checkNow()` — the loader/volatile-update event listener body —
+ * and the polling tick) share one "at most once" gate. Neither a throwing baseline read nor a throwing
+ * comparison read is fatal: a failed baseline is backfilled at the first successful trigger (without
+ * firing), and a failed comparison waits for the next trigger.
+ * The polling timer is unref'd: the fallback polling alone does not keep the host process alive.
  */
 export function startReloadWatcher(options: ReloadWatcherOptions): ReloadWatcher {
   const { getValues, onChange, intervalMs = 2_000 } = options
   const setIntervalImpl: StartInterval = options.setIntervalImpl ?? ((callback, ms) => setInterval(callback, ms))
   const clearIntervalImpl: ClearInterval =
     options.clearIntervalImpl ?? ((handle) => clearInterval(handle as ReturnType<typeof setInterval>))
-  // 基线读失败不炸（apply() 不能因守卫挂掉）：undefined 表示「还没记上」，首个成功触发补记且不 fire
+  // A failed baseline read does not blow up (apply() must not die because of the guard): undefined
+  // means "not recorded yet"; the first successful trigger backfills without firing
   let lastKey: string | undefined
   try {
     lastKey = settingsKey(getValues())
@@ -73,14 +83,14 @@ export function startReloadWatcher(options: ReloadWatcherOptions): ReloadWatcher
     lastKey = undefined
   }
   let stopped = false
-  // 用 let：假计时器可能在 setIntervalImpl 里同步 fire 第一 tick，赶在句柄赋值之前
+  // let on purpose: a fake timer may fire the first tick synchronously inside setIntervalImpl, before the handle is assigned
   let handle: unknown
   const stop = (): void => {
     if (stopped) return
     stopped = true
     clearIntervalImpl(handle)
   }
-  // 两个触发共用一个正文：事件派发与轮询 tick 是同一次比对，stopped 保证恰好 fire 一次
+  // Both triggers share one body: an event dispatch and a polling tick are the same comparison; stopped guarantees exactly one fire
   const checkNow = (): void => {
     if (stopped) return
     let key: string
@@ -94,7 +104,7 @@ export function startReloadWatcher(options: ReloadWatcherOptions): ReloadWatcher
       return
     }
     if (key === lastKey) return
-    stop() // 先自停再回调：行重载会重跑 apply()，旧守卫不得再 fire
+    stop() // Self-stop before the callback: the row reload reruns apply(), the old guard must not fire again
     onChange()
   }
   handle = setIntervalImpl(checkNow, intervalMs)
@@ -105,24 +115,28 @@ export function startReloadWatcher(options: ReloadWatcherOptions): ReloadWatcher
 }
 
 /**
- * installReloadWatcher 依赖的 ctx 最小面。cordis 行上下文结构上满足它
- * （effect/on/logger 是固有面，fiber 是行自己的 Fiber——cordis 4.0.4 在 Fiber
- * 构造器里挂上，restart() 是它公开的卸载并重载入口）；fake ctx 同形状即测。
+ * The minimal ctx face installReloadWatcher depends on. A cordis row context satisfies it
+ * structurally (effect/on/logger are inherent; fiber is the row's own Fiber — attached by cordis
+ * 4.0.4 in the Fiber constructor, and restart() is its public unload-and-reload entry);
+ * a fake ctx with the same shape is enough for tests.
  */
 export interface ReloadCtxFace {
   effect(execute: () => unknown, name?: string): unknown
-  // string | symbol: cordis 4.0.6-alpha.2（DSH 0.2.2-alpha.2 起）给 Events 加了 symbol 索引签名，
-  // keyof Events 含 symbol 后，写成 string 的事件参数在方法双变比较下两个方向都不可赋值（TS2345）。
+  // string | symbol: cordis 4.0.6-alpha.2 (since DSH 0.2.2-alpha.2) added a symbol index signature to
+  // Events; once keyof Events includes symbol, an event parameter written as string is unassignable in
+  // both directions under method bivariance (TS2345).
   on(event: string | symbol, listener: (payload?: unknown) => void): unknown
   fiber?: { restart?: () => Promise<unknown> }
   logger?: { warn?(format: unknown, ...args: unknown[]): void }
 }
 
 /**
- * 把「配置变更 → 插件行重载」接进一个插件行上下文：指纹守卫挂进行 effect（行卸载自动停），
- * loader/volatile-update 监听注册失败只降级为 warn（轮询兜底仍在，守卫照常工作）。
- * 行重载与 zen-remote 同款：fiber.restart 缺失（fake ctx / 异常宿主）只 warn 不炸，
- * restart 的 rejection 也只 warn——重载失败不能变成未处理的 rejection 砸掉宿主。
+ * Wires "config change → plugin row reload" into a plugin row context: the fingerprint guard is
+ * attached to the row effect (stops automatically on row unload), and a failed loader/volatile-update
+ * listener registration only degrades to a warn (the polling fallback remains and the guard works as
+ * usual). Row reload matches zen-remote: a missing fiber.restart (fake ctx / unusual host) only warns,
+ * and a restart rejection only warns too — a failed reload must not become an unhandled rejection that
+ * crashes the host.
  */
 export function installReloadWatcher(
   ctx: ReloadCtxFace,
