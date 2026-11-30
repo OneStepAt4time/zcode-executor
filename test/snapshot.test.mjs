@@ -23,7 +23,7 @@ const DEAD_PID = 999999999; // same stale recipe as run.test.mjs: a pid that def
 const rel = (...parts) => path.join(...parts);
 const mkEntry = (id, cwd, extra = {}) => ({ id, sessionId: null, title: 't', cwd, ...extra });
 const telemetry = (n) => ({ type: 'v4/telemetry/event', seq: n, payload: { name: 'tick' } });
-const SEND = { type: 'executor.send', at: T(0), text: '干活', task: null };
+const SEND = { type: 'executor.send', at: T(0), text: 'do the work', task: null };
 // One completed call: scheduled + started + result lines (verified.md 2026-10-02 shape; success is read from result)
 const doneCall = (id, toolName, input) => [
   { type: 'tool.updated', payload: { toolCallId: id, toolName, kind: 'scheduled', input } },
@@ -90,7 +90,7 @@ test('findTurnStart: a send in the middle of the file gives the offset of that l
 function straddleFile(file, distanceToEof) {
   const head = [telemetry(1), SEND, telemetry(2)].map((e) => `${JSON.stringify(e)}\n`).join('');
   const straddle = `${JSON.stringify(SEND)}\n`;
-  const closer = `${JSON.stringify({ type: 'model.streaming', payload: { kind: 'text_delta', delta: '好' } })}\n`;
+  const closer = `${JSON.stringify({ type: 'model.streaming', payload: { kind: 'text_delta', delta: 'ok' } })}\n`;
   const base = JSON.stringify({ type: 'v4/telemetry/event', seq: 9, payload: { pad: '' } });
   const padLen = distanceToEof - Buffer.byteLength(straddle) - Buffer.byteLength(closer) - Buffer.byteLength(base) - 1;
   assert.ok(padLen > 0, 'geometry is wrong: the pad line length came out negative');
@@ -133,7 +133,7 @@ test('createTurnReader: the first read starts at the turn start, telemetry lines
       telemetry(1),
       { type: 'tool.updated', payload: { toolCallId: 'old', toolName: 'Bash', kind: 'scheduled' } },
       SEND,
-      { type: 'model.streaming', payload: { assistantMessageId: 'm1', kind: 'text_delta', delta: '来了' } },
+      { type: 'model.streaming', payload: { assistantMessageId: 'm1', kind: 'text_delta', delta: 'here' } },
       { type: 'tool.updated', payload: { toolCallId: 't1', toolName: 'Write', kind: 'scheduled', inputOmitted: true } },
       telemetry(2),
     ]
@@ -149,7 +149,7 @@ test('createTurnReader: the first read starts at the turn start, telemetry lines
 test('createTurnReader: after appending, the second read only reads the new lines; events are cumulative', async (t) => {
   const home = await makeHome();
   const file = path.join(home, 'events.jsonl');
-  await writeFile(file, [SEND, { type: 'model.streaming', payload: { assistantMessageId: 'm1', kind: 'text_delta', delta: '一' } }]
+  await writeFile(file, [SEND, { type: 'model.streaming', payload: { assistantMessageId: 'm1', kind: 'text_delta', delta: 'a' } }]
     .map((e) => `${JSON.stringify(e)}\n`)
     .join(''));
   const reader = createTurnReader(file);
@@ -173,15 +173,15 @@ test('createTurnReader: after appending, the second read only reads the new line
 test('createTurnReader: a new executor.send clears the accumulation and starts over', async (t) => {
   const home = await makeHome();
   const file = path.join(home, 'events.jsonl');
-  await writeFile(file, [SEND, { type: 'model.streaming', payload: { assistantMessageId: 'm1', kind: 'text_delta', delta: '旧回合' } }]
+  await writeFile(file, [SEND, { type: 'model.streaming', payload: { assistantMessageId: 'm1', kind: 'text_delta', delta: 'old turn' } }]
     .map((e) => `${JSON.stringify(e)}\n`)
     .join(''));
   const reader = createTurnReader(file);
   reader.read();
-  const send2 = { type: 'executor.send', at: T(5), text: '新回合' };
+  const send2 = { type: 'executor.send', at: T(5), text: 'new turn' };
   await appendFile(
     file,
-    [send2, { type: 'model.streaming', payload: { assistantMessageId: 'm2', kind: 'text_delta', delta: '新' } }]
+    [send2, { type: 'model.streaming', payload: { assistantMessageId: 'm2', kind: 'text_delta', delta: 'new' } }]
       .map((e) => `${JSON.stringify(e)}\n`)
       .join(''),
   );
@@ -189,7 +189,7 @@ test('createTurnReader: a new executor.send clears the accumulation and starts o
   assert.equal(next.changed, true);
   assert.deepEqual(next.events.map((e) => e.type), ['executor.send', 'model.streaming']); // the old turn is fully cleared
   assert.equal(next.events[0].at, T(5));
-  assert.equal(next.events[0].text, '新回合');
+  assert.equal(next.events[0].text, 'new turn');
 });
 
 test('createTurnReader: a partial line waits for the next read; bad lines are skipped and never enter events', async (t) => {
@@ -208,7 +208,7 @@ test('createTurnReader: a partial line waits for the next read; bad lines are sk
   const second = reader.read();
   assert.equal(second.changed, true);
   assert.deepEqual(second.events.map((e) => e.type ?? e.payload?.kind), ['executor.send', 'tool.updated']); // bad line gone, partial not in
-  await appendFile(file, `lta","delta":"补全"}}\n${JSON.stringify({ type: 'tool.updated', payload: { toolCallId: 't2', toolName: 'Grep', kind: 'scheduled' } })}\n`);
+  await appendFile(file, `lta","delta":"completed"}}\n${JSON.stringify({ type: 'tool.updated', payload: { toolCallId: 't2', toolName: 'Grep', kind: 'scheduled' } })}\n`);
   const third = reader.read();
   assert.equal(third.changed, true);
   const kinds = third.events.filter((e) => e.type === 'model.streaming').map((e) => e.payload.kind);
@@ -221,17 +221,17 @@ test('createTurnReader: a wholesale replacement by a shorter file clears the acc
   const file = path.join(home, 'events.jsonl');
   await writeFile(
     file,
-    [SEND, { type: 'model.streaming', payload: { assistantMessageId: 'm1', kind: 'text_delta', delta: '旧' } }]
+    [SEND, { type: 'model.streaming', payload: { assistantMessageId: 'm1', kind: 'text_delta', delta: 'old' } }]
       .map((e) => `${JSON.stringify(e)}\n`)
       .join(''),
   );
   const reader = createTurnReader(file);
   assert.equal(reader.read().events.length, 2);
   // Wholesale replace with a shorter file that has no send: offset and accumulated events must reset
-  await writeFile(file, `${JSON.stringify({ type: 'model.streaming', payload: { assistantMessageId: 'm2', kind: 'text_delta', delta: '新' } })}\n`);
+  await writeFile(file, `${JSON.stringify({ type: 'model.streaming', payload: { assistantMessageId: 'm2', kind: 'text_delta', delta: 'new' } })}\n`);
   const next = reader.read();
   assert.equal(next.changed, true);
-  assert.deepEqual(next.events.map((e) => e.payload.delta), ['新']); // the old turn's send and delta are both gone
+  assert.deepEqual(next.events.map((e) => e.payload.delta), ['new']); // the old turn's send and delta are both gone
 });
 
 // ---------- snapshotOf ----------
@@ -248,11 +248,11 @@ test('snapshotOf: running gives reply/activeTool/recentTools/task, since takes c
       startedAt: T(0),
       updatedAt: T(0),
       // The real app stores the absolute task file path after path.resolve
-      current: { text: '改画板', task: path.join(cwd, 'docs/tasks/t.md'), startedAt: T(1) },
+      current: { text: 'redo the board', task: path.join(cwd, 'docs/tasks/t.md'), startedAt: T(1) },
     },
     events: [
       SEND,
-      { type: 'model.streaming', payload: { assistantMessageId: 'm1', kind: 'text_delta', delta: '第一行\n\n第二行\n' } },
+      { type: 'model.streaming', payload: { assistantMessageId: 'm1', kind: 'text_delta', delta: 'line one\n\nline two\n' } },
       ...doneCall('c1', 'Write', { file_path: path.join(cwd, 'src/a.mjs') }),
       ...['r1', 'r2', 'r3', 'r4', 'r5'].flatMap((id, i) => doneCall(id, 'Read', { file_path: path.join(cwd, `docs/r${i + 1}.md`) })),
       { type: 'tool.updated', payload: { toolCallId: 'c2', toolName: 'Bash', kind: 'started', input: { command: 'npm test\nls' } } },
@@ -268,7 +268,7 @@ test('snapshotOf: running gives reply/activeTool/recentTools/task, since takes c
   assert.equal(snap.phase, 'running');
   assert.equal(snap.repo, '/repo');
   assert.equal(snap.task, rel('docs', 'tasks', 't.md')); // absolute task path made relative to cwd
-  assert.deepEqual(snap.reply, ['第一行', '第二行']);
+  assert.deepEqual(snap.reply, ['line one', 'line two']);
   assert.deepEqual(snap.activeTool, { toolName: 'Bash', summary: 'npm test' }); // the last still-running call
   assert.deepEqual(
     snap.recentTools,
@@ -291,17 +291,17 @@ test('snapshotOf: a pending approval gives pendingDetail and since=pending.at, t
       requestId: 'req_1',
       at: T(3),
       stage: 'hard',
-      why: '越界',
+      why: 'out of bounds',
       toolName: 'Write',
       input: { file_path: path.join(home, 'src/b.mjs') },
-      reason: '副作用',
+      reason: 'side effects',
       options: [],
     },
   });
   const snap = snapshotOf({ home, entry: mkEntry('x_00000002', home), repo: null, turnEvents: null });
   assert.equal(snap.phase, 'pending');
   assert.equal(snap.since, T(3));
-  assert.deepEqual(snap.pendingDetail, { kind: 'permission', toolName: 'Write', summary: rel('src', 'b.mjs'), reason: '副作用' });
+  assert.deepEqual(snap.pendingDetail, { kind: 'permission', toolName: 'Write', summary: rel('src', 'b.mjs'), reason: 'side effects' });
 });
 
 test('snapshotOf: a pending question takes the question field of each item as questionTexts', async (t) => {
@@ -313,12 +313,12 @@ test('snapshotOf: a pending question takes the question field of each item as qu
       kind: 'question',
       requestId: 'req_2',
       at: T(4),
-      questions: [{ question: '选哪种方案？', options: [{ label: '快速' }] }, { question: '继续吗' }],
+      questions: [{ question: 'Which plan?', options: [{ label: 'quick' }] }, { question: 'Continue?' }],
     },
   });
   const snap = snapshotOf({ home, entry: mkEntry('x_00000003', home), repo: null, turnEvents: null });
   assert.equal(snap.phase, 'pending');
-  assert.deepEqual(snap.pendingDetail, { kind: 'question', questionTexts: ['选哪种方案？', '继续吗'] });
+  assert.deepEqual(snap.pendingDetail, { kind: 'question', questionTexts: ['Which plan?', 'Continue?'] });
   assert.equal(snap.since, T(4));
 });
 
@@ -327,7 +327,7 @@ test('snapshotOf: a pending plan approval is projected as a question whose text 
   await makeSession(home, 'x_00000005', {
     lock: { pid: process.pid },
     state: { sessionId: 'sess_5', pid: process.pid, phase: 'running', startedAt: T(0), updatedAt: T(0), current: null },
-    pending: { kind: 'plan', requestId: 'req_5', at: T(5), stage: 'pending', why: '等人', plan: '1. Add the helper\n2. Use it from send.mjs' },
+    pending: { kind: 'plan', requestId: 'req_5', at: T(5), stage: 'pending', why: 'waiting for a human', plan: '1. Add the helper\n2. Use it from send.mjs' },
   });
   const snap = snapshotOf({ home, entry: mkEntry('x_00000005', home), repo: null, turnEvents: null });
   assert.equal(snap.phase, 'pending');
@@ -338,7 +338,7 @@ test('snapshotOf: a pending plan approval is projected as a question whose text 
   await makeSession(home, 'x_00000006', {
     lock: { pid: process.pid },
     state: { sessionId: 'sess_6', pid: process.pid, phase: 'running', startedAt: T(0), updatedAt: T(0), current: null },
-    pending: { kind: 'plan', requestId: 'req_6', at: T(6), stage: 'pending', why: '等人', plan: null },
+    pending: { kind: 'plan', requestId: 'req_6', at: T(6), stage: 'pending', why: 'waiting for a human', plan: null },
   });
   assert.deepEqual(snapshotOf({ home, entry: mkEntry('x_00000006', home), repo: null, turnEvents: null }).pendingDetail, { kind: 'question', questionTexts: [null] });
 });
@@ -433,10 +433,10 @@ test('snapshotOf: with turnEvents null, reply takes the last 800 characters of l
   const home = await makeHome();
   await makeSession(home, 'x_0000000b', {
     state: { sessionId: 'sess_b', pid: DEAD_PID, phase: 'exited', startedAt: T(0), updatedAt: T(2), current: null },
-    last: { outcome: 'done', lastText: `啊${'嗯'.repeat(900)}`, startedAt: T(0), endedAt: T(1), task: null },
+    last: { outcome: 'done', lastText: `x${'y'.repeat(900)}`, startedAt: T(0), endedAt: T(1), task: null },
   });
   const snap = snapshotOf({ home, entry: mkEntry('x_0000000b', home), repo: null, turnEvents: null });
-  assert.deepEqual(snap.reply, ['嗯'.repeat(800)]); // only the last 800 characters stay
+  assert.deepEqual(snap.reply, ['y'.repeat(800)]); // only the last 800 characters stay
   assert.deepEqual(snap.activeTool, null);
   assert.deepEqual(snap.recentTools, []);
 
@@ -451,11 +451,11 @@ test('snapshotOf: with turnEvents null, reply takes the last 800 characters of l
   // pane wants the final reply
   await makeSession(home, 'x_0000000d2', {
     state: { sessionId: 'sess_d2', pid: DEAD_PID, phase: 'exited', startedAt: T(0), updatedAt: T(2), current: null },
-    last: { outcome: 'done', lastText: '中途的话。改完了，测试全绿。', lastMessageText: '改完了，测试全绿。', startedAt: T(0), endedAt: T(1), task: null },
+    last: { outcome: 'done', lastText: 'Mid-turn talk. Changes done, tests all green.', lastMessageText: 'Changes done, tests all green.', startedAt: T(0), endedAt: T(1), task: null },
   });
   const final = snapshotOf({ home, entry: mkEntry('x_0000000d2', home), repo: null, turnEvents: null });
-  assert.deepEqual(final.reply, ['改完了，测试全绿。']);
-  assert.equal(final.replyMarkdown, '改完了，测试全绿。');
+  assert.deepEqual(final.reply, ['Changes done, tests all green.']);
+  assert.equal(final.replyMarkdown, 'Changes done, tests all green.');
 });
 
 test('snapshotOf: replyMarkdown takes the last message from turnEvents, lastText when null, empty string when neither', async (t) => {
@@ -464,20 +464,20 @@ test('snapshotOf: replyMarkdown takes the last message from turnEvents, lastText
     state: { sessionId: 'sess_11', pid: DEAD_PID, phase: 'exited', startedAt: T(0), updatedAt: T(2), current: null },
     events: [
       SEND,
-      { type: 'model.streaming', payload: { assistantMessageId: 'm1', kind: 'text_delta', delta: '# 第一条' } },
-      { type: 'model.streaming', payload: { assistantMessageId: 'm2', kind: 'text_delta', delta: '## 第二条\n\n正文' } },
+      { type: 'model.streaming', payload: { assistantMessageId: 'm1', kind: 'text_delta', delta: '# first item' } },
+      { type: 'model.streaming', payload: { assistantMessageId: 'm2', kind: 'text_delta', delta: '## second item\n\nbody' } },
     ],
   });
   const { events } = createTurnReader(path.join(home, 'runs', 'x_00000011', 'events.jsonl')).read();
   const withTurn = snapshotOf({ home, entry: mkEntry('x_00000011', home), repo: null, turnEvents: events });
-  assert.equal(withTurn.replyMarkdown, '## 第二条\n\n正文'); // only the last message verbatim
+  assert.equal(withTurn.replyMarkdown, '## second item\n\nbody'); // only the last message verbatim
 
   await makeSession(home, 'x_00000012', {
     state: { sessionId: 'sess_12', pid: DEAD_PID, phase: 'exited', startedAt: T(0), updatedAt: T(2), current: null },
-    last: { outcome: 'done', lastText: '# 标题\n\n结尾的话', startedAt: T(0), endedAt: T(1), task: null },
+    last: { outcome: 'done', lastText: '# Heading\n\nclosing words', startedAt: T(0), endedAt: T(1), task: null },
   });
   const fromLast = snapshotOf({ home, entry: mkEntry('x_00000012', home), repo: null, turnEvents: null });
-  assert.equal(fromLast.replyMarkdown, '# 标题\n\n结尾的话'); // lastText whole block as one message
+  assert.equal(fromLast.replyMarkdown, '# Heading\n\nclosing words'); // lastText whole block as one message
 
   const bare = snapshotOf({ home, entry: mkEntry('x_00000013', home), repo: null, turnEvents: null });
   assert.equal(bare.replyMarkdown, ''); // nothing at all
@@ -501,7 +501,7 @@ test('snapshotOf: with pending.questions not an array the snapshot still comes o
   await makeSession(home, 'x_0000000e', {
     lock: { pid: process.pid },
     state: { sessionId: 'sess_e', pid: process.pid, phase: 'running', startedAt: T(0), updatedAt: T(0), current: null },
-    pending: { kind: 'question', requestId: 'req_3', at: T(4), questions: { question: '这不是数组' } },
+    pending: { kind: 'question', requestId: 'req_3', at: T(4), questions: { question: 'this is not an array' } },
   });
   const snap = snapshotOf({ home, entry: mkEntry('x_0000000e', home), repo: null, turnEvents: null });
   assert.equal(snap.phase, 'pending'); // even a bad shape must not blow up the whole snapshot
@@ -511,7 +511,7 @@ test('snapshotOf: with pending.questions not an array the snapshot still comes o
 test('snapshotOf: with a current delivery, task only recognizes current.task (null for a plain-text delivery); last.task only without one', async (t) => {
   const home = await makeHome();
   await makeSession(home, 'x_0000000f', {
-    state: { sessionId: 'sess_f', pid: DEAD_PID, phase: 'exited', startedAt: T(0), updatedAt: T(2), current: { text: '纯文字投递', task: null, startedAt: T(1) } },
+    state: { sessionId: 'sess_f', pid: DEAD_PID, phase: 'exited', startedAt: T(0), updatedAt: T(2), current: { text: 'a plain text delivery', task: null, startedAt: T(1) } },
     last: { outcome: 'done', lastText: null, startedAt: T(1), endedAt: T(2), task: 'docs/old-turn.md' },
   });
   const noTask = snapshotOf({ home, entry: mkEntry('x_0000000f', home), repo: null, turnEvents: null });
@@ -529,9 +529,9 @@ test('snapshotOf: reading state/last before events in the watch order means a ru
   const home = await makeHome();
   const id = 'x_00000011';
   const entry = mkEntry(id, home);
-  const running = { sessionId: 'sess_11', pid: process.pid, phase: 'running', startedAt: T(0), updatedAt: T(0), current: { text: '干活', task: null, startedAt: T(0) } };
+  const running = { sessionId: 'sess_11', pid: process.pid, phase: 'running', startedAt: T(0), updatedAt: T(0), current: { text: 'do the work', task: null, startedAt: T(0) } };
   const delta = (text) => ({ type: 'model.streaming', payload: { assistantMessageId: 'm1', kind: 'text_delta', delta: text } });
-  const runsDir = await makeSession(home, id, { lock: { pid: process.pid }, state: running, events: [SEND, delta('旧的一行\n')] });
+  const runsDir = await makeSession(home, id, { lock: { pid: process.pid }, state: running, events: [SEND, delta('old line\n')] });
   const eventsPath = path.join(runsDir, 'events.jsonl');
   const reader = createTurnReader(eventsPath);
   reader.read(); // the previous round already read the old events
@@ -540,21 +540,21 @@ test('snapshotOf: reading state/last before events in the watch order means a ru
   const state = readState(home, id);
   const last = readLast(home, id);
   // ...the runner finishes the turn at exactly this moment: append the final events → write last.json → update state
-  await appendFile(eventsPath, `${JSON.stringify(delta('最后一行\n'))}\n`);
-  await writeFile(path.join(runsDir, 'last.json'), JSON.stringify({ outcome: 'done', lastText: '旧的一行\n最后一行', startedAt: T(0), endedAt: T(3), task: null }));
+  await appendFile(eventsPath, `${JSON.stringify(delta('last line\n'))}\n`);
+  await writeFile(path.join(runsDir, 'last.json'), JSON.stringify({ outcome: 'done', lastText: 'old line\nlast line', startedAt: T(0), endedAt: T(3), task: null }));
   await writeFile(path.join(runsDir, 'state.json'), JSON.stringify({ ...running, phase: 'exited', updatedAt: T(3), current: null }));
   // ...then read the events
   const mid = snapshotOf({ home, entry, repo: null, turnEvents: reader.read().events, state, last });
   assert.equal(mid.phase, 'running'); // phase follows the state read first, not overwritten by the exited now on disk
   assert.equal(mid.lastEndedAt, null); // last is likewise the one read first
   assert.equal(mid.since, T(0));
-  assert.deepEqual(mid.reply, ['旧的一行', '最后一行']); // events newer than state: the reply is already complete
+  assert.deepEqual(mid.reply, ['old line', 'last line']); // events newer than state: the reply is already complete
 
   // The next round reads the ended state: the reply is equally complete
   const next = snapshotOf({ home, entry, repo: null, turnEvents: reader.read().events, state: readState(home, id), last: readLast(home, id) });
   assert.equal(next.phase, 'exited');
   assert.equal(next.lastEndedAt, T(3));
-  assert.deepEqual(next.reply, ['旧的一行', '最后一行']);
+  assert.deepEqual(next.reply, ['old line', 'last line']);
 
   // Passing explicit null also counts as provided; no rereading from disk
   assert.equal(snapshotOf({ home, entry, repo: null, turnEvents: null, state: null, last: null }).phase, 'idle');
