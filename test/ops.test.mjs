@@ -382,7 +382,7 @@ test('cancel：会话不在登记簿 → 退出码 2', async (t) => {
   const env = await setupOps(t);
   const run = runBin(env.env, ['cancel', 'sess_missing']);
   assert.equal(run.status, 2, run.stderr);
-  assert.match(run.stderr, /不在登记簿/);
+  assert.match(run.stderr, /is not in the registry/);
 });
 
 // ---------- list ----------

@@ -706,7 +706,7 @@ test('send：会话不在登记簿 → 退出码 2', async (t) => {
   const env = await setupSend(t);
   const run = runBin(env.env, ['send', 'sess_missing', '干活']);
   assert.equal(run.status, 2, `stderr: ${run.stderr}`);
-  assert.match(run.stderr, /不在登记簿/);
+  assert.match(run.stderr, /is not in the registry/);
 });
 
 test('send：正文 - 从 stdin 读', async (t) => {
