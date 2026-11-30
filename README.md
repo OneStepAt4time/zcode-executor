@@ -8,6 +8,18 @@
 
 <p align="center"><img src="https://img.shields.io/badge/version-v0.7.0-5B4CF0" alt="v0.7.0"> <a href="https://www.npmjs.com/package/zcode-executor"><img src="https://img.shields.io/npm/v/zcode-executor?label=npm" alt="npm"></a> <img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License"> <img src="https://img.shields.io/badge/node-%3E%3D22-green" alt="Node"> <img src="https://img.shields.io/badge/tests-passing-brightgreen" alt="Tests"></p>
 
+## Setup notes for this fork
+
+This repository is a fork of [KyoMio/zcode-executor](https://github.com/KyoMio/zcode-executor). The facts below mirror the "Setup notes for this fork" section in [`skills/zcode-executor/SKILL.md`](skills/zcode-executor/SKILL.md); the license ([Apache-2.0](LICENSE)) and [NOTICE](NOTICE) are untouched.
+
+- **Node**: 22.5 or newer is required, because ZCode's `zcode.cjs` uses `node:sqlite`. Node 24 is recommended and must come first on `PATH`.
+- **`ZCODE_BIN`** must point to ZCode's `zcode.cjs` (for example `D:\Zcode\resources\glm\zcode.cjs` on Windows).
+- **Headless sessions need a Z.ai Coding Plan API key**, because the ZCode desktop app signs in with OAuth. Put the key in a private copy of ZCode's `config.json` (provider `builtin:zai-coding-plan`, `options.apiKey`) kept outside any repository, and point `ZCODE_CONFIG_PATH` at that copy. Never commit keys. The coding-plan endpoint is `https://api.z.ai/api/anthropic` (Anthropic protocol).
+- **`~/.zcode-executor/config.json` keys**: `tiers` (`{"strong": "GLM-5.4", "fast": "GLM-5.3-Flash"}`), `extraModels` (model ids the ZCode app serves for the account but the local provider file does not list, for example `["GLM-5.4"]`; the app-server still decides whether it accepts the model) and `allowedRoots` (worktree roots).
+- **Model choice**: `--tier strong` (GLM-5.4) for complex work, `--tier fast` (GLM-5.3-Flash) for mechanical or high-volume work.
+- **Plan mode**: `new --mode plan` creates a session that only inspects the code and proposes a plan. The plan arrives as a pending item of kind `plan`, shown by `status` / `send --wait` / `follow`. `approve <id>` accepts it — the session continues in build mode, under the same approval gate. To ask for changes, send the feedback to the session: ZCode answers with a revised plan (`answer <id> -- <text>` declines the plan with that text, which is what drives the revision). No full-access mode is offered.
+- **Windows**: the self-protection rule no longer flags commands that mention a path under the default worktrees root written with backslashes.
+
 ## Why
 
 Claude Code is good at thinking a task through. ZCode grinds out the code at a fraction of the cost. Left alone, either one will happily go off-script. This plugin puts the two in their places:
