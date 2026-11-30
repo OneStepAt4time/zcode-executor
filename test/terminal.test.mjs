@@ -1,34 +1,35 @@
-// 测 lib/cli/terminal.mjs：CLI 输出里的终端控制字符中和（审计 D9-①）。纯函数与写出口包装，不起子进程；
-// 走真实 CLI 的端到端用例在 test/run.test.mjs。
+// Tests lib/cli/terminal.mjs: neutralizing terminal control characters in CLI output (audit D9-①). Pure
+// functions and a write-outlet wrapper, no subprocesses are started; the end-to-end cases through the real CLI live in test/run.test.mjs.
+// The CJK fixtures below are deliberate: they pin multibyte passthrough — neutralization must escape controls without touching the surrounding Chinese text.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { guardOutput, neutralizeControls } from '../lib/cli/terminal.mjs';
 
 const ESC = '\u001b';
 
-test('neutralizeControls：ESC、BEL、NUL、DEL、C1、反向排版符换成看得见的 \\uXXXX', () => {
+test('neutralizeControls: ESC, BEL, NUL, DEL, C1, and bidi layout controls become visible \\uXXXX escapes', () => {
   assert.equal(neutralizeControls(`a${ESC}[2Kb`), 'a\\u001b[2Kb');
   assert.equal(neutralizeControls(`${ESC}]0;标题\u0007`), '\\u001b]0;标题\\u0007');
   assert.equal(neutralizeControls('x\u0000y\u007fz'), 'x\\u0000y\\u007fz');
-  // 8 位的 CSI（U+009B）与 OSC（U+009D）：JSON.stringify 不转义它们，认 C1 的终端照样执行
+  // the 8-bit CSI (U+009B) and OSC (U+009D): JSON.stringify does not escape them, and terminals that honor C1 would still execute them
   assert.equal(neutralizeControls('a\u009b2Jb\u009d0;t\u009c'), 'a\\u009b2Jb\\u009d0;t\\u009c');
-  // 双向排版控制符能让一行字看起来顺序颠倒（`\u202egnp.exe` 显示成 exe.png）
+  // bidi layout controls can make a line of text appear reversed (`\u202egnp.exe` displays as exe.png)
   assert.equal(neutralizeControls('\u202egnp.exe\u2066x\u2069'), '\\u202egnp.exe\\u2066x\\u2069');
 });
 
-test('neutralizeControls：换行与制表留着，\\r\\n 收成 \\n，落单的 \\r 转义（它能回到行首盖掉已经打出来的字）', () => {
+test('neutralizeControls: newlines and tabs stay, \\r\\n collapses to \\n, a lone \\r is escaped (it could return to the line start and overwrite printed text)', () => {
   assert.equal(neutralizeControls('一\t二\n三'), '一\t二\n三');
   assert.equal(neutralizeControls('一\r\n二\r\n'), '一\n二\n');
   assert.equal(neutralizeControls('send: 挂起·审批：rm -rf ~\rsend: done'), 'send: 挂起·审批：rm -rf ~\\u000dsend: done');
 });
 
-test('neutralizeControls：普通文字原样（中文、表情、反斜杠、已经是字面量的 \\u001b）', () => {
+test('neutralizeControls: ordinary text passes through as-is (Chinese, emoji, backslashes, an already-literal \\u001b)', () => {
   const plain = '放行 3 次 —— 改动：a.txt、b.mjs 🎉 C:\\dir \\u001b "引号"';
   assert.equal(neutralizeControls(plain), plain);
   assert.equal(neutralizeControls(''), '');
 });
 
-test('neutralizeControls：过一遍 JSON 文本不改它的含义，解析回来一字不差', () => {
+test('neutralizeControls: running over JSON text does not change its meaning; parsing it back yields the identical value', () => {
   const value = {
     reason: `有副作用${ESC}[2K\r${ESC}]0;pwned\u0007`,
     input: { file_path: 'a\u009b2Jb.txt', note: '\u202egnp.exe', tail: '结尾是反斜杠\\', del: '\u007f' },
@@ -39,7 +40,7 @@ test('neutralizeControls：过一遍 JSON 文本不改它的含义，解析回�
   assert.deepEqual(JSON.parse(text), value);
 });
 
-test('guardOutput：字符串先中和再写，Buffer 与其余参数、返回值原样', () => {
+test('guardOutput: strings are neutralized before writing; Buffers, other arguments and the return value pass through as-is', () => {
   const calls = [];
   const stream = {
     write(...args) {
