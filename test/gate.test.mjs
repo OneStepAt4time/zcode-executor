@@ -19,9 +19,12 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const tempDirs = [];
 // Once the hard rule allows the os.tmpdir() prefix, the fixtures must not live in the system temp directory (otherwise every "outside the worktree" case would be allowed).
-// Point the process TMPDIR at a dedicated empty directory; the fixtures are still created under the original temp directory, so the out-of-bounds semantics are unchanged (same as review.test).
+// Point the temp directory variables at a dedicated empty directory; the fixtures are still created under the original temp directory, so the out-of-bounds semantics are unchanged (same as review.test).
+// os.tmpdir() reads TMPDIR on POSIX and TEMP / TMP on Windows (TMPDIR is ignored there), so all three are pointed at it.
 const tmpIsolate = fs.mkdtempSync(path.join(os.tmpdir(), 'zcx-gate-isolated-'));
 process.env.TMPDIR = path.join(tmpIsolate, 'tmp');
+process.env.TEMP = process.env.TMPDIR;
+process.env.TMP = process.env.TMPDIR;
 fs.mkdirSync(process.env.TMPDIR);
 tempDirs.push(tmpIsolate);
 function makeCwd() {
