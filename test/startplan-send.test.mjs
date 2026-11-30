@@ -1,6 +1,7 @@
-// send --start-plan 与 runner start plan 部分的行为测试（decisions D21，任务 T8）：
-// 全部对 test/mock-appserver.mjs 跑，夹具与环境变量见 test/offpeak-fixture.mjs（共用，不起闲时服务器也要起：
-// setup 的固定形状）；不碰真网络、不读真实 ~/.zcode。start plan 没有号：没有取号、等号与结算。
+// Behavior tests for send --start-plan and the runner's start plan part (decisions D21, task T8):
+// everything runs against test/mock-appserver.mjs; fixtures and env vars are in test/offpeak-fixture.mjs (shared, and
+// still required by setup's fixed shape even without the off-peak server); no real network, no real ~/.zcode reads.
+// start plan has no tickets: there is no taking, waiting, or settling.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -14,26 +15,26 @@ import {
 
 test.after(cleanupAll);
 
-// ---------- 用法错 ----------
+// ---------- usage errors ----------
 
-test('send --start-plan --steer：用法错，退出码 1，不入队', async (t) => {
+test('send --start-plan --steer: a usage error, exit code 1, nothing enqueued', async (t) => {
   const s = await setup(t, { tier: 'fast' });
   const r = await runBin(s.env, ['send', s.entry.id, '活', '--start-plan', '--steer']);
   assert.equal(r.status, 1, r.stderr);
   assert.match(r.stderr, /--start-plan.*--steer|--steer.*--start-plan/);
 });
 
-test('send --offpeak --start-plan：用法错，退出码 1，一次投递只走一条通道', async (t) => {
+test('send --offpeak --start-plan: a usage error, exit code 1 — one delivery takes exactly one channel', async (t) => {
   const s = await setup(t, { tier: 'fast' });
   const r = await runBin(s.env, ['send', s.entry.id, '活', '--offpeak', '--start-plan']);
   assert.equal(r.status, 1, r.stderr);
   assert.match(r.stderr, /--offpeak.*--start-plan|--start-plan.*--offpeak/);
 });
 
-// ---------- 前置条件（退出码 2） ----------
+// ---------- preconditions (exit code 2) ----------
 
-test('send --start-plan：会话模型不在 start plan 模型表 → 退出码 2，报模型名与模型表', async (t) => {
-  const s = await setup(t, { tier: 'strong' }); // GLM-5.3 不在 start plan 表里
+test('send --start-plan: the session model is not in the start plan model table → exit code 2, naming the model and the table', async (t) => {
+  const s = await setup(t, { tier: 'strong' }); // GLM-5.3 is not in the start plan table
   assert.equal(s.entry.modelId, 'GLM-5.3');
   const r = await runBin(s.env, ['send', s.entry.id, '活', '--start-plan']);
   assert.equal(r.status, 2, r.stderr);
@@ -41,7 +42,7 @@ test('send --start-plan：会话模型不在 start plan 模型表 → 退出码 
   assert.match(r.stderr, /GLM-5\.3-Flash, GLM-5\.2, GLM-5-Turbo/);
 });
 
-test('send --start-plan：凭据里没有 JWT → 退出码 2，原因原样给', async (t) => {
+test('send --start-plan: no JWT in the credentials → exit code 2 with the reason given verbatim', async (t) => {
   const s = await setup(t, { tier: 'fast', credentials: {} });
   const r = await runBin(s.env, ['send', s.entry.id, '活', '--start-plan']);
   assert.equal(r.status, 2, r.stderr);
@@ -49,9 +50,10 @@ test('send --start-plan：凭据里没有 JWT → 退出码 2，原因原样给'
   assert.match(r.stderr, /zcodejwttoken/);
 });
 
-test('send --start-plan：内置文件没有 start plan 条目 → 退出码 2，报接口可能变了', async (t) => {
+test('send --start-plan: the builtin file has no start plan entry → exit code 2, reporting the interface may have changed', async (t) => {
   const s = await setup(t, { tier: 'fast' });
-  // 换一份删掉 start plan 条目的内置文件（模拟旧版 App）；文件放 mock 的临时目录里，cleanupAll 统一清
+  // swap in a builtin file with the start plan entries removed (mimicking an older App); the file goes into the mock's
+  // temp dir and is cleaned up by cleanupAll
   const stripped = path.join(s.mock.dir, 'zcode-builtin-no-startplan.json');
   const builtin = JSON.parse(readFileSync(s.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE, 'utf8'));
   builtin.config.providerConfigRules.providerRules = builtin.config.providerConfigRules.providerRules
@@ -64,7 +66,7 @@ test('send --start-plan：内置文件没有 start plan 条目 → 退出码 2�
   assert.match(r.stderr, /has no model table for the start plan entry/);
 });
 
-test('send --start-plan：内置文件环境变量指到不存在的文件 → CLI 启动就报环境问题（退出码 1），轮不到前置检查', async (t) => {
+test('send --start-plan: the builtin-file env var points at a missing file → the CLI reports the environment problem at startup (exit code 1), before any precondition check', async (t) => {
   const s = await setup(t, { tier: 'fast' });
   const r = await runBin(s.env, ['send', s.entry.id, '活', '--start-plan'], {
     ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: path.join(os.tmpdir(), `zcode-startplan-missing-${Date.now()}.json`),
@@ -73,10 +75,10 @@ test('send --start-plan：内置文件环境变量指到不存在的文件 → C
   assert.match(r.stderr, /ZCODE_BUILTIN_PROVIDER_CONFIG_FILE/);
 });
 
-// ---------- 正常路径 ----------
+// ---------- the happy path ----------
 
-test('send --start-plan：入队起 runner，推授权、反向请求答 JWT，回合走 start plan 改道的模型，done', async (t) => {
-  const s = await setup(t, { tier: 'fast' }); // GLM-5.3-Flash 在 start plan 表里
+test('send --start-plan: enqueueing starts the runner, pushes the authorization, answers the reverse request with the JWT, the turn runs on the start-plan-redirected model, done', async (t) => {
+  const s = await setup(t, { tier: 'fast' }); // GLM-5.3-Flash is in the start plan table
   const r = await runBin(s.env, ['send', s.entry.id, 'start plan 的活', '--start-plan', '--wait']);
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /send: done/);
@@ -87,7 +89,7 @@ test('send --start-plan：入队起 runner，推授权、反向请求答 JWT，�
 
   const record = readRecord(s.recordPath);
   const methods = record.map((m) => m.method ?? m.recorded).filter(Boolean);
-  // 推授权在 send 之前
+  // the authorization push comes before the send
   const pushAt = methods.indexOf('provider/updateAccountConfig');
   const sendAt = methods.indexOf('session/send');
   assert.ok(pushAt >= 0 && sendAt > pushAt, methods.join(','));
@@ -102,20 +104,20 @@ test('send --start-plan：入队起 runner，推授权、反向请求答 JWT，�
   assert.equal(sent.modelSelection.providerId, 'account:bigmodel-start-plan');
   assert.equal(sent.modelSelection.modelId, 'GLM-5.3-Flash');
   assert.match(sent.modelSelection.options.reasoningLevel, /^(low|high|max)$/);
-  // execution 作用域：逐回合改道不许落成会话当前模型；memoryExtraction 跳过；没有 requestAuth（鉴权走反向请求）
+  // execution scope: a per-turn redirect must not become the session's current model; memoryExtraction skipped; no requestAuth (auth goes through the reverse request)
   assert.deepEqual(sent.modelExecution, { selectionScope: 'execution', memoryExtraction: 'skip' });
   assert.equal(sent.offPeakTaskId, undefined);
   assert.equal(sent.offPeakRunType, undefined);
 
-  // mock 以 start plan 模型来要运行时头，宿主按 providerId 答了 JWT（记录只带长度不落值）
+  // the mock asks for runtime headers with the start plan model, and the host answers with the JWT by providerId (the record carries only the length, never the value)
   const headers = record.find((m) => m.recorded === 'runtimeHeaders');
-  assert.ok(headers, '记录里该有 runtimeHeaders 条目');
+  assert.ok(headers, 'the record must contain a runtimeHeaders entry');
   assert.equal(headers.providerId, 'account:bigmodel-start-plan');
   assert.equal(headers.hasAccountAccess, true);
   assert.equal(headers.headersApplied, true);
   assert.equal(headers.apiKeyLength, TEST_JWT.length);
 
-  // 事件：startplan.started（prepareSend 里，与闲时同序）→ send → result
+  // events: startplan.started (inside prepareSend, same order as off-peak) → send → result
   const types = readEvents(s.runsDir).map((e) => e.type);
   const at = ['executor.startplan.started', 'executor.send', 'executor.result'].map((type) => types.indexOf(type));
   assert.ok(at.every((i) => i >= 0), types.join(','));
@@ -123,34 +125,34 @@ test('send --start-plan：入队起 runner，推授权、反向请求答 JWT，�
   const started = readEvents(s.runsDir).find((e) => e.type === 'executor.startplan.started');
   assert.deepEqual(started.providerId, 'account:bigmodel-start-plan');
 
-  // 泄密检查：runs 目录全部文件、输出、mock 记录里都查不到 JWT 与 key
+  // leak check: the JWT and keys cannot be found in any runs-dir file, any output, or the mock record
   await assertNoSecrets(s, [r.stdout, r.stderr]);
   trackPids(s.runsDir);
   await waitRunnerGone(s.runsDir);
 });
 
-test('send --start-plan --json：不带 --wait 时输出 startPlan.providerId', async (t) => {
-  const s = await setup(t, { tier: 'fast', script: { hangMethods: ['session/send'] } }); // 挂住回合，测试自己收尾
+test('send --start-plan --json: without --wait the output carries startPlan.providerId', async (t) => {
+  const s = await setup(t, { tier: 'fast', script: { hangMethods: ['session/send'] } }); // hang the turn; the test wraps up itself
   const r = await runBin(s.env, ['send', s.entry.id, 'start plan 的活', '--start-plan', '--json']);
   assert.equal(r.status, 0, r.stderr);
   const out = JSON.parse(r.stdout);
   for (const k of ['id', 'sessionId', 'queued', 'spawned', 'pid']) assert.ok(k in out, k);
   assert.deepEqual(out.startPlan, { providerId: 'account:bigmodel-start-plan' });
-  // runner 是 send 刚 detached 起的：等 lock 出现再抓 pid
+  // the runner was just detached by send: wait for the lock to appear before grabbing the pids
   await waitFor(() => existsSync(path.join(s.runsDir, 'lock')));
   const { runnerPid, mockPids } = trackPids(s.runsDir);
   assert.ok(runnerPid);
-  // runner 取走队列项后 send 真的带 start plan 的 modelSelection
+  // once the runner takes the queue item, the send really carries the start plan's modelSelection
   await waitFor(() => readRecord(s.recordPath).some((m) => m.method === 'session/send'));
   const sent = readRecord(s.recordPath).find((m) => m.method === 'session/send');
   assert.equal(sent.params.modelSelection.providerId, 'account:bigmodel-start-plan');
-  // 收尾：停掉 runner 与 mock
+  // wrap-up: stop the runner and the mock
   for (const pid of [runnerPid, ...mockPids]) {
     if (isAlive(pid)) process.kill(pid, 'SIGKILL');
   }
 });
 
-test('send --start-plan：授权回执对不上 → 投递按 failed 结束，退出码 4', async (t) => {
+test('send --start-plan: the authorization receipt does not match → the delivery ends failed, exit code 4', async (t) => {
   const s = await setup(t, { tier: 'fast', script: { accountConfigReply: { receivedRevision: '别的版本' } } });
   const r = await runBin(s.env, ['send', s.entry.id, '活', '--start-plan', '--wait']);
   assert.equal(r.status, 4, r.stderr);
@@ -162,9 +164,9 @@ test('send --start-plan：授权回执对不上 → 投递按 failed 结束，�
   await waitRunnerGone(s.runsDir);
 });
 
-test('runner 接手 start plan 项时凭据没了 → 投递按 failed 结束，报凭据问题（send 的前置检查过了才可能撞上）', async (t) => {
+test('the credentials are gone when the runner takes over a start plan item → the delivery ends failed with the credentials problem (only reachable after send\'s precondition check passed)', async (t) => {
   const s = await setup(t, { tier: 'fast' });
-  // 手动入队一项 start plan，删掉凭据文件，再起 runner：runner 的 peek 读不到 JWT
+  // enqueue a start plan item manually, delete the credentials file, then start the runner: the runner's peek cannot read the JWT
   await lay(s, { queue: [{ text: '凭据没了的活', startPlan: { providerId: 'account:bigmodel-start-plan' } }] });
   await rm(path.join(s.env.ZCODE_DATA_BASE_DIR, '.zcode', 'v2', 'credentials.json'));
   await startRunner(s);
@@ -178,7 +180,7 @@ test('runner 接手 start plan 项时凭据没了 → 投递按 failed 结束，
   await assertNoSecrets(s, []);
 });
 
-test('send：普通投递之后接着 --start-plan（同一会话混用两条通道，普通投递不带 modelSelection）', async (t) => {
+test('send: --start-plan right after an ordinary delivery (both channels mixed in one session; the ordinary delivery carries no modelSelection)', async (t) => {
   const s = await setup(t, { tier: 'fast' });
   const first = await runBin(s.env, ['send', s.entry.id, '普通投递', '--wait']);
   assert.equal(first.status, 0, first.stderr);
@@ -187,7 +189,7 @@ test('send：普通投递之后接着 --start-plan（同一会话混用两条通
   const record = readRecord(s.recordPath);
   const sends = record.filter((m) => m.method === 'session/send');
   assert.equal(sends.length, 2);
-  // 第一发没有 modelSelection（普通投递走会话当前模型），第二发改道 start plan
+  // the first send has no modelSelection (an ordinary delivery uses the session's current model), the second redirects to start plan
   assert.equal(sends[0].params.modelSelection, undefined);
   assert.equal(sends[1].params.modelSelection.providerId, 'account:bigmodel-start-plan');
   await assertNoSecrets(s, [first.stdout, first.stderr, second.stdout, second.stderr]);
