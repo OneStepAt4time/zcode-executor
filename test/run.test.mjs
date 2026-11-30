@@ -10,9 +10,10 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { startMock, readRecord, killAll, waitFor } from './helpers.mjs';
+import { startMock, readRecord, killAll, waitFor, tmpEnv, hasPosixFileModes, holdFileOpen } from './helpers.mjs';
 import { createConfiguredFastScreen } from '../lib/run.mjs';
 import { acquireSessionLock, releaseLockIfOwned } from '../lib/runs.mjs';
+import { writeFileAtomic, writeJsonAtomic } from '../lib/config.mjs';
 import { enqueue } from '../lib/queue.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -23,7 +24,9 @@ const mockPids = [];
 test.after(async () => {
   killAll(runnerPids);
   killAll(mockPids);
-  for (const dir of dirs) await rm(dir, { recursive: true, force: true });
+  // On Windows a child that was just killed lets go of its working directory a moment later; until then rmdir answers
+  // EBUSY, so the removal retries those errors (with a linear backoff) instead of failing the whole file's epilogue
+  for (const dir of dirs) await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 test('createConfiguredFastScreen: enabled only with a non-empty config key; disabled and keyless both keep the ZCode fallback', async () => {
@@ -151,7 +154,7 @@ async function setupSend(t, { script, deny, tier = 'strong', zcodeConfig = ZCODE
     ZCODE_BIN: mock.zcodePath,
     ZCODE_EXECUTOR_HOME: home,
     ZCODE_CONFIG_PATH: zcodeConfigPath,
-    TMPDIR: tmp,
+    ...tmpEnv(tmp),
     ...mock.env,
   };
   const newArgs = ['new', '--cwd', repo, '--tier', tier, '--json'];
@@ -1072,7 +1075,12 @@ test('ZCE-10: --task-type investigate is recorded in the queue item and state.cu
   trackRunnerPids(env.runsDir);
 });
 
-test('ZCE-9: the archived checkpoint.md and proof.json scrub the Jev API key and land on disk with 0600 atomic permissions', async (t) => {
+// The case puts a Jev API key into the config, which then has to pass the 0600 check of readSecretConfig (lib/config.mjs).
+// That check reads POSIX permission bits; a platform without them cannot satisfy it for any file, so the key cannot be
+// held there at all. The check itself stays as it is
+const noJevConfig = !hasPosixFileModes() && 'the config carries a Jev API key and must pass the POSIX permission check of readSecretConfig, which this platform has no mode bits for';
+
+test('ZCE-9: the archived checkpoint.md and proof.json scrub the Jev API key and land on disk with 0600 atomic permissions', { skip: noJevConfig }, async (t) => {
   const jevKey = 'sk-jev-runner-e2e-secret-42';
   const env = await setupSend(t, { script: { turns: [{ hang: true }] } });
   const cfgPath = path.join(env.home, 'config.json');
@@ -1092,6 +1100,29 @@ test('ZCE-9: the archived checkpoint.md and proof.json scrub the Jev API key and
     assert.equal(statSync(checkpointPath).mode & 0o777, 0o600);
   }
   trackRunnerPids(env.runsDir);
+});
+
+test('writeFileAtomic: on Windows a write made while another process is reading the target is retried until the reader lets go, and a refusal that stays still fails', { skip: process.platform !== 'win32' && 'only Windows refuses to rename over an open file' }, async (t) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'zcode-run-atomic-'));
+  dirs.push(dir);
+  const file = path.join(dir, 'state.json');
+  writeJsonAtomic(file, { phase: 'running' });
+  // Another process keeps state.json open for reading, as send --wait does while it polls: refused, the rename throws
+  // EPERM and the runner's state write fails
+  const reader = holdFileOpen(file, 300);
+  await reader.opened;
+  writeJsonAtomic(file, { phase: 'pending' }); // returns only once the retried rename went through
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { phase: 'pending' });
+  await reader.released;
+
+  // A refusal that does not clear within the retries still fails with the original error and leaves no half-written temp file
+  const stuck = holdFileOpen(file, 10_000);
+  await stuck.opened;
+  assert.throws(() => writeFileAtomic(file, 'x'), (err) => err?.code === 'EPERM');
+  stuck.stop();
+  await stuck.released;
+  assert.deepEqual((await readdir(dir)).filter((name) => name !== 'state.json'), []);
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { phase: 'pending' }); // the refused write changed nothing
 });
 
 test('ZCE-6 F1: with 4 concurrent _runner processes contending over a dead lock exactly 1 wins it; releaseLockIfOwned does not delete foreign locks, and a fresh .reclaim is not removed by mistake', async (t) => {

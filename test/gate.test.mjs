@@ -14,6 +14,7 @@ import { gatherIntent } from '../lib/intent.mjs';
 import { enqueue } from '../lib/queue.mjs';
 import { readJsonOrNull, snapshotTask } from '../lib/runs.mjs';
 import { ExecutorError } from '../lib/errors.mjs';
+import { holdFileOpen } from './helpers.mjs';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -404,6 +405,27 @@ test('gate: pending.json is readable by the current user only (0600); known secr
   assert.equal(fs.readdirSync(cwd).filter((f) => f.includes('.tmp')).length, 0, 'no temporary file is left behind');
   gate.answer({ decision: 'allow' });
   assert.deepEqual(await p, { decision: 'allow' });
+});
+
+test('gate: on Windows a pending written while send --wait is reading the file is retried, not dropped into a gate error', { skip: process.platform !== 'win32' && 'only Windows refuses to rename over an open file' }, async () => {
+  const cwd = makeCwd();
+  const pendingPath = path.join(cwd, 'pending.json');
+  fs.writeFileSync(pendingPath, '{}'); // the name already exists, as when one pending follows another: the write has to replace it
+  // Another process keeps the file open for reading, as send --wait does while it polls. Refused, the rename throws EPERM:
+  // the pending is dropped, the approval request fails, and the gate suspends again as gate-error
+  const reader = holdFileOpen(pendingPath, 300);
+  await reader.opened;
+  const { gate, events, calls } = makeGate({ cwd, complete: null }); // the gate's pendingPath is the file the reader holds
+  const p = gate.handlers.permission(permissionParams(cwd));
+  await sleep(5);
+  assert.equal(gate.current()?.stage, 'review-disabled', `the pending must be written once the reader lets go; events: ${JSON.stringify(events)}`);
+  assert.equal(events.length, 1);
+  assert.equal(events[0].stage, 'review-disabled');
+  assert.equal(calls.length, 0);
+  await reader.released;
+  assert.equal(fs.readdirSync(cwd).filter((f) => f.includes('.tmp')).length, 0, 'no temporary file is left behind by the retried write');
+  gate.answer({ decision: 'deny' });
+  assert.deepEqual(await p, { decision: 'deny', reason: 'denied by a human' });
 });
 
 test('gate: a fast-screen pass answers allow automatically, writes no pending, and the event is review-fast', async () => {

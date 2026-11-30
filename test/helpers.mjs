@@ -12,6 +12,7 @@
 import { mkdtemp, mkdir, symlink, writeFile, rm } from 'node:fs/promises';
 import { mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createCipheriv, randomBytes, randomUUID } from 'node:crypto';
+import { spawn } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -346,4 +347,33 @@ export function hasPosixFileModes() {
  */
 export function tmpEnv(dir) {
   return { TMPDIR: dir, TEMP: dir, TMP: dir };
+}
+
+/**
+ * For the Windows cases of the atomic writes: a separate process holds a file open for reading for holdMs, the way
+ * send --wait, status and watch hold state.json and pending.json while they poll (Windows refuses to rename over an
+ * open file). `opened` resolves once the child has the file open, `released` once it has let go; stop() makes it let
+ * go early.
+ */
+export function holdFileOpen(file, holdMs) {
+  const child = spawn(process.execPath, [
+    '--input-type=commonjs',
+    '-e',
+    "const fs = require('node:fs'); const fd = fs.openSync(process.argv[1], 'r'); process.stdout.write('held'); setTimeout(() => fs.closeSync(fd), Number(process.argv[2]));",
+    file,
+    String(holdMs),
+  ], { stdio: ['ignore', 'pipe', 'inherit'] });
+  const exited = new Promise((resolve, reject) => {
+    child.once('error', reject);
+    child.once('exit', (code, signal) => {
+      if (code === 0 || signal) resolve();
+      else reject(new Error(`the process holding ${file} open exited with code ${code}`));
+    });
+  });
+  const opened = new Promise((resolve, reject) => {
+    child.once('error', reject);
+    child.once('exit', (code) => reject(new Error(`the process holding ${file} open exited with code ${code} before it opened the file`)));
+    child.stdout.once('data', () => resolve());
+  });
+  return { opened, released: exited, stop: () => child.kill() };
 }
