@@ -4,9 +4,16 @@
 // model.streaming's tool_call / text_delta / reasoning_delta. No filesystem is touched; everything is in-memory event arrays.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import path from 'node:path';
 import { lastMessageMarkdown, markdownTail, parseTurn, replyLines, toolSummary, pendingSummary, turnEvents } from '../lib/tool-summary.mjs';
 
 const CWD = '/repo';
+
+// A path inside cwd comes back from path.relative in the host platform's separator ("/" on POSIX, "\" on Windows),
+// so the expected relative paths are assembled with path.join instead of being written as literals.
+// "/repo" itself has no drive letter and is therefore not absolute on Windows: path.resolve anchors both it and the
+// file path to the process's working directory the same way, so "inside cwd" stays inside and "outside" stays outside.
+const rel = (...parts) => path.join(...parts);
 
 // ---------- the three shapes of tool input ----------
 
@@ -24,7 +31,7 @@ test('parseTurn: on 3.12+ params live only in model.streaming tool_call, both in
     toolCallId: 'call_1',
     toolName: 'Write',
     input: { file_path: '/repo/docs/x.md' },
-    summary: 'docs/x.md', // relative path inside cwd
+    summary: rel('docs', 'x.md'), // relative path inside cwd
     state: 'done',
     ok: true,
   });
@@ -43,7 +50,7 @@ test('parseTurn: legacy-shape params come from the input carried by tool.updated
     toolCallId: 't1',
     toolName: 'Edit',
     input: { file_path: 'docs/x.md' },
-    summary: 'docs/x.md',
+    summary: rel('docs', 'x.md'),
     state: 'done',
     ok: true,
   });
@@ -69,7 +76,7 @@ test('parseTurn: params only in permission.requested fall back by matching tool 
     toolCallId: 't1',
     toolName: 'Write',
     input: { file_path: 'docs/fallback.md' },
-    summary: 'docs/fallback.md',
+    summary: rel('docs', 'fallback.md'),
     state: 'scheduled',
     ok: null,
   });
@@ -180,9 +187,9 @@ test('parseTurn: perf hanging off payload.perf is recognized too; a non-Bash suc
 
 test('toolSummary: the four tool kinds, other tools, paths inside and outside cwd, multi-line commands, 200-char truncation', () => {
   assert.equal(toolSummary('Bash', { command: 'npm test\nls -la' }, CWD), 'npm test'); // multi-line command keeps only the first line
-  assert.equal(toolSummary('Read', { file_path: '/repo/src/a.mjs' }, CWD), 'src/a.mjs'); // relative path inside cwd
+  assert.equal(toolSummary('Read', { file_path: '/repo/src/a.mjs' }, CWD), rel('src', 'a.mjs')); // relative path inside cwd
   assert.equal(toolSummary('Write', { file_path: '/elsewhere/b.md' }, CWD), '/elsewhere/b.md'); // outside cwd kept verbatim
-  assert.equal(toolSummary('Edit', { file_path: 'docs/c.md' }, CWD), 'docs/c.md'); // relative path kept verbatim
+  assert.equal(toolSummary('Edit', { file_path: 'docs/c.md' }, CWD), rel('docs', 'c.md')); // relative path kept verbatim
   assert.equal(toolSummary('MultiEdit', { file_path: '/repo/d.md' }, undefined), '/repo/d.md'); // unknown cwd kept verbatim
   assert.equal(toolSummary('Grep', { pattern: 'foo.*bar' }, CWD), 'foo.*bar');
   assert.equal(toolSummary('Glob', { pattern: '**/*.ts' }, CWD), '**/*.ts');
@@ -201,7 +208,7 @@ test('toolSummary: a non-string file_path (number, array) returns null without t
 
 test('pendingSummary: Bash keeps the full command, other tools get JSON, 2000-char truncation, no input gives null', () => {
   assert.equal(pendingSummary('Bash', { command: 'npm test\nls -la' }, CWD), 'npm test\nls -la'); // full text
-  assert.equal(pendingSummary('Write', { file_path: '/repo/src/a.mjs' }, CWD), 'src/a.mjs');
+  assert.equal(pendingSummary('Write', { file_path: '/repo/src/a.mjs' }, CWD), rel('src', 'a.mjs'));
   assert.equal(pendingSummary('Grep', { pattern: 'x' }, CWD), JSON.stringify({ pattern: 'x' })); // other tools get JSON
   assert.equal(pendingSummary('Bash', undefined, CWD), null);
   assert.equal(pendingSummary('Bash', { command: 'z'.repeat(3000) }, CWD).length, 2000);
