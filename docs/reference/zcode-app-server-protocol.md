@@ -1,64 +1,64 @@
-<!-- 来源：zcode-acp-server 0.27.3 docs/PROTOCOL.md（https://github.com/william0wang/zcode-acp，Apache-2.0，作者 William Wang）。
-     复制作为 ZCode app-server 协议参考，2026-09-07。本项目改动：加了「3.12.2 变化」一节，并在失效的段落段首加了标注；其余原文未改。 -->
+<!-- Source: zcode-acp-server 0.27.3 docs/PROTOCOL.md (https://github.com/william0wang/zcode-acp, Apache-2.0, author William Wang).
+     Copied as the ZCode app-server protocol reference, 2026-09-07. This project's changes: added the "3.12.2 changes" section, and prefixed affected paragraphs with a marker; the rest of the original text is unchanged. -->
 
 # ZCode JSON-RPC Protocol
 
 This document describes the internal JSON-RPC protocol between zcode-acp-server
 and the ZCode CLI.
 
-## 3.12.2 变化（2026-09-18 实测）
+## 3.12.2 changes (verified 2026-09-18)
 
-> 这一节是本项目加的，不是 zcode-acp-server 原文。协议在 ZCode App 3.12.2 上的变化记在这里；
-> 下文原有段落若描述了被这次改动影响的方法，段首会加一句「3.12 起失效，见顶部」，原文不删，留作
-> 与老版本对照。完整推导过程见 [`decisions.md`](../decisions.md) D14、[`verified.md`](../verified.md)
-> 「3.12.2 直连探针实测」。
+> This section was added by this project; it is not part of the zcode-acp-server original. The protocol changes on ZCode App 3.12.2 are recorded here;
+> where an original paragraph below describes a method affected by this change, it is prefixed with "dead since 3.12, see the top". The original text is kept for
+> comparison with older versions. The full derivation is in [`decisions.md`](../decisions.md) D14 and [`verified.md`](../verified.md)
+> "3.12.2 direct-connection probe findings".
 
-**被删的方法**：`workspace/updateProviderRegistry`、`workspace/readState` 都返回 `-32601 Method not found`。
-provider 表（哪些 provider、哪些模型、密钥怎么鉴权）改由 app-server 自己从两个文件拼：内置 provider 文件
-+ 个人 provider 文件（两词定义见 [`CONTEXT.md`](../CONTEXT.md)）。
+**Removed methods**: `workspace/updateProviderRegistry` and `workspace/readState` both return `-32601 Method not found`.
+The provider table (which providers, which models, how keys authenticate) is now assembled by app-server itself from two files: the builtin provider file
++ the personal provider file (both terms defined in [`CONTEXT.md`](../CONTEXT.md)).
 
-**启动**：新版 CLI 自己去找内置 provider 文件（内部函数 `resolveBundledZCodeBuiltinProviderConfig`），
-只看两处：`zcode.cjs` 同目录下的 `provider/`，和 `zcode.cjs` 往上五级的 `config/provider/`——后者是源码仓库
-的目录层次，打包进 App 后这条路径算出来是磁盘根目录下的 `/config/…`，找不到就报错退出（真实位置是
-`<App>/Contents/Resources/config/provider/zcode-builtin.json`）。App 自己拉起 CLI 时用环境变量告诉它这个
-位置，我们直接 spawn 子进程时没人告诉它，所以要自己算好两个环境变量传进去：
-`ZCODE_BUILTIN_PROVIDER_CONFIG_FILE`（内置 provider 文件路径，从 `zcode.cjs` 路径推出）和
-`ZCODE_PERSONAL_PROVIDER_CONFIG_FILE`（个人 provider 文件路径，我们自己写的一份）。两个都给了，CLI 就原样
-采用、不去 CDN 刷新、也不碰用户的 `~/.zcode/v2/provider_config.json`。
+**Launch**: the new CLI locates the builtin provider file itself (internal function `resolveBundledZCodeBuiltinProviderConfig`),
+looking at only two places: `provider/` next to `zcode.cjs`, and `config/provider/` five levels above `zcode.cjs` — the latter is the source repo's
+directory layout, which resolves to `/config/…` at the disk root once packaged into the App; if not found it errors out (the real location is
+`<App>/Contents/Resources/config/provider/zcode-builtin.json`). When the App launches the CLI it tells it this
+location via an environment variable; when we spawn the subprocess directly nobody tells it, so we must compute and pass two environment variables ourselves:
+`ZCODE_BUILTIN_PROVIDER_CONFIG_FILE` (the builtin provider file path, derived from the `zcode.cjs` path) and
+`ZCODE_PERSONAL_PROVIDER_CONFIG_FILE` (the personal provider file path, a file we write ourselves). With both given, the CLI adopts them as-is,
+doesn't refresh from the CDN, and doesn't touch the user's `~/.zcode/v2/provider_config.json`.
 
-**个人 provider 文件的形状**（照 CLI 自带的 legacy 导入函数 `importLegacyCliPersonalProviderConfig` 抄）：
+**The personal provider file's shape** (copied from the CLI's own legacy import function `importLegacyCliPersonalProviderConfig`):
 
 ```json
 {"schemaVersion":1,"config":{
   "providerConfigRules":{"providerRules":[{
     "providerId":"zcode-executor","providerName":"zcode-executor",
     "config":{"group":"standard-personal",
-              "access":{"type":"api-key","apiKey":"<config.json 里的 key>"},
-              "api":{"type":"anthropic-messages","baseUrl":"<config.json 里的 baseURL>"},
+              "access":{"type":"api-key","apiKey":"<the key from config.json>"},
+              "api":{"type":"anthropic-messages","baseUrl":"<the baseURL from config.json>"},
               "personalModelIds":["GLM-5.3-Flash","GLM-5.3"],"modelOrder":["GLM-5.3-Flash","GLM-5.3"]}}]},
   "modelConfigRules":{"providerModelRules":[],"manualProviderModelRules":[]}}}
 ```
 
-**`session/create` 的新参数**（strict schema，多传字段直接报错）：
+**`session/create`'s new parameters** (strict schema — extra fields error outright):
 
-| 字段 | 说明 |
+| Field | Meaning |
 | --- | --- |
-| `model` | `{providerId, modelId, options?:{reasoningLevel}}`，取代旧版的 `runtimeModel` |
-| `runtimeModel` | 不再接受，带上就报 `Unrecognized key: "runtimeModel"` |
-| `thoughtLevel` | 顶层仍要带（实测只传 `options.reasoningLevel` 时 `settings.thoughtLevel.current` 是空的，两处都给最稳） |
+| `model` | `{providerId, modelId, options?:{reasoningLevel}}`, replacing the old `runtimeModel` |
+| `runtimeModel` | no longer accepted; passing it errors with `Unrecognized key: "runtimeModel"` |
+| `thoughtLevel` | still required at the top level (measured: passing only `options.reasoningLevel` leaves `settings.thoughtLevel.current` empty; giving both is safest) |
 
-GLM-5.3 系列模型 `options.reasoningLevel` 必填，不带报 `Reasoning level is required`。返回值里
-`settings.model.available` 就是 app-server 当前认的模型表——原来要另外调 `workspace/readState` 才能拿到。
-本插件的等级分配从 config.json 本地算，`doctor` 握手时只拿这张表比对个人 provider 文件里的模型有没有全被认出。
+For GLM-5.3-series models, `options.reasoningLevel` is required; without it: `Reasoning level is required`. In the response,
+`settings.model.available` is the model table app-server currently recognizes — previously it took an extra `workspace/readState` call.
+This plugin computes tier assignment locally from config.json; at handshake, `doctor` only uses this table to check that every model in the personal provider file is recognized.
 
-**`workspace/generateText`**：参数 `modelRef` 改名 `selection`，形状与上面的 `model` 一样
-（`{providerId, modelId, options?:{reasoningLevel}}`），不带 `selection` 就报
-`Unrecognized key: "modelRef"`。
+**`workspace/generateText`**: the parameter `modelRef` was renamed `selection`, shaped like the `model` above
+(`{providerId, modelId, options?:{reasoningLevel}}`); without `selection` it errors with
+`Unrecognized key: "modelRef"`.
 
-**新反向请求 `interaction/requestProviderRuntimeHeaders`**（zcode.cjs 3.12.2 源码里宿主模式的 headers port
-会在模型请求前向客户端要一次运行时头；**检查点 5 真机（2026-09-18）证实 api-key 型 provider 不来这个请求**，
-回合与 generateText 都直接用个人文件里的 key；账号型 provider 未验。客户端仍保留内置应答以防万一。params
-形状从源码读出，真机没抓到过实例）：
+**New reverse request `interaction/requestProviderRuntimeHeaders`** (in zcode.cjs 3.12.2 source, the host-mode headers port
+asks the client for runtime headers once before model requests; **checkpoint 5 on a real device (2026-09-18) confirmed that api-key-type providers never send it** —
+the turn and generateText both use the personal file's key directly; account-type providers unverified. The client keeps the builtin answer just in case. The params
+shape was read from source; never captured on a real device):
 
 ```json
 {
@@ -77,7 +77,7 @@ GLM-5.3 系列模型 `options.reasoningLevel` 必填，不带报 `Reasoning leve
 }
 ```
 
-应答两种形状：
+Two reply shapes:
 
 ```json
 { "headersApplied": true, "requestAuth": { "apiKey": "...", "headers": { "...": "..." } } }
@@ -87,11 +87,11 @@ GLM-5.3 系列模型 `options.reasoningLevel` 必填，不带报 `Reasoning leve
 { "headersApplied": false, "errorMessage": "..." }
 ```
 
-超时 180 秒未答，回合报 `-32031 Provider runtime headers were not applied before model request attempt`。
+Unanswered for 180 seconds, the turn reports `-32031 Provider runtime headers were not applied before model request attempt`.
 
-**不变的方法**：`session/send`、`resume`、`subscribe`、`stop`、`close`、`list`、
-`requestRuntimePreferences`、`interaction/requestPermission`、`interaction/requestUserInput`、
-`session/event` 的事件种类都没变——会话生命周期、回合结束判定、闸门那三层不用动。
+**Unchanged methods**: `session/send`, `resume`, `subscribe`, `stop`, `close`, `list`,
+`requestRuntimePreferences`, `interaction/requestPermission`, `interaction/requestUserInput`, and
+`session/event`'s event kinds are all unchanged — session lifecycle, turn-end detection, and the gate's three layers need no changes.
 
 ## Protocol Overview
 
@@ -280,13 +280,13 @@ Send a prompt.
 
 Sending another `session/send` while a turn is already running is rejected with
 JSON-RPC error code `-32010`, message `A prompt is already running for this
-session`（2026-09-21 对照 ZCode 源码核实：3.12.2 起直接拒绝，3.11 的排队插话已删除）.
+session` (verified 2026-09-21 against the ZCode source: since 3.12.2 it is refused outright; 3.11's queued-steer behavior was removed).
 
 ### `session/stop`
 
 Stop the current turn. This is a **request**: it must carry an `id` —
-app-server ignores any message without an `id`（2026-09-21 对照 ZCode 源码核实：
-3.14.0 与本机 3.12.2 的 zcode.cjs）.
+app-server ignores any message without an `id` (verified 2026-09-21 against the ZCode source:
+the zcode.cjs of 3.14.0 and of local 3.12.2).
 
 **Request:**
 
@@ -300,55 +300,55 @@ app-server ignores any message without an `id`（2026-09-21 对照 ZCode 源码�
 }
 ```
 
-**Response:** `{}`（result 形状可能另有字段，忽略）。叫停生效后，回合以
-`turn.completed`（`payload.resultType: "cancelled"`，见下）结束，而不是
-`turn.failed`。
+**Response:** `{}` (the result shape may carry other fields; ignore them). Once the stop takes effect, the turn ends with
+`turn.completed` (`payload.resultType: "cancelled"`, see below) rather than
+`turn.failed`.
 
-### `v4/command`（最小用法）
+### `v4/command` (minimal usage)
 
-2026-09-21 对照 ZCode 源码（3.14.0）并在本机 App 3.12.2 零 token 探针验过。v4 与旧
-`session/*` 方法走**同一条 NDJSON 流**，方法名 `v4/command`，请求 params 就是命令信封：
+Verified 2026-09-21 against the ZCode source (3.14.0) and by a zero-token probe on the local App 3.12.2. v4 shares the
+**same NDJSON stream** as the old `session/*` methods; the method name is `v4/command`, and the request params are the command envelope itself:
 
 ```json
 {
   "id": 9,
   "method": "v4/command",
   "params": {
-    "commandId": "<任意唯一字符串，客户端用 crypto.randomUUID()>",
+    "commandId": "<any unique string; the client uses crypto.randomUUID()>",
     "clientId": "zcode-executor",
     "sessionId": "sess_abc123",
     "type": "sendText",
     "issuedAt": 1758412800000,
-    "payload": { "text": "方向改一下，先只改 A", "requestedDelivery": "guide" }
+    "payload": { "text": "adjust the direction; change only A for now", "requestedDelivery": "guide" }
   }
 }
 ```
 
-响应 result 是 ACK：`{commandId, status, revisionAtDecision, reasonCode?, message?,
-result?}`，`status ∈ accepted | rejected | stale | duplicate | noop | failed`。
-`accepted | noop | duplicate` 视为成功，其余按失败处理。
+The response result is an ACK: `{commandId, status, revisionAtDecision, reasonCode?, message?,
+result?}`, with `status ∈ accepted | rejected | stale | duplicate | noop | failed`.
+`accepted | noop | duplicate` count as success; everything else is treated as failure.
 
-**`sendText` 的 `requestedDelivery`**：`"guide"` 表示回合忙时在下一个工具批次之后、
-下一次模型请求之前注入；没有工具边界或带附件时 CLI 自己退回排队
-（`fallbackReasonCode`），回合结束后作为下一条输入执行——两种 delivery 都算插话成功。
-被接受时 `result` 为 `{type: "inputAccepted", delivery: "startNow" | "queue", inputId}`
-（源码读出，未真机抓到实例）。**空闲会话上 `sendText` 会直接起新回合**
-（`delivery: "startNow"`），所以插话只在回合进行中发，空闲时的投递走 `session/send`。
-插话被接受后旧事件流照推 `turn.steerQueued` / `turn.steerDrained`（普通回合事件）。
+**`sendText`'s `requestedDelivery`**: `"guide"` means that on a busy turn it is injected after the next tool batch and
+before the next model request; with no tool boundary or with attachments, the CLI itself falls back to queueing
+(`fallbackReasonCode`), executing as the next input after the turn ends — both deliveries count as a successful steer.
+When accepted, `result` is `{type: "inputAccepted", delivery: "startNow" | "queue", inputId}`
+(read from source; never captured on a real device). **On an idle session, `sendText` starts a new turn directly**
+(`delivery: "startNow"`), so steers are only sent mid-turn; dispatching to an idle session goes through `session/send`.
+After a steer is accepted, the old event stream still pushes `turn.steerQueued` / `turn.steerDrained` (normal turn events).
 
-**`stop`**：`payload: {}`，空闲会话上也回 `{status: "accepted"}`（本机实测）。
+**`stop`**: `payload: {}`; on an idle session it also replies `{status: "accepted"}` (measured locally).
 
-**不需要先订阅 v4 主题、不需要握手**：v4 网关只查会话是否存在，旧 `session/create`
-建的会话同样可用（不必走 v4 `createSession`——它没有 `toolDenylist`）。
+**No need to subscribe to v4 topics first, no handshake needed**: the v4 gateway only checks the session exists; sessions created by the old `session/create`
+work the same (no need for v4 `createSession` — it has no `toolDenylist`).
 
-本机实测四条（App 3.12.2，2026-09-21）：
+Four locally measured cases (App 3.12.2, 2026-09-21):
 
-| 命令 | ACK |
+| Command | ACK |
 | --- | --- |
-| `sendText` 指向不存在的 sessionId | `{status: "rejected", reasonCode: "proto.sessionNotFound"}` |
-| `sendText` 空正文 | `{status: "failed", reasonCode: "proto.invalidPayload", message: "input must not be empty"}` |
-| `type: "stop"`、`payload: {}` 指向空闲会话 | `{status: "accepted"}` |
-| 旧 `session/create` 建的会话直接 `sendText` | 可用（不订阅、不握手） |
+| `sendText` targeting a nonexistent sessionId | `{status: "rejected", reasonCode: "proto.sessionNotFound"}` |
+| `sendText` with an empty body | `{status: "failed", reasonCode: "proto.invalidPayload", message: "input must not be empty"}` |
+| `type: "stop"`, `payload: {}` targeting an idle session | `{status: "accepted"}` |
+| `sendText` directly on a session created by the old `session/create` | Works (no subscription, no handshake) |
 
 ### `session/read`
 
@@ -536,17 +536,17 @@ The turn completed.
 }
 ```
 
-`payload.resultType` can be（2026-09-21 对照 ZCode 源码核实；非 success 也走
-`turn.completed`，不走 `turn.failed`）:
+`payload.resultType` can be (verified 2026-09-21 against the ZCode source; non-success also arrives as
+`turn.completed`, not `turn.failed`):
 
-| `resultType` | 含义 |
+| `resultType` | Meaning |
 | --- | --- |
-| `success` | 正常结束 |
-| `cancelled` | 回合被叫停（`session/stop`） |
-| `error_max_turns` | 达到回合数上限 |
-| `error_max_budget` | 达到预算上限 |
-| `error_during_execution` | 回合执行中出错 |
-| `error_max_tool_calls` | 达到工具调用次数上限 |
+| `success` | finished normally |
+| `cancelled` | the turn was cancelled (`session/stop`) |
+| `error_max_turns` | the turn-count cap was reached |
+| `error_max_budget` | the budget cap was reached |
+| `error_during_execution` | an error occurred while the turn was executing |
+| `error_max_tool_calls` | the tool-call-count cap was reached |
 
 ### `turn.failed`
 

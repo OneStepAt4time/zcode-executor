@@ -1,50 +1,50 @@
-# dsh-plugin/ — DSH 侧插件
+# dsh-plugin/ — The DSH-side plugin
 
-DSH（DeepSeek Harness）半边把本仓库的 CLI 接进 DSH：派单教学（SKILL.md + system prompt 公告）
-+ 官方右侧栏「zcode 任务」观察面板（约 1 秒自刷、零额度、只看不答）。
+The DSH (DeepSeek Harness) half of this repo wires the repo's CLI into DSH: dispatch teaching (SKILL.md + system-prompt announcement)
+plus an official right-sidebar "zcode tasks" watch pane (self-refreshes about once a second, zero quota, view-only).
 
-**插件定义在仓库根**：根 `package.json` 的 `dsh` 字段 + 根 `cordis.patch.yml`（行 id `zcode-executor`），
-npm 包 `zcode-executor` 本身就是 DSH 插件——桌面端插件页按包名安装，App 自动登记 bundle，
-不用 `link:`、不用手改 profile 配置。npm tarball 经根 `files` 带 `cordis.patch.yml` 与
-`dsh-plugin/lib`（构建产物）；peer 依赖全部 optional，CLI 全局安装仍保持零依赖
-（DSH 侧运行时由宿主供给）。`test/dsh-manifest.test.mjs` 守卫这份定义不漂移。
+**The plugin is defined at the repo root**: the `dsh` field of the root `package.json` + the root `cordis.patch.yml` (row id `zcode-executor`).
+The npm package `zcode-executor` is itself a DSH plugin — the desktop plugin page installs it by package name and the App registers the bundle automatically;
+no `link:`, no manual profile edits. The npm tarball ships `cordis.patch.yml` and
+`dsh-plugin/lib` (build output) via the root `files` field; peer dependencies are all optional, so a global CLI install stays zero-dependency
+(the DSH-side runtime is provided by the host). `test/dsh-manifest.test.mjs` guards this definition against drift.
 
-`dsh-plugin/` 只是**源码与构建产物**（TypeScript + pnpm 独立包），2026-10-11 用 `git subtree`
-从独立仓库（Gitea `kyomio/dsh-zcode-executor`）并入，完整历史保留；旧仓库冻结。
-与 CLI 的**唯一耦合面**是 `zcode-executor watch --json` 的 NDJSON 行协议。
+`dsh-plugin/` is only **source and build output** (TypeScript + a standalone pnpm package); it was merged into this repo on 2026-10-11 with `git subtree`
+from a standalone repo (Gitea `kyomio/dsh-zcode-executor`), with full history preserved; the old repo is frozen.
+Its **only coupling surface** with the CLI is the NDJSON line protocol of `zcode-executor watch --json`.
 
-## 目录速览
+## Directory overview
 
-| 路径 | 内容 |
+| Path | Contents |
 | --- | --- |
-| `dsh-plugin/src/` | TypeScript 源码：index（cordis 插件入口）、routes（NDJSON 流路由）、watch-process、bridge（zen-remote 插件桥）、skill-link（`~/.dsh/skills` 软链）、client/（React 面板） |
-| `dsh-plugin/lib/` | 构建产物（tsc + `build-client.mjs` 内联打包），**入库**、随 npm 包发布 |
-| `dsh-plugin/skills/zcode-executor/` | 只有一条 SKILL.md **软链**指向根 `skills/zcode-executor/SKILL.md`（单一事实源；npm 打包跳过软链，运行时由 skill-link 回退到根 skills/——两种布局都覆盖） |
-| `dsh-plugin/test/` | 112 个用例，全部用桩数据，不建 DSH 会话、不花 token |
-| `dsh-plugin/SPEC.md` / `README.md` | 规格全文（含测试决定与边界）/ 安装与架构 |
-| 根 `cordis.patch.yml` | bundle 注册补丁（**定义在根，不在 dsh-plugin/**） |
+| `dsh-plugin/src/` | TypeScript sources: index (cordis plugin entry), routes (NDJSON stream routing), watch-process, bridge (zen-remote plugin bridge), skill-link (`~/.dsh/skills` symlink), client/ (React pane) |
+| `dsh-plugin/lib/` | Build output (tsc + inlined bundle from `build-client.mjs`), **committed** and shipped with the npm package |
+| `dsh-plugin/skills/zcode-executor/` | Only a single SKILL.md **symlink** pointing at the root `skills/zcode-executor/SKILL.md` (single source of truth; npm packaging skips the symlink, and at runtime skill-link falls back to the root skills/ — both layouts are covered) |
+| `dsh-plugin/test/` | 112 cases, all on stub data: no DSH sessions are created and no tokens are spent |
+| `dsh-plugin/SPEC.md` / `README.md` | Full spec (including test decisions and boundaries) / installation and architecture |
+| Root `cordis.patch.yml` | Bundle registration patch (**defined at the root, not in dsh-plugin/**) |
 
-## 开发与测试
+## Development and testing
 
 ```sh
 cd dsh-plugin
-pnpm install        # peer/dev 依赖
-npm run build       # tsc 两套 tsconfig + build-client.mjs；产物 lib/ 入库
-npm run verify      # 只类型检查
-node --test test    # 112 个用例（根目录 npm test 不含它——插件要 pnpm 依赖，保持根测试零依赖）
+pnpm install        # peer/dev dependencies
+npm run build       # tsc with both tsconfigs + build-client.mjs; output lib/ is committed
+npm run verify      # type checking only
+node --test test    # 112 cases (root npm test does not include it — the plugin needs pnpm deps; keeps the root tests zero-dependency)
 ```
 
-改插件代码后要重启 DSH 桌面端才生效；`npm run preview` 起本地面板预览（mockup 数据）。
+After changing plugin code, restart the DSH desktop app for it to take effect; `npm run preview` serves a local pane preview (mockup data).
 
-## 发版
+## Releases
 
-无独立版本号：随主包走 `npm version` + tag → `publish.yml` 发 npm，插件代码跟着 tarball 走。
-改插件后记得 `npm run build`（lib 入库），`test/dsh-manifest.test.mjs` 会核对构建产物存在。
+No separate version number: the plugin follows the main package's `npm version` + tag → `publish.yml` publishes to npm, and the plugin code rides along in the tarball.
+After changing the plugin, remember to run `npm run build` (lib is committed); `test/dsh-manifest.test.mjs` checks that the build output exists.
 
-## 同步上游
+## Syncing upstream
 
-旧仓库已冻结；若别处对插件有更新，用 subtree 拉入：
+The old repo is frozen; if the plugin is updated elsewhere, pull it in with subtree:
 
 ```sh
-git subtree pull --prefix=dsh-plugin <旧仓库路径或 remote> main
+git subtree pull --prefix=dsh-plugin <old repo path or remote> main
 ```
