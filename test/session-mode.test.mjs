@@ -460,3 +460,64 @@ test('cancel while a plan approval is pending declines it for the human and the 
   assert.equal((await waitLast(env.runsDir, 'cancelled')).outcome, 'cancelled');
   assert.equal(await modeOf(env, env.entry.id), 'plan');
 });
+
+// ---------- plan mode survives across turns (session/setMode) ----------
+
+/** The session/setMode and session/send requests the mock received, in order, as short labels. */
+const modeCalls = (recordPath) =>
+  readRecord(recordPath)
+    .filter((m) => m.method === 'session/setMode' || m.method === 'session/send')
+    .map((m) => (m.method === 'session/send' ? 'send' : `setMode:${m.params.mode}`));
+
+test('a plan session is put back in plan mode before every turn, including the one that resumes the zcode session', async (t) => {
+  const env = await setupMode(t, { newArgs: ['--mode', 'plan'] });
+  for (const label of ['first', 'second']) {
+    const run = runBin(env.env, ['send', env.entry.id, `revise the plan (${label})`, '--wait', '--json']);
+    assert.equal(run.status, 0, `${label}: stdout: ${run.stdout} stderr: ${run.stderr}`);
+  }
+  // Two runners: the second one resumes the zcode session, which has left plan mode by then in the real app
+  assert.deepEqual(modeCalls(env.recordPath), ['setMode:plan', 'send', 'setMode:plan', 'send']);
+  const record = readRecord(env.recordPath);
+  const resumes = record.filter((m) => m.method === 'session/resume');
+  assert.equal(resumes.length, 1, 'the second turn attaches to the existing zcode session');
+  assert.equal(resumes[0].params.sessionId, record.find((m) => m.method === 'session/setMode').params.sessionId);
+});
+
+test('a build session never calls session/setMode', async (t) => {
+  const env = await setupMode(t, { newArgs: ['--mode', 'build'] });
+  for (const label of ['first', 'second']) {
+    const run = runBin(env.env, ['send', env.entry.id, `work (${label})`, '--wait', '--json']);
+    assert.equal(run.status, 0, `${label}: stdout: ${run.stdout} stderr: ${run.stderr}`);
+  }
+  assert.deepEqual(modeCalls(env.recordPath), ['send', 'send']);
+});
+
+test('when session/setMode fails the plan turn fails with that reason and nothing is sent to zcode', async (t) => {
+  const env = await setupMode(t, { newArgs: ['--mode', 'plan'], script: { setModeError: 'mode switch refused by the mock' } });
+  const run = runBin(env.env, ['send', env.entry.id, 'plan the work', '--wait', '--json']);
+  assert.notEqual(run.status, 0, `a plan turn that could not enter plan mode must not succeed; stdout: ${run.stdout}`);
+  const last = await waitLast(env.runsDir, 'failed');
+  assert.match(last.reason, /could not switch the session to plan mode: .*mode switch refused by the mock/);
+  assert.deepEqual(modeCalls(env.recordPath), ['setMode:plan'], 'no session/send after the failed switch');
+});
+
+test('after an approved plan the session is a build session: the next turn does not switch back to plan mode', async (t) => {
+  const env = await setupMode(t, {
+    newArgs: ['--mode', 'plan'],
+    script: { turns: [{ questions: [planProposal('1. Add a queue helper')] }] },
+  });
+  runBin(env.env, ['send', env.entry.id, 'propose a plan']);
+  await waitPending(env);
+  trackRunnerPids(env.runsDir);
+  assert.equal(runBin(env.env, ['approve', env.entry.id, '--json']).status, 0);
+  await waitLast(env.runsDir, 'done');
+  assert.equal(await modeOf(env, env.entry.id), 'build');
+
+  // The next runner starts a fresh mock that plays the scripted proposal again; the call order is what matters here
+  assert.equal(runBin(env.env, ['send', env.entry.id, 'now build it']).status, 0);
+  await waitPending(env);
+  trackRunnerPids(env.runsDir);
+  assert.deepEqual(modeCalls(env.recordPath), ['setMode:plan', 'send', 'send'], 'plan once, then no setMode');
+  assert.equal(runBin(env.env, ['approve', env.entry.id, '--json']).status, 0);
+  await waitLast(env.runsDir, 'done');
+});
