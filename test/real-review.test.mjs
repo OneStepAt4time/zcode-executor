@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { startMock, readRecord, hasPosixFileModes } from './helpers.mjs';
+import { startMock, readRecord, hasPosixFileModes, tmpEnv } from './helpers.mjs';
 
 const SCRIPT = fileURLToPath(new URL('../scripts/real-review.mjs', import.meta.url));
 // These cases configure review.jev.apiKey, so the config has to pass the 0600 check of readSecretConfig (lib/config.mjs).
@@ -35,7 +35,7 @@ async function setup(t, { review = {}, replies = ['Y'] } = {}) {
       throw new Error('network is forbidden in this test');
     };`;
   const env = {
-    ...process.env, ...mock.env, HOME: home, TMPDIR: home,
+    ...process.env, ...mock.env, HOME: home, ...tmpEnv(home),
     ZCODE_EXECUTOR_HOME: home, ZCODE_CONFIG_PATH: configPath, ZCODE_BIN: mock.zcodePath,
     NODE_OPTIONS: '',
   };

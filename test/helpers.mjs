@@ -337,3 +337,13 @@ export function hasPosixFileModes() {
   }
   return posixFileModes;
 }
+
+/**
+ * The environment variables that decide os.tmpdir() for a child process, all pointing at dir: POSIX reads TMPDIR;
+ * Windows ignores TMPDIR and reads TEMP and TMP instead. Pointing only TMPDIR somewhere leaves a Windows child with
+ * the system temp directory (the runner then writes its personal provider file there, and a worktree created under
+ * the system temp directory sits inside the temp allowlist of the outside-worktree hard rule).
+ */
+export function tmpEnv(dir) {
+  return { TMPDIR: dir, TEMP: dir, TMP: dir };
+}

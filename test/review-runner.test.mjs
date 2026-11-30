@@ -11,7 +11,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { startMock, readRecord, killAll, waitFor } from './helpers.mjs';
+import { startMock, readRecord, killAll, waitFor, tmpEnv } from './helpers.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BIN = path.join(ROOT, 'bin', 'zcode-executor');
@@ -21,7 +21,9 @@ const mockPids = [];
 test.after(async () => {
   killAll(runnerPids);
   killAll(mockPids);
-  for (const dir of dirs) await rm(dir, { recursive: true, force: true });
+  // On Windows a child that was just killed lets go of its working directory a moment later; until then rmdir answers
+  // EBUSY, so the removal retries those errors (with a linear backoff) instead of failing the whole file's epilogue
+  for (const dir of dirs) await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 // Flash gets reasoning levels too: so that the review selection can carry options.reasoningLevel (the real GLM-5.3 family has low/high/max)
@@ -62,7 +64,7 @@ async function setupReview(t, { script, reviewConfig } = {}) {
     ZCODE_BIN: mock.zcodePath,
     ZCODE_EXECUTOR_HOME: home,
     ZCODE_CONFIG_PATH: zcodeConfigPath,
-    TMPDIR: home, // personal provider files whose dispose never runs are deleted with the home dir by after() (same as ops.test)
+    ...tmpEnv(home), // personal provider files whose dispose never runs are deleted with the home dir by after() (same as ops.test)
     ...mock.env,
   };
   const created = spawnSync(process.execPath, [BIN, 'new', '--cwd', repo, '--tier', 'strong', '--json'], { encoding: 'utf8', env, timeout: 60_000 });
