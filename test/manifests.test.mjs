@@ -52,7 +52,7 @@ test('新清单的关键字段照抄 .claude-plugin/plugin.json', () => {
   assert.match(read('plugin.yaml'), /^provides_skills:\r?\n  - zcode-executor$/m); // Windows checkout 是 CRLF
 });
 
-test('两份 README 都有七家代理的安装小节和 skill 链接命令', () => {
+test('README 有七家代理的安装小节和 skill 链接命令', () => {
   const snippets = [
     'copilot plugin marketplace add kyomio/zcode-executor',
     'gemini extensions install https://github.com/kyomio/zcode-executor',
@@ -67,7 +67,7 @@ test('两份 README 都有七家代理的安装小节和 skill 链接命令', ()
     '~/.config/opencode/skills',
     '~/.agents/skills',
   ];
-  for (const readme of ['README.md', 'README.zh-CN.md']) {
+  for (const readme of ['README.md']) {
     const text = read(readme);
     for (const snippet of snippets) {
       assert.ok(text.includes(snippet), `${readme} 应包含 ${snippet}`);

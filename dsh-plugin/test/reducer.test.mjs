@@ -1,9 +1,12 @@
-// 客户端流行归约器（src/client/reducer.ts）：watch 行事件（hello/session/synced/removed）与
-// 连接事件进 { table, baseline, synced }，出下一个状态。语义对应 zcode-executor CC mod
-// hooks/view.mjs applyLine 的去 toast 版（不弹提示、不算状态栏，连接态改由连接事件驱动）。
-// 行形状出处：zcode-executor PRD 第 4 节 watch 段；样例行取自 2026-10-07 真机
-// `node bin/zcode-executor watch --json` 首轮输出（hello → session×N → synced，字段见其
-// lib/snapshot.mjs:242-260）；挂起与闲时快照形状出处 lib/snapshot.mjs:205-206、219-230。
+// Tests for the client state reducer (src/client/reducer.ts): watch line events
+// (hello/session/synced/removed) and connection events go into { table, baseline, synced } and
+// produce the next state. Semantics correspond to the toast-free version of zcode-executor CC
+// mod hooks/view.mjs applyLine (no toasts, no status-line math; link state is driven by
+// connection events instead). Line shape provenance: zcode-executor PRD section 4 watch part;
+// the sample lines come from the first round of real-machine `node bin/zcode-executor watch
+// --json` output on 2026-10-07 (hello → session×N → synced, fields per its
+// lib/snapshot.mjs:242-260); the pending and off-peak snapshot shapes come from
+// lib/snapshot.mjs:205-206 and 219-230.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { applyEvent, emptyState } from '../src/client/reducer.ts';
@@ -11,7 +14,7 @@ import { headOf, cornerOf, sectionsOf, outcomeOf } from '../src/client/view.ts';
 
 const NOW = Date.parse('2026-10-02T12:00:00.000Z');
 const ago = (min) => new Date(NOW - min * 60000).toISOString();
-// 真机快照形状（同 test/view.test.mjs 的 snap；字段表 PRD 第 4 节与其 lib/snapshot.mjs:242-260）
+// Real-machine snapshot shape (same snap as test/view.test.mjs; field table PRD section 4 and its lib/snapshot.mjs:242-260)
 const snap = (over) => ({
   id: 'x_00000001',
   sessionId: 'sess_2b195e9f-4a10-40d1-bb00-3f5278864ef2',
@@ -34,72 +37,72 @@ const snap = (over) => ({
 });
 const sessionLine = (over) => ({ type: 'session', session: snap(over) });
 
-test('hello 重置：基线清空、回到未同步；旧表保留到 synced 才整体换上', () => {
+test('hello resets: baseline cleared, back to unsynced; the old table is kept until synced swaps it wholesale', () => {
   const state = { table: { old: snap({ id: 'old' }) }, baseline: { stale: snap({ id: 'stale' }) }, synced: true };
   const next = applyEvent(state, { type: 'hello', repo: null });
   assert.equal(next.synced, false);
   assert.deepEqual(next.baseline, {});
-  assert.deepEqual(Object.keys(next.table), ['old']); // 断连期间面板继续显示旧数据（CC mod 同语义）
+  assert.deepEqual(Object.keys(next.table), ['old']); // the pane keeps showing old data while disconnected (same semantics as the CC mod)
 });
 
-test('未同步时 session 只进基线、removed 只删基线，正式表不动', () => {
+test('while unsynced, session only enters the baseline and removed only deletes from it; the official table is untouched', () => {
   let state = emptyState();
   state = applyEvent(state, { type: 'hello', repo: null });
   state = applyEvent(state, sessionLine({ id: 'a', phase: 'pending', pendingDetail: { kind: 'question', questionTexts: ['x'] } }));
   state = applyEvent(state, sessionLine({ id: 'b', phase: 'running' }));
   assert.deepEqual(Object.keys(state.baseline).sort(), ['a', 'b']);
   assert.deepEqual(state.table, {});
-  state = applyEvent(state, { type: 'removed', id: 'b' }); // synced 前消失的会话不带进面板
+  state = applyEvent(state, { type: 'removed', id: 'b' }); // sessions that vanish before synced are not carried into the pane
   assert.deepEqual(Object.keys(state.baseline), ['a']);
 });
 
-test('synced 把基线整体换上成为正式表，基线清空、标记已同步', () => {
+test('synced swaps the baseline in as the official table, clears the baseline and marks synced', () => {
   let state = emptyState();
   state = applyEvent(state, { type: 'hello', repo: '/repo/app' });
   state = applyEvent(state, sessionLine({ id: 'a', phase: 'running' }));
   state = applyEvent(state, sessionLine({ id: 'b', phase: 'idle' }));
   state = applyEvent(state, { type: 'synced' });
   assert.equal(state.synced, true);
-  assert.deepEqual(Object.keys(state.table).sort(), ['a', 'b']); // hello 前的旧内容被新基线整体换掉
+  assert.deepEqual(Object.keys(state.table).sort(), ['a', 'b']); // the pre-hello content is wholesale-replaced by the new baseline
   assert.deepEqual(state.baseline, {});
 });
 
-test('已同步时 session 进表、removed 从表删', () => {
+test('while synced, session enters the table and removed deletes from it', () => {
   let state = emptyState();
   state = applyEvent(state, { type: 'hello', repo: null });
   state = applyEvent(state, sessionLine({ id: 'a', phase: 'running' }));
   state = applyEvent(state, { type: 'synced' });
   state = applyEvent(state, sessionLine({ id: 'a', phase: 'pending', pendingDetail: { kind: 'permission', toolName: 'Bash' } }));
-  assert.equal(state.table.a.phase, 'pending'); // 同 id 的行整份覆盖
+  assert.equal(state.table.a.phase, 'pending'); // a line with the same id overwrites wholesale
   state = applyEvent(state, sessionLine({ id: 'c', phase: 'exited', lastOutcome: 'done' }));
   assert.deepEqual(Object.keys(state.table).sort(), ['a', 'c']);
   state = applyEvent(state, { type: 'removed', id: 'a' });
   assert.deepEqual(Object.keys(state.table), ['c']);
 });
 
-test('连接事件：down/starting 回到未同步、之后的行只进基线；live/failed 不动同步态', () => {
+test('connection events: down/starting return to unsynced with later lines only entering the baseline; live/failed leave sync state alone', () => {
   let state = emptyState();
   state = applyEvent(state, { type: 'hello', repo: null });
   state = applyEvent(state, sessionLine({ id: 'a', phase: 'running' }));
   state = applyEvent(state, { type: 'synced' });
   state = applyEvent(state, { type: 'connection', link: 'down' });
   assert.equal(state.synced, false);
-  assert.deepEqual(Object.keys(state.table), ['a']); // 断连不清屏
+  assert.deepEqual(Object.keys(state.table), ['a']); // a disconnection does not clear the pane
   state = applyEvent(state, sessionLine({ id: 'b', phase: 'running' }));
-  assert.deepEqual(Object.keys(state.baseline), ['b']); // 之后的行只进基线
+  assert.deepEqual(Object.keys(state.baseline), ['b']); // later lines only enter the baseline
   assert.deepEqual(Object.keys(state.table), ['a']);
   state = applyEvent(state, { type: 'connection', link: 'starting' });
   assert.equal(state.synced, false);
   state = applyEvent(state, { type: 'connection', link: 'live' });
   state = applyEvent(state, { type: 'connection', link: 'failed' });
-  assert.equal(state.synced, false); // live/failed 都不把未同步态置成已同步，等 synced 行
-  // 已同步态下 live/failed 也不打断同步
+  assert.equal(state.synced, false); // neither live nor failed flips unsynced to synced; wait for the synced line
+  // in the synced state, live/failed do not interrupt sync either
   let live = emptyState();
   live = applyEvent(live, { type: 'synced' });
   assert.equal(applyEvent(live, { type: 'connection', link: 'live' }).synced, true);
 });
 
-test('重复行幂等：同一 session 行连发两遍与一遍结果一致；removed 删过的再删一遍无变化', () => {
+test('repeated lines are idempotent: sending the same session line twice equals once; removing an already-removed id changes nothing', () => {
   let once = emptyState();
   once = applyEvent(once, { type: 'synced' });
   const line = sessionLine({ id: 'a', phase: 'running', since: ago(1) });
@@ -110,22 +113,22 @@ test('重复行幂等：同一 session 行连发两遍与一遍结果一致；re
   assert.deepEqual(applyEvent(removedOnce, { type: 'removed', id: 'a' }), removedOnce);
 });
 
-test('容错：缺 session/id 的行与未知 type 原样返回；缺字段的快照照常进表', () => {
+test('tolerance: lines without session/id or with an unknown type return as-is; snapshots with missing fields still enter the table', () => {
   const state = emptyState();
   const before = { table: { a: snap({ id: 'a' }) }, baseline: { b: snap({ id: 'b' }) }, synced: true };
   for (const bad of [
-    { type: 'session' }, // 没有 session
-    { type: 'session', session: {} }, // 快照没有 id
+    { type: 'session' }, // no session
+    { type: 'session', session: {} }, // snapshot without id
     { type: 'session', session: null },
-    { type: 'removed' }, // 没有 id
+    { type: 'removed' }, // no id
     { type: 'removed', id: '' },
-    { type: '没见过' },
+    { type: '没见过' }, // "never seen": an unknown type token fed as data
     null,
   ]) {
     assert.deepEqual(applyEvent(before, bad), before, JSON.stringify(bad));
   }
   assert.deepEqual(applyEvent(state, null), state);
-  // 旧版 CLI 缺 replyMarkdown / reply / recentTools 等（SPEC 用户故事 24）：照常进表
+  // old CLIs lack replyMarkdown / reply / recentTools and so on (SPEC user story 24): they still enter the table
   let live = emptyState();
   live = applyEvent(live, { type: 'synced' });
   const sparse = applyEvent(live, { type: 'session', session: { id: 'x_sparse', phase: 'running' } });
@@ -133,7 +136,7 @@ test('容错：缺 session/id 的行与未知 type 原样返回；缺字段的�
   assert.equal(sparse.table.x_sparse.replyMarkdown, undefined);
 });
 
-test('纯函数：不改输入状态与事件对象', () => {
+test('pure function: neither the input state nor the event object is mutated', () => {
   const deepFreeze = (v) => {
     if (v !== null && typeof v === 'object') for (const k of Object.keys(v)) deepFreeze(v[k]);
     return Object.freeze(v);
@@ -143,15 +146,16 @@ test('纯函数：不改输入状态与事件对象', () => {
   const next = applyEvent(state, event);
   assert.equal(next.synced, true);
   assert.equal(next.table.a.phase, 'pending');
-  assert.equal(state.table.a.phase, 'running'); // 输入没被改
+  assert.equal(state.table.a.phase, 'running'); // the input was not mutated
   assert.deepEqual(Object.keys(next.table), ['a']);
 });
 
-// 验收抽查（tasks/todo.md Task 2 Verification）：mockup/pane.html 的手工样板数据喂归约器，
-// 分段结果与样板一致。样板的会话构成见 pane.html:380-382 的顶部计数（待处理 1 / 执行中 2 /
-// 已结束 6）与 404-467 的各卡片（挂起审批 Bash 已等待 3 分钟、执行中已运行 6 分钟、
-// 闲时排队第 2 位已排 12 分钟、刚结束的已完成卡片加已结束行）。
-test('mockup 样板抽查：行流进归约器，分段、标题与时长角标和 mockup 一致', () => {
+// Acceptance spot-check (tasks/todo.md Task 2 Verification): the hand-made sample data of
+// mockup/pane.html is fed through the reducer and the sectioning must match the sample. The
+// sample's session composition is given by the header counts at pane.html:380-382 (pending 1 /
+// running 2 / ended 6) and the cards at 404-467 (pending approval Bash waited 3 minutes, running
+// ran 6 minutes, off-peak queued #2 queued 12 minutes, the just-ended done card plus ended rows).
+test('mockup sample spot-check: the line stream through the reducer sections, titles and corner durations match the mockup', () => {
   const repo = '/Volumes/MacData/projects/zcode-executor';
   const pending = { id: 'x_9f31c2a0', title: 'T4-board', task: 'tasks/T4-board.md', phase: 'pending', since: ago(3), repo,
     pendingDetail: { kind: 'permission', toolName: 'Bash', summary: 'rm -rf node_modules && npm ci',
@@ -169,11 +173,14 @@ test('mockup 样板抽查：行流进归约器，分段、标题与时长角标�
     offpeakQueue: { phase: 'queued', position: 2 } };
   const doneCard = { id: 'x_4e0b19cc', title: 'T1-api-client', task: 'tasks/T1-api.md', phase: 'exited', lastOutcome: 'done', since: ago(2), repo,
     reply: ['client 封装完成，四个端点都有测试覆盖，npm test 41 个用例全绿。'] };
-  // 已结束五行照抄 mockup/pane.html:494-520（面板时钟 14:32:08，各行时刻换算成相对 NOW 的分钟）：
-  // 已超时 T0-probe 14:02 / 执行失败 T3-flaky-test 13:44 / 已取消 T6-bench（仓库 zeta-base）12:51 /
-  // 空闲 T9-scratch 11:20 / 已退出（无标题，行上显示本地 id）x_5f0d21ab 09:03。
-  // T0-probe 原 30 分钟，2026-10-07 卡片窗口放宽到 30 分钟后它落进窗口内成卡片，挪到 40 分钟保持「行」；
-  // 其余不动。since 真实形状见 zcode-executor lib/snapshot.mjs sinceOf:183-187：exited/idle 也给 last.endedAt。
+  // The five ended rows follow mockup/pane.html:494-520 (pane clock 14:32:08, each row's time
+  // converted to minutes relative to NOW): Timed out T0-probe 14:02 / Failed T3-flaky-test 13:44 /
+  // Cancelled T6-bench (repo zeta-base) 12:51 / Idle T9-scratch 11:20 / Exited (no title, the row
+  // shows the local id) x_5f0d21ab 09:03.
+  // T0-probe was originally 30 minutes; after the card window widened to 30 minutes on
+  // 2026-10-07 it fell inside the window and became a card, so it was moved to 40 minutes to stay
+  // a "row"; the rest are untouched. The real since shape is in zcode-executor lib/snapshot.mjs
+  // sinceOf:183-187: exited/idle also get last.endedAt.
   const endedRows = [
     { id: 'x_11aaaaaa', title: 'T0-probe', phase: 'exited', lastOutcome: 'timeout', since: ago(40), repo },
     { id: 'x_22bbbbbb', title: 'T3-flaky-test', phase: 'exited', lastOutcome: 'failed', since: ago(48), repo },
@@ -182,23 +189,24 @@ test('mockup 样板抽查：行流进归约器，分段、标题与时长角标�
     { id: 'x_5f0d21ab', title: '', phase: 'exited', lastOutcome: null, since: ago(329), repo },
   ];
   let state = emptyState();
-  state = applyEvent(state, { type: 'hello', repo: null }); // 插件从用户主目录 spawn，范围仓库为 null（SPEC 服务端半场）
+  state = applyEvent(state, { type: 'hello', repo: null }); // the plugin spawns from the user home directory, so the scope repo is null (SPEC server half)
   for (const s of [pending, running, queued, doneCard, ...endedRows]) state = applyEvent(state, { type: 'session', session: s });
   state = applyEvent(state, { type: 'synced' });
   const s = sectionsOf(Object.values(state.table), NOW);
-  assert.deepEqual(s.counts, { todo: 1, doing: 2, done: 6 }); // mockup 顶部计数
+  assert.deepEqual(s.counts, { todo: 1, doing: 2, done: 6 }); // the mockup's header counts
   assert.deepEqual(s.todo.map((x) => x.id), ['x_9f31c2a0']);
-  assert.deepEqual(s.doing.map((x) => x.id), ['x_a1b2c3d4', 'x_77aa01ff']); // 新的在前
-  assert.deepEqual(s.recent.map((x) => x.id), ['x_4e0b19cc']); // 30 分钟窗口内的已完成成卡片（夹具里只有它够新）
-  assert.equal(headOf(s.todo[0]).label, '挂起：审批请求（Bash）'); // pane.html:407
-  assert.equal(headOf(s.doing[0]).label, '执行中');
-  assert.equal(headOf(s.doing[1]).label, '闲时排队中，第 2 位'); // pane.html:463
-  assert.equal(cornerOf(s.todo[0], NOW), '已等待 3 分钟');
-  assert.equal(cornerOf(s.doing[0], NOW), '已运行 6 分钟');
-  assert.equal(cornerOf(s.doing[1], NOW), '已排 12 分钟');
-  // 已结束行：1 张 recent 卡 + 5 行共 6 条，但 sectionsOf 的 5 条上限（view.ts DONE_LIMIT，
-  // 语义同 zcode-executor test/view.test.mjs:66）把最旧的已退出行（x_5f0d21ab，09:03）挤掉
+  assert.deepEqual(s.doing.map((x) => x.id), ['x_a1b2c3d4', 'x_77aa01ff']); // newest first
+  assert.deepEqual(s.recent.map((x) => x.id), ['x_4e0b19cc']); // a done outcome within the 30-minute window becomes a card (the only recent enough fixture)
+  assert.equal(headOf(s.todo[0]).label, 'Pending: approval request (Bash)'); // pane.html:407
+  assert.equal(headOf(s.doing[0]).label, 'Running');
+  assert.equal(headOf(s.doing[1]).label, 'Off-peak queued (#2)'); // pane.html:463
+  assert.equal(cornerOf(s.todo[0], NOW), 'Waited 3 min');
+  assert.equal(cornerOf(s.doing[0], NOW), 'Running 6 min');
+  assert.equal(cornerOf(s.doing[1], NOW), 'Queued 12 min');
+  // Ended rows: 1 recent card + 5 rows = 6 entries, but sectionsOf's 5-entry cap (view.ts
+  // DONE_LIMIT, same semantics as zcode-executor test/view.test.mjs:66) squeezes out the oldest
+  // exited row (x_5f0d21ab, 09:03)
   assert.deepEqual(s.rows.map((x) => x.id), ['x_11aaaaaa', 'x_22bbbbbb', 'x_33cccccc', 'x_44dddddd']);
-  assert.equal(outcomeOf(s.rows[0]).label, '已超时'); // pane.html:497
-  assert.equal(outcomeOf(endedRows[4]).label, '已退出'); // 无结果记录的已退出（pane.html:517）；行被上限挤掉，文案对夹具单测
+  assert.equal(outcomeOf(s.rows[0]).label, 'Timed out'); // pane.html:497
+  assert.equal(outcomeOf(endedRows[4]).label, 'Exited'); // an exited with no outcome record (pane.html:517); the row is squeezed out by the cap, the copy is unit-tested against the fixture
 });

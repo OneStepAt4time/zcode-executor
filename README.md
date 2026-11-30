@@ -2,13 +2,23 @@
 
 <h1 align="center">zcode-executor</h1>
 
-<p align="center"><a href="./README.zh-CN.md">Chinese</a> · English</p>
-
 <p align="center"><strong>Claude plans. ZCode codes. Git verifies.</strong></p>
 
 <p align="center">A plugin for Claude Code and other coding agents that hands a well-specified development task to the local <a href="https://zcode.z.ai">ZCode</a> agent (GLM), runs it in an isolated git worktree, guards every write with a hard-rule check plus a model-based review, and lets you verify the result with <code>git diff</code> and tests instead of trusting the agent's own report.</p>
 
 <p align="center"><img src="https://img.shields.io/badge/version-v0.7.0-5B4CF0" alt="v0.7.0"> <a href="https://www.npmjs.com/package/zcode-executor"><img src="https://img.shields.io/npm/v/zcode-executor?label=npm" alt="npm"></a> <img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License"> <img src="https://img.shields.io/badge/node-%3E%3D22-green" alt="Node"> <img src="https://img.shields.io/badge/tests-passing-brightgreen" alt="Tests"></p>
+
+## Setup notes for this fork
+
+This repository is a fork of [KyoMio/zcode-executor](https://github.com/KyoMio/zcode-executor). The facts below mirror the "Setup notes for this fork" section in [`skills/zcode-executor/SKILL.md`](skills/zcode-executor/SKILL.md); the license ([Apache-2.0](LICENSE)) and [NOTICE](NOTICE) are untouched.
+
+- **Node**: 22.5 or newer is required, because ZCode's `zcode.cjs` uses `node:sqlite`. Node 24 is recommended and must come first on `PATH`.
+- **`ZCODE_BIN`** must point to ZCode's `zcode.cjs` (for example `D:\Zcode\resources\glm\zcode.cjs` on Windows).
+- **Headless sessions need a Z.ai Coding Plan API key**, because the ZCode desktop app signs in with OAuth. Put the key in a private copy of ZCode's `config.json` (provider `builtin:zai-coding-plan`, `options.apiKey`) kept outside any repository, and point `ZCODE_CONFIG_PATH` at that copy. Never commit keys. The coding-plan endpoint is `https://api.z.ai/api/anthropic` (Anthropic protocol).
+- **`~/.zcode-executor/config.json` keys**: `tiers` (`{"strong": "GLM-5.4", "fast": "GLM-5.3-Flash"}`), `extraModels` (model ids the ZCode app serves for the account but the local provider file does not list, for example `["GLM-5.4"]`; the app-server still decides whether it accepts the model) and `allowedRoots` (worktree roots).
+- **Model choice**: `--tier strong` (GLM-5.4) for complex work, `--tier fast` (GLM-5.3-Flash) for mechanical or high-volume work.
+- **Plan mode**: `new --mode plan` creates a session that only inspects the code and proposes a plan. The plan arrives as a pending item of kind `plan`, shown by `status` / `send --wait` / `follow`. `approve <id>` accepts it — the session continues in build mode, under the same approval gate. To ask for changes, send the feedback to the session: ZCode answers with a revised plan (`answer <id> -- <text>` declines the plan with that text, which is what drives the revision). No full-access mode is offered.
+- **Windows**: the self-protection rule no longer flags commands that mention a path under the default worktrees root written with backslashes.
 
 ## Why
 
@@ -91,17 +101,17 @@ The plugin also ships a **Claude Code mod** (a module of function hooks, `hooks/
 
 ### DeepSeek Harness (DSH)
 
-The npm package **is** the DSH plugin: the root `package.json` carries the `dsh` definition (`cordis.patch.yml` bundle + right-sidebar client), and the plugin code is the built output under `dsh-plugin/lib/` (sources in [dsh-plugin/](dsh-plugin/README.md)). In the DSH desktop app's plugin page, just install by the npm package name `zcode-executor` — the app registers the bundle by itself; no manual `link:` or config editing. The plugin teaches the DSH agent the full dispatch flow (the skill auto-symlinks into `~/.dsh/skills/`) and adds the **"zcode 任务" tab** to the official right sidebar — the same live watch pane, refreshing about once a second at zero quota. Local development: `pnpm install && npm run build` inside `dsh-plugin/`, then restart the desktop app.
+The npm package **is** the DSH plugin: the root `package.json` carries the `dsh` definition (`cordis.patch.yml` bundle + right-sidebar client), and the plugin code is the built output under `dsh-plugin/lib/` (sources in [dsh-plugin/](dsh-plugin/README.md)). In the DSH desktop app's plugin page, just install by the npm package name `zcode-executor` — the app registers the bundle by itself; no manual `link:` or config editing. The plugin teaches the DSH agent the full dispatch flow (the skill auto-symlinks into `~/.dsh/skills/`) and adds the **"zcode Tasks" tab** to the official right sidebar — the same live watch pane, refreshing about once a second at zero quota. Local development: `pnpm install && npm run build` inside `dsh-plugin/`, then restart the desktop app.
 
 ### Kimi Work
 
-The repo root ships a native `kimi.plugin.json` (skills only; the Claude Code mod above is Claude-only and not included). Register it into the personal market once, then install from the 个人 (“Personal”) tab:
+The repo root ships a native `kimi.plugin.json` (skills only; the Claude Code mod above is Claude-only and not included). Register it into the personal market once, then install from the "Personal" tab:
 
 ```bash
 kimi-daimon kimi-plugin register-personal /path/to/zcode-executor
 ```
 
-Like the agents below, Kimi Work does not put the plugin's `bin/` on `PATH` — the skill falls back to `bin/zcode-executor` relative to the plugin root, or `npx zcode-executor`. Saying 「让 zcode 去做」「派给 zcode」 triggers the skill.
+Like the agents below, Kimi Work does not put the plugin's `bin/` on `PATH` — the skill falls back to `bin/zcode-executor` relative to the plugin root, or `npx zcode-executor`. Saying "let zcode do it" or "hand it off to zcode" triggers the skill.
 
 ### Codex
 
@@ -244,7 +254,7 @@ A message longer than two lines is folded to its first two; press **Expand reply
 The pane opens by itself when Claude sends a task. The status line sums up running turns and pending requests, and a toast pops on a pending request, a finished turn, or a dead runner. The pane is read-only: pending requests still go through Claude.
 It reads `zcode-executor watch --json` (read-only, long-running, no quota) and shows only sessions of the repository the Claude session is in. If the pane says node cannot be found, set `nodePath` in the plugin's settings.
 
-**DSH**: the `dsh-plugin/` install above shows the same live view in the right sidebar's "zcode 任务" tab, refreshing about once a second at zero quota. It is read-only there too — pending requests go to the dispatching agent, which handles them per the skill's answering rules.
+**DSH**: the `dsh-plugin/` install above shows the same live view in the right sidebar's "zcode Tasks" tab, refreshing about once a second at zero quota. It is read-only there too — pending requests go to the dispatching agent, which handles them per the skill's answering rules.
 
 Other agents have no pane and keep using the skill and the CLI.
 
@@ -322,7 +332,7 @@ npm run verify    # checkJs type check across core workflow/gate modules
 node --check lib/**/*.mjs
 ```
 
-Releases are tag-driven: `npm version patch` bumps `package.json`, syncs the version into both READMEs and every host's plugin manifest, and commits and tags; `git push --follow-tags` triggers the workflow that runs the tests, publishes to npm (Trusted Publishing, no token) and creates the GitHub Release. Commit messages are the changelog.
+Releases are tag-driven: `npm version patch` bumps `package.json`, syncs the version into the README and every host's plugin manifest, and commits and tags; `git push --follow-tags` triggers the workflow that runs the tests, publishes to npm (Trusted Publishing, no token) and creates the GitHub Release. Commit messages are the changelog.
 
 Pure `.mjs`, zero runtime dependencies, no build step. Design documents live in `docs/`: [PRD](docs/PRD.md), [SPEC](docs/SPEC.md), [CONTEXT](docs/CONTEXT.md) (glossary), [RULES](docs/RULES.md) (the coding rules — the contributor entry point, human or agent), [decisions](docs/decisions.md), [verified](docs/verified.md) (facts measured against the real app-server).
 

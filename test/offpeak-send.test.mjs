@@ -110,7 +110,7 @@ test('send --offpeak --task：任务单读不了 → 退出码 1，在取号之�
   t.after(() => chmod(task, 0o600).catch(() => {}));
   const r = await runBin(s.env, ['send', s.entry.id, '活', '--offpeak', '--task', task]);
   assert.equal(r.status, 1, r.stderr);
-  assert.match(r.stderr, /--task 文件读不了/);
+  assert.match(r.stderr, /cannot read the --task file/);
   assert.equal(s.server.requests.length, 0, '没有向闲时服务发过任何请求');
   assert.equal(existsSync(path.join(s.runsDir, 'offpeak.json')), false);
 });
@@ -338,7 +338,7 @@ test('闲时项重投次数用完：按 failed 结束，结算号，offpeak.json
   trackPids(s.runsDir);
   const last = readJson(path.join(s.runsDir, 'last.json'));
   assert.equal(last.outcome, 'failed');
-  assert.match(last.reason, /重投/);
+  assert.match(last.reason, /redeliver/);
   assert.deepEqual(settleRequests(s).map((q) => q.path), [`/api/v1/off-peak/ticket/${ticket.ticket_id}/settle`]);
   const op = readJson(path.join(s.runsDir, 'offpeak.json'));
   assert.equal(op.phase, 'done');

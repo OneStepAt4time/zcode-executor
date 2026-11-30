@@ -352,7 +352,7 @@ test('gate: a hard-rule hit calls no model; pending carries stage hard and the r
   assert.match(events[0].reason, /outside the worktree/); // events use reason uniformly (T3.2b)
   assert.equal(events[0].why, undefined);
   gate.answer({ decision: 'deny' });
-  assert.deepEqual(await p, { decision: 'deny', reason: '人工拒绝' });
+  assert.deepEqual(await p, { decision: 'deny', reason: 'denied by a human' });
   assert.equal(gate.current(), null); // the pending entry is removed after the answer
 });
 
@@ -377,7 +377,7 @@ test('gate: the executor touching the data directory or CLI of this tool → esc
     assert.equal(events[index].decision, 'ask', command);
     assert.equal(events[index].ruleId, 'self-modify-approval', command);
     gate.answer({ decision: 'deny' });
-    assert.deepEqual(await p, { decision: 'deny', reason: '人工拒绝' });
+    assert.deepEqual(await p, { decision: 'deny', reason: 'denied by a human' });
   }
   assert.equal(calls.length, 0, 'a self-protection hit must not call generateText');
   // An everyday command inside the worktree (carrying its own absolute path) still goes to model review as usual

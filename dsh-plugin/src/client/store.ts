@@ -1,140 +1,140 @@
-// src/client/store.ts —— 面板的快照取数 store：fetch GET /zcode-executor/stream 流式读
-// （ReadableStream + TextDecoder 按行切，逐行过归约器），流断开或 fetch 异常退化为
-// GET /zcode-executor/snapshot 每 pollMs 轮询兜底，并按 retryMs 重试流，流恢复即停轮询。
-// 对外 getState / subscribe（useSyncExternalStore 兼容）/ start / stop / setScopeRepo；
-// 内部状态 = 归约器三键（table/baseline/synced，src/client/reducer.ts）+ 连接态 link/message
-// + 过滤仓库 scopeRepo（过滤本身由消费方做，store 只存）。
+// src/client/store.ts — the pane's snapshot data store: fetch GET /zcode-executor/stream and read it as a stream
+// (ReadableStream + TextDecoder splitting by line, each line run through the reducer); when the stream drops or fetch throws, degrade to
+// GET /zcode-executor/snapshot polling every pollMs as a fallback, retry the stream every retryMs, and stop polling as soon as the stream recovers.
+// Public surface: getState / subscribe (useSyncExternalStore compatible) / start / stop / setScopeRepo;
+// internal state = the reducer's three keys (table/baseline/synced, src/client/reducer.ts) + connection state link/message
+// + the repo filter scopeRepo (the filtering itself is done by the consumer; the store only stores it).
 //
-// 浏览器目标：不 import node:*，fetch/ReadableStream/TextDecoder/AbortController 全局即得。
-// 因此 stream/snapshot 两条路径常量在本文件复制（src/routes.ts 带 node:child_process 等，
-// 客户端不能引，构建内联会炸）；两边不一致时以 routes.ts 为准。
+// Browser target: no node:* imports; fetch/ReadableStream/TextDecoder/AbortController are all available as globals.
+// So the stream/snapshot path constants are duplicated in this file (src/routes.ts pulls in node:child_process etc.,
+// which the client cannot import; inlining it at build time would blow up); when the two disagree, routes.ts wins.
 //
-// snapshot 的喂法与流等价：先照响应体喂一条 connection 事件，已同步再走一轮
-// hello + 表 + synced（routes.ts stream 路由对已同步新客户端的回放形状）——归约器语义
-// 下这正好是「整表换血 + 回到已同步」，断流期间错过的一切由此对齐。
+// Feeding a snapshot is equivalent to the stream: first feed one connection event from the response body, then, once synced, run a full
+// hello + table + synced round (the replay shape routes.ts's stream route uses for a new client that is already synced) — under the reducer's semantics
+// this is exactly "replace the whole table + return to synced", aligning everything missed while the stream was down.
 //
-// 连接态语义：link/message 只由服务端事件驱动（流的 connection 行、snapshot 响应体），
-// 照归约器语义进状态；唯传递层自己出问题时 store 合成连接行，且三种病因分开表达：
-// 连 snapshot 都拉不到 → down「实时连接中断」（服务端已报 failed 时不覆盖——起不来的诊断优先）；
-// snapshot 回 401/403 → down「无权访问（admit 拒绝）」（传输是通的，病根在鉴权，不说「连接中断」）。
-// fetch 首响应限时 firstResponseMs：服务器收 TCP 不回时 fetch 永久挂起，
-// 超时按连接失败走退化；响应头到达即拆闹钟，流/正文的后续读取不限时（空闲是常态）。
-// 流挂、轮询挂这类退化各 console.warn 一条（去重位拦周期性重复，恢复即复位），其余全程静默。
+// Connection-state semantics: link/message are driven only by server events (the stream's connection line, the snapshot response body),
+// entering state per the reducer's semantics; only when the transport layer itself breaks does the store synthesize a connection line, and the three causes are expressed separately:
+// even snapshot unreachable → down "Live stream connection lost" (not overwritten when the server already reported failed — the cannot-start diagnosis wins);
+// snapshot returns 401/403 → down "Access denied (admit rejected)" (the transport works, the root cause is auth, so no "connection lost" wording).
+// fetch gets a first-response deadline of firstResponseMs: when the server accepts the TCP connection but never answers, fetch hangs forever,
+// on timeout treat it as a connection failure and degrade; the alarm is disarmed as soon as response headers arrive, and later stream/body reads are unlimited (idleness is normal).
+// Degradations such as a hung stream or hung polling each console.warn once (a dedupe flag blocks periodic repeats, reset on recovery); everything else stays silent.
 
 import { applyEvent, emptyState } from './reducer.ts';
 import type { Link, ReducerState } from './reducer.ts';
 import { sideEquals, sideOfSessionId } from './session-cwd.ts';
 import type { SessionSide } from './session-cwd.ts';
 
-/** 与 src/routes.ts 的 STREAM_ROUTE 一致（那边 import node:*，客户端不能引；测试断言两边相等防漂移）。 */
+/** Matches STREAM_ROUTE in src/routes.ts (that file imports node:*, which the client cannot import; tests assert the two stay equal to prevent drift). */
 export const STREAM_PATH = '/zcode-executor/stream';
-/** 与 src/routes.ts 的 SNAPSHOT_ROUTE 一致（同上，测试断言相等）。 */
+/** Matches SNAPSHOT_ROUTE in src/routes.ts (same as above; tests assert equality). */
 export const SNAPSHOT_PATH = '/zcode-executor/snapshot';
-/** 与 src/routes.ts 的 REPO_ROUTE 一致（同上；GET /…?cwd=… 返回 { repo }）。 */
+/** Matches REPO_ROUTE in src/routes.ts (same as above; GET /…?cwd=… returns { repo }). */
 export const REPO_PATH = '/zcode-executor/repo';
 
-/** store 的对外状态：归约器三键 + 连接态 + 过滤仓库。 */
+/** The store's public state: the reducer's three keys + connection state + repo filter. */
 export interface SnapshotStoreState extends ReducerState {
-  /** watch 连接四态（流 connection 行 / snapshot 响应体驱动）。 */
+  /** The watch connection's four states (driven by the stream's connection line / the snapshot response body). */
   link: Link;
-  /** 给人看的连接原因（down/failed 时有），照服务端原样带过。 */
+  /** A human-readable connection reason (present on down/failed), passed through verbatim from the server. */
   message: string | null;
-  /** 过滤仓库（所属仓库完整路径）；null 显示全部。 */
+  /** Repo filter (full path of the repo to scope to); null shows everything. */
   scopeRepo: string | null;
-  /** 最后一次数据状态变化的时刻（epoch ms，0 = 还没来过数据）。面板渲染「数据 HH:MM:SS」，
-   *  与走秒的本地时钟对比即可判断数据流是否停格（2026-10-07 真机排障加）。 */
+  /** Time of the last data-state change (epoch ms, 0 = no data has arrived yet). The pane renders "data HH:MM:SS",
+   *  and comparing it against the ticking local clock tells whether the data stream has frozen (added during 2026-10-07 on-device debugging). */
   dataAt: number;
 }
 
 export interface SnapshotStoreOptions {
-  /** 路由的基址，尾部斜杠（若有）会被剥掉；'' 即同源相对路径。 */
+  /** Base URL of the routes; a trailing slash (if any) is stripped; '' means same-origin relative paths. */
   baseUrl: string;
-  /** 流断开后 snapshot 轮询的间隔，默认 1000（SPEC 建议节奏）。 */
+  /** Interval for snapshot polling after the stream drops, default 1000 (the cadence SPEC suggests). */
   pollMs?: number;
-  /** 流断开后重试流式连接的间隔，默认 3000。 */
+  /** Interval for retrying the stream connection after it drops, default 3000. */
   retryMs?: number;
   /**
-   * 首响应超时：fetch 发出后多久还没等到响应头就按连接失败走退化，默认 15000（
-   * 量级照 zen-remote relay-client.ts:70 的 DEFAULT_REQUEST_TIMEOUT_MS 同款先例）。
-   * 服务器收下 TCP 却不回时 fetch 会永久挂起——流挂着轮询永不启动、轮询挂着合成不了 down。
-   * 只限时到响应头为止：流连上后本来就可能长时间无行（watch 空闲），限时正文会掐死健康的流。
+   * First-response timeout: how long after fetch is issued to wait for response headers before treating it as a connection failure and degrading, default 15000 (
+   * the magnitude follows the same precedent as DEFAULT_REQUEST_TIMEOUT_MS in zen-remote relay-client.ts:70).
+   * When the server accepts the TCP connection but never answers, fetch hangs forever — a hung stream means polling never starts, and hung polling cannot synthesize down.
+   * The deadline covers only up to the response headers: once the stream is up it can legitimately go a long time without lines (watch idle), and deadlining the body would choke a healthy stream.
    */
   firstResponseMs?: number;
   /**
-   * 流健康时的安全网轮询间隔，默认 2000，0 关闭（2026-10-07 真机发现）。宿主 webServer 到
-   * webview 的传输层可能把流式响应攒在缓冲里不逐行吐（首轮回放的大块能到、中途的小增量行
-   * 全看不到，且流没断、fetch 正常，退化轮询永远不启动）。安全网在流活着时也低频拉一次
-   * snapshot：流正常时它拿到的与服务端一致等于空转；流被缓冲时保证状态 ≤ 此间隔必达。
-   * 退化轮询（流断）进行中时安全网暂停，由退化轮询接管；流恢复即回到安全网节奏。
+   * Safety-net polling interval while the stream is healthy, default 2000, 0 disables (found on real hardware 2026-10-07). The host's transport from webServer to
+   * webview may hold the streaming response in a buffer instead of emitting it line by line (the big first-replay chunk arrives, but the small incremental lines
+   * mid-stream are never seen, and the stream is not down and fetch is fine, so degraded polling never starts). The safety net also pulls snapshot at low frequency while the stream is alive:
+   * when the stream is healthy it matches the server and is effectively a no-op; when the stream is buffered it guarantees state arrives within this interval.
+   * While degraded polling (stream down) is running, the safety net pauses and degraded polling takes over; when the stream recovers, the safety-net cadence resumes.
    */
   safetyPollMs?: number;
   /**
-   * 未桥接（503 zr-plugin-unbridged）时的重试节奏下限，默认 5000（任务口径：不疯狂重试、
-   * 最长间隔不小于 5 秒）。远程会话里插件桥没桥上（服务端没装同版本 / 未同意 / 中继离线
-   * 等）时子客户端回 503，流与轮询照常重试（桥恢复后自动接上），但节奏放宽到本值与常规
-   * 间隔的较大者；测试注入小值驱动。构造时校验正数。
+   * Lower bound on the retry cadence while unbridged (503 zr-plugin-unbridged), default 5000 (task guidance: no frantic retries,
+   * longest interval at least 5 seconds). In a remote session, when the plugin bridge is not bridged (the server missing the same version / consent not given / relay offline
+   * etc.), the child client answers 503; the stream and polling keep retrying as usual (they reconnect automatically once the bridge recovers), but the cadence widens to the larger of this value and the regular
+   * interval; tests inject small values to drive it. Validated as positive at construction.
    */
   unbridgedRetryMs?: number;
 }
 
 export interface SnapshotStore {
-  /** 当前状态。内容不变则同一引用（useSyncExternalStore 的防死循环前提）。 */
+  /** Current state. Same reference while content is unchanged (the anti-infinite-loop requirement of useSyncExternalStore). */
   getState(): SnapshotStoreState;
-  /** 订阅状态变化；返回退订函数。回调同步触发、逐个调（遍历快照，退订不影响本轮）。 */
+  /** Subscribe to state changes; returns an unsubscribe function. Callbacks fire synchronously, one by one (iterates a snapshot, so unsubscribing does not affect the current round). */
   subscribe(fn: () => void): () => void;
-  /** 起取数：从头连流。已在跑时是空操作。 */
+  /** Start fetching: connect the stream from scratch. A no-op while already running. */
   start(): void;
-  /** 停取数：断在途请求（AbortController）、清轮询与重试定时器。状态保留不清屏。 */
+  /** Stop fetching: abort in-flight requests (AbortController), clear the polling and retry timers. State is kept, not cleared. */
   stop(): void;
   /**
-   * 换当前主会话：id 存起来给 stream/snapshot 请求当 `?sessionId=` 参数；它的
-   * 「侧」（session-cwd.ts 的 sideOfSessionId）与正在跑的连接不同侧时——本机 ↔ 远程、
-   * 或两台远程主服务端之间——关掉当前流、清空面板数据、按新侧重开；同侧内换会话不重开
-   * 流（数据是整机的，只有后续请求改用新参数）。没在取数时只记参数，下次 start 生效。
+   * Switch the current primary session: the id is stored and used as the `?sessionId=` parameter on stream/snapshot requests; when its
+   * "side" (sideOfSessionId in session-cwd.ts) differs from the side of the running connection — local ↔ remote,
+   * or between two remote primary servers — close the current stream, clear the pane data, and reopen on the new side; switching sessions within the same side does not reopen
+   * the stream (data is whole-machine; only later requests use the new parameter). When not fetching, only records the parameter, effective on the next start.
    */
   setSession(sessionId: string | null): void;
-  /** 换过滤仓库：只改状态，不动取数。 */
+  /** Switch the repo filter: only changes state, does not touch fetching. */
   setScopeRepo(repo: string | null): void;
 }
 
 const LINKS: ReadonlyArray<string> = ['starting', 'live', 'down', 'failed'];
 
-/** admit 拒绝（snapshot 回 401/403）时合成的连接说明：传输是通的，病根在鉴权。 */
-const AUTH_DENIED_MESSAGE = '无权访问（admit 拒绝）：本机登录态可能已失效，重新登录 DSH 后自动恢复';
+/** Connection note synthesized when admit rejects (snapshot returns 401/403): the transport works, the root cause is auth. */
+const AUTH_DENIED_MESSAGE = 'Access denied (admit rejected): your local login may have expired; it recovers automatically once you sign in to DSH again';
 
-/** 子客户端 zen-remote 拦截层回未桥接时的响应标记：503 + 这个响应头（decisions D28）。 */
+/** Response marker when the child client's zen-remote interception layer answers unbridged: 503 + this header (decisions D28). */
 const UNBRIDGED_HEADER = 'x-zen-remote';
 const UNBRIDGED_HEADER_VALUE = 'unbridged';
-/** 未桥接体的错误码（协议定死；头是简写、体带 reason 细分）。 */
+/** Error code in the unbridged body (fixed by the protocol; the header is the shorthand, the body carries the finer reason). */
 const UNBRIDGED_CODE = 'zr-plugin-unbridged';
 
-/** 响应是不是子客户端拦截层回的「未桥接」。store 的取数路径与 index.tsx 的 repo 路径共用这一个判定。 */
+/** Whether the response is the child client interception layer's "unbridged". The store's fetch paths and index.tsx's repo path share this one check. */
 export function isUnbridgedResponse(res: Response): boolean {
   return res.status === 503 && res.headers.get(UNBRIDGED_HEADER) === UNBRIDGED_HEADER_VALUE;
 }
 
 /**
- * 未桥接 reason → 面板横幅的中文原因（四类专名 + 其他附原文）。导出供测试对表。
- * not-on-server 与 version-mismatch 都归「服务端未安装同版本插件」——前者没装、后者装
- * 的不是同一版，对用户是同一件事：两端装同版本。
+ * Unbridged reason → the banner reason shown in the pane (four named kinds + others carry the raw reason). Exported for tests to compare against.
+ * not-on-server and version-mismatch both map to "the server does not have the same version installed" — the former is not installed at all, the latter
+ * is installed at a different version; to the user it is the same thing: have the same version on both ends.
  */
 export function unbridgedMessageOf(reason: string): string {
   switch (reason) {
     case 'not-on-server':
     case 'version-mismatch':
-      return '远程面板暂不可用：主服务端未安装同版本的本插件（两端装同版本后自动恢复）。';
+      return 'Remote pane temporarily unavailable: the server does not have the same version installed (it recovers automatically once both ends run the same version of this plugin).';
     case 'consent-off':
-      return '远程面板暂不可用：主服务端未允许转发整机数据（主服务端主人在 zen-remote 设置里同意后自动恢复）。';
+      return 'Remote pane temporarily unavailable: the server has not allowed forwarding whole-machine data (it recovers automatically once the primary server owner consents in zen-remote settings).';
     case 'offline':
-      return '远程面板暂不可用：中继离线（远程链路恢复后自动重试）。';
+      return 'Remote pane temporarily unavailable: the relay is offline (it retries automatically once the remote link is back).';
     case 'server-too-old':
-      return '远程面板暂不可用：主服务端的 zen-remote 版本过旧（升级服务端后自动恢复）。';
+      return 'Remote pane temporarily unavailable: the server version is too old (upgrade zen-remote on the server to recover automatically).';
     default:
-      return `远程面板暂不可用（插件桥未桥接，原因：${reason}），恢复后自动重试。`;
+      return `Remote pane temporarily unavailable (Plugin bridge not bridged, reason: ${reason}); it retries automatically once service is restored.`;
   }
 }
 
-/** 连接态守卫：JSON 来的字段不受类型标注约束，先认值再存。 */
+/** Connection-state guard: fields arriving as JSON are not bound by type annotations, so validate the value before storing. */
 function isLink(value: unknown): value is Link {
   return typeof value === 'string' && LINKS.includes(value);
 }
@@ -143,39 +143,39 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
 
-/** 把未知抛出物变成一行可读文字（console 提示用）。 */
+/** Turn an unknown thrown value into one readable line (for console notes). */
 function describeError(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
 /**
- * 建一个快照 store。构造后不取数，start() 才连；stop() 后可再 start() 从头连。
- * @param options - baseUrl 与两个注入计时（测试给小值）。
- * @returns store。
+ * Build a snapshot store. It does not fetch at construction; start() connects; after stop(), start() can connect again from scratch.
+ * @param options - baseUrl plus the two injectable timers (tests pass small values).
+ * @returns The store.
  */
 export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStore {
-  // 尾斜杠剥一次：调用方传 'http://host/' 时拼出 //zcode-executor/stream 会静默 404
+  // Strip the trailing slash once: if the caller passes 'http://host/', concatenation would yield //zcode-executor/stream, which silently 404s
   const baseUrl = options.baseUrl.replace(/\/+$/, '');
   const pollMs = options.pollMs ?? 1000;
   const retryMs = options.retryMs ?? 3000;
-  // 0 或负数的间隔会让轮询/重试变成紧密循环打爆服务器，构造时就拒绝
+  // Zero or negative intervals turn polling/retries into a tight loop that hammers the server; reject at construction
   if (!Number.isFinite(pollMs) || pollMs <= 0) {
-    throw new Error(`createSnapshotStore：pollMs 必须是正的有限数，收到 ${pollMs}`);
+    throw new Error(`createSnapshotStore: pollMs must be a positive finite number, got ${pollMs}`);
   }
   if (!Number.isFinite(retryMs) || retryMs <= 0) {
-    throw new Error(`createSnapshotStore：retryMs 必须是正的有限数，收到 ${retryMs}`);
+    throw new Error(`createSnapshotStore: retryMs must be a positive finite number, got ${retryMs}`);
   }
   const firstResponseMs = options.firstResponseMs ?? 15_000;
   if (!Number.isFinite(firstResponseMs) || firstResponseMs <= 0) {
-    throw new Error(`createSnapshotStore：firstResponseMs 必须是正的有限数，收到 ${firstResponseMs}`);
+    throw new Error(`createSnapshotStore: firstResponseMs must be a positive finite number, got ${firstResponseMs}`);
   }
   const safetyPollMs = options.safetyPollMs ?? 2_000;
   if (!Number.isFinite(safetyPollMs) || safetyPollMs < 0) {
-    throw new Error(`createSnapshotStore：safetyPollMs 必须是非负有限数（0 关闭），收到 ${safetyPollMs}`);
+    throw new Error(`createSnapshotStore: safetyPollMs must be a non-negative finite number (0 disables), got ${safetyPollMs}`);
   }
   const unbridgedRetryMs = options.unbridgedRetryMs ?? 5_000;
   if (!Number.isFinite(unbridgedRetryMs) || unbridgedRetryMs <= 0) {
-    throw new Error(`createSnapshotStore：unbridgedRetryMs 必须是正的有限数，收到 ${unbridgedRetryMs}`);
+    throw new Error(`createSnapshotStore: unbridgedRetryMs must be a positive finite number, got ${unbridgedRetryMs}`);
   }
 
   let state: SnapshotStoreState = { ...emptyState(), link: 'starting', message: null, scopeRepo: null, dataAt: 0 };
@@ -184,18 +184,18 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
   let running = false;
   let polling = false;
   /**
-   * 当前主会话 id（setSession 存的）：stream/snapshot 请求带 `?sessionId=<id>`，null 不带
-   * （本机行为）。远程会话的 id 是 `zr~<serverId>~<id>` 虚拟形式，由桥改道。
+   * Current primary session id (stored by setSession): stream/snapshot requests carry `?sessionId=<id>`, null omits it
+   * (local behavior). A remote session's id is the virtual `zr~<serverId>~<id>` form, rerouted by the bridge.
    */
   let sessionId: string | null = null;
-  /** 正在跑的取数连接的侧（连接发起时记下）：侧变化重开的判据。null = 还没连过。 */
+  /** Side of the currently running fetch connection (recorded at connection time): the criterion for reopening on a side change. null = never connected. */
   let liveSide: SessionSide | null = null;
-  /** 上次响应是否「未桥接」（503 + x-zen-remote: unbridged）：重试节奏放宽 + 横幅换文案。 */
+  /** Whether the last response was "unbridged" (503 + x-zen-remote: unbridged): widens the retry cadence + switches the banner text. */
   let unbridged = false;
-  /** 退化提示去重位：每次退化只 console 一条，流恢复即复位（别让轮询/重试的周期性失败刷屏）。 */
+  /** Dedupe flag for degradation notices: only one console line per degradation, reset when the stream recovers (don't let polling/retry's periodic failures flood the console). */
   let warnedDegraded = false;
-  /** 安全网失败的独立去重位：安全网失败不改变连接态（流还活着），但一行告警必须有——
-   *  2026-10-07 真机教训：静默失败让「流被缓冲且安全网也挂」的组合完全不可见。 */
+  /** Separate dedupe flag for safety-net failures: a safety-net failure does not change connection state (the stream is still alive), but a warning line is a must —
+   *  2026-10-07 on-device lesson: silent failure made the "stream buffered and safety net also failing" combination completely invisible. */
   let warnedSafety = false;
   let streamController: AbortController | null = null;
   let pollController: AbortController | null = null;
@@ -204,21 +204,21 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
   let safetyTimer: ReturnType<typeof setTimeout> | null = null;
 
   const notify = (): void => {
-    // 遍历快照：某个回调里退订（或新订）不影响本轮（dsh-zen-remote compat/store.ts 同款）
+    // Iterate a snapshot: unsubscribing (or subscribing) inside a callback does not affect this round (same as dsh-zen-remote compat/store.ts)
     for (const fn of [...listeners]) fn();
   };
 
-  /** 取数请求的会话参数：有主会话才带（桥凭它改道；本机路由的 sessionId 分支也认它）。 */
+  /** Session parameter for fetch requests: carried only when there is a primary session (the bridge reroutes by it; the local route's sessionId branch also honors it). */
   const sessionQuery = (): string => (sessionId !== null ? `?sessionId=${encodeURIComponent(sessionId)}` : '');
 
-  /** 未桥接时节奏放宽到不短于 unbridgedRetryMs（「不疯狂重试」），平时照常规。 */
+  /** While unbridged, widen the cadence to no shorter than unbridgedRetryMs ("no frantic retries"); otherwise the regular cadence. */
   const retryDelayNow = (): number => (unbridged ? Math.max(retryMs, unbridgedRetryMs) : retryMs);
   const pollDelayNow = (): number => (unbridged ? Math.max(pollMs, unbridgedRetryMs) : pollMs);
 
-  /** 响应是不是子客户端拦截层回的「未桥接」（503 + x-zen-remote: unbridged）。 */
+  /** Whether the response is the child client interception layer's "unbridged" (503 + x-zen-remote: unbridged). */
   const isUnbridged = isUnbridgedResponse;
 
-  /** 未桥接体里的 reason（协议形状 {"ok":false,"error":{"code","reason"}}），读不出回 'unknown'。 */
+  /** The reason in the unbridged body (protocol shape {"ok":false,"error":{"code","reason"}}); returns 'unknown' when it cannot be read. */
   const reasonOfUnbridged = async (res: Response): Promise<string> => {
     try {
       const body = (await res.json()) as { error?: { code?: unknown; reason?: unknown } };
@@ -226,26 +226,26 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
         return body.error.reason;
       }
     } catch {
-      // 体不是 JSON / 已被消费：头已证明是未桥接，reason 未知
+      // Body is not JSON / already consumed: the header already proved unbridged, reason unknown
     }
     return 'unknown';
   };
 
-  /** 未桥接进面板：合成 down + 中文原因（沿用横幅位置），不喂 503 体（它不是快照数据）。 */
+  /** Unbridged into the pane: synthesize down + a human-readable reason (reusing the banner slot); do not feed the 503 body (it is not snapshot data). */
   const noteUnbridged = (reason: string): void => {
     unbridged = true;
     const message = unbridgedMessageOf(reason);
-    if (state.link === 'down' && state.message === message) return; // 同原因不重复打扰订阅者
+    if (state.link === 'down' && state.message === message) return; // same reason: don't disturb subscribers again
     const before = state;
     accept({ type: 'connection', link: 'down', message });
     if (state !== before) notify();
   };
 
   /**
-   * 首响应闹钟：给一次 fetch 挂上「多久没等到响应头就 abort」的计时。
-   * 响应头一到必须 disarm（之后的正文/流读不限时——流空闲本来就可能很久）；超时的 abort
-   * 与 stop() 的主动 abort 都让 fetch 以 rejection 收场，靠 timedOut() 区分：前者算连接失败
-   * 走退化，后者是主动停、静默。
+   * First-response alarm: arms a per-fetch timer for "how long to wait for response headers before aborting".
+   * It must be disarmed as soon as headers arrive (later body/stream reads are unlimited — stream idleness can legitimately last long); a timed-out abort
+   * and stop()'s deliberate abort both end fetch with a rejection; timedOut() tells them apart: the former counts as a connection failure
+   * and degrades, the latter is a deliberate stop and stays silent.
    */
   const armFirstResponse = (controller: AbortController): { timedOut: () => boolean; disarm: () => void } => {
     let timedOut = false;
@@ -262,15 +262,15 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
   };
 
   /**
-   * 一条事件进归约器（静默，不通知）。connection 行顺带把 link/message 存进状态
-   * （归约器只管同步语义，展示用的连接态归 store）。无事发生时不换引用。
+   * Feed one event into the reducer (silently, no notify). A connection line also stores link/message into state
+   * (the reducer only handles sync semantics; the display-facing connection state belongs to the store). No reference change when nothing happened.
    */
   const accept = (msg: unknown): void => {
     const prev = state;
     const core: ReducerState = applyEvent(prev, msg);
     let link = prev.link;
     let message = prev.message;
-    // link 不认识就整行不认：非法 connection 行连 message 都不更新（归约器对它同样零副作用）
+    // An unrecognized link invalidates the whole line: a malformed connection line does not update even message (the reducer likewise has zero side effects on it)
     if (isRecord(msg) && msg.type === 'connection' && isLink(msg.link)) {
       link = msg.link;
       message = typeof msg.message === 'string' ? msg.message : null;
@@ -279,7 +279,7 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
     state = { ...core, link, message, scopeRepo: prev.scopeRepo, dataAt: Date.now() };
   };
 
-  /** snapshot 响应体走与流等价的归约路径：connection 事件 +（已同步时）hello+表+synced 回放。 */
+  /** The snapshot response body takes the same reducer path as the stream: connection event + (when synced) a hello+table+synced replay. */
   const acceptSnapshot = (body: unknown): void => {
     if (!isRecord(body)) return;
     const { link, message, synced, table } = body;
@@ -294,7 +294,7 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
     if (state !== before) notify();
   };
 
-  /** 流断开：进轮询兜底，并按 retryMs 重试流（未桥接时放宽节奏）。 */
+  /** Stream down: fall back to polling and retry the stream every retryMs (cadence widened while unbridged). */
   const onStreamDown = (): void => {
     if (!running) return;
     startPolling();
@@ -310,7 +310,7 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
     pollTimer = setTimeout(() => void runPoll('degraded'), pollDelayNow());
   };
 
-  /** 流活着时的安全网轮询：低频拉 snapshot，防传输层把流缓冲住（见 options.safetyPollMs 注）。 */
+  /** Safety-net polling while the stream is alive: pull snapshot at low frequency so the transport layer cannot buffer the stream shut (see options.safetyPollMs). */
   const startSafetyPoll = (): void => {
     if (safetyPollMs <= 0 || safetyTimer !== null || !running) return;
     safetyTimer = setTimeout(() => void runPoll('safety'), safetyPollMs);
@@ -325,10 +325,10 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
   };
 
   /**
-   * 一轮 snapshot 轮询：拉得到喂归约器，拉不到/超时合成 down；degraded（流断的兜底，按 pollMs
-   * 连轴转）与 safety（流活着的安全网，按 safetyPollMs 低频）共用本体，只在「响应要不要收」与
-   * 「下一轮要不要排」上分叉：degraded 在流恢复后丢弃晚到响应（不倒拨新状态），safety 只要还
-   * 在跑就收（响应取自服务端当前状态，与服务端发给流的是同一份，回环毫秒级的在途差不构成倒拨）。
+   * One round of snapshot polling: feed the reducer on success, synthesize down on failure/timeout; degraded (the stream-down fallback, spinning
+   * every pollMs) and safety (the stream-alive safety net, low-frequency per safetyPollMs) share this body and differ only in
+   * "whether to accept the response" and "whether to schedule the next round": degraded discards late responses after the stream recovers (no rolling state backward), while safety accepts
+   * as long as it is still running (the response reflects the server's current state, the same data the server would send on the stream; a millisecond-scale in-flight skew is not a rollback).
    */
   const runPoll = async (mode: 'degraded' | 'safety'): Promise<void> => {
     if (mode === 'degraded') {
@@ -344,43 +344,43 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
     try {
       const res = await fetch(`${baseUrl}${SNAPSHOT_PATH}${sessionQuery()}`, {
         signal: controller.signal,
-        cache: 'no-store', // 防任何 HTTP 缓存层扣下 GET 响应（2026-10-07 真机排查加）
+        cache: 'no-store', // keep any HTTP caching layer from holding the GET response (added during 2026-10-07 on-device debugging)
       });
-      alarm.disarm(); // 响应头到了：本轮不再限时
+      alarm.disarm(); // headers arrived: this round is no longer time-limited
       if (isUnbridged(res)) {
-        // 插件桥没桥上（远程会话）：横幅说原因、节奏放宽，绝不退化成本机数据
-        //（请求始终带 sessionId，桥恢复后自动接上）
+        // The plugin bridge is not bridged (remote session): the banner explains why, the cadence widens, and it never degrades to local data
+        //(requests always carry sessionId; it reconnects automatically once the bridge recovers)
         noteUnbridged(await reasonOfUnbridged(res));
       } else if (res.status === 401 || res.status === 403) {
-        // 服务端明确拒了鉴权：传输其实是通的，「连接中断」会误导排障
+        // The server explicitly rejected auth: the transport actually works, "connection lost" would mislead debugging
         noteAuthDenied();
       } else {
         if (!res.ok) throw new Error(`snapshot HTTP ${res.status}`);
-        unbridged = false; // 正常响应：未桥接解除（如主人刚在服务端点了同意），节奏回常规
+        unbridged = false; // normal response: unbridged cleared (e.g. the owner just consented on the server), cadence back to regular
         const body: unknown = await res.json();
         if (running && (mode === 'safety' || polling)) acceptSnapshot(body);
       }
     } catch (err) {
       alarm.disarm();
-      // stop 的主动 abort（running 已为 false）静默；超时的 abort 算连接失败，不吞
+      // stop's deliberate abort (running already false) stays silent; a timed-out abort counts as a connection failure, not swallowed
       if (!running || (controller.signal.aborted && !alarm.timedOut())) return;
-      // 安全网的失败不打扰连接态（流还活着），但各病因打一条告警（去重）：静默失败曾让
-      // 「流被缓冲 + 安全网也挂」的组合整整一天不可见（2026-10-07 教训）
+      // Safety-net failures don't disturb connection state (the stream is still alive), but each cause gets one warning (deduped): silent failure once made
+      // the "stream buffered + safety net also down" combination invisible for a whole day (2026-10-07 lesson)
       if (mode === 'safety' && !warnedSafety) {
         warnedSafety = true;
         console.warn(
-          `[zcode-executor] 安全网 snapshot 拉取失败（流仍连着，中途输出可能不刷新）：${
-            alarm.timedOut() ? `${firstResponseMs}ms 没等到响应` : describeError(err)
+          `[zcode-executor] Safety-net snapshot fetch failed (stream still connected, mid-stream output may not refresh): ${
+            alarm.timedOut() ? `no response within ${firstResponseMs}ms` : describeError(err)
           }`,
         );
       }
       if (mode === 'degraded') {
-        // 每次退化只提示一条：去重位拦住之后轮询周期的重复失败，别刷屏
+        // One notice per degradation: the dedupe flag blocks repeated failures from later polling cycles, avoiding console flooding
         if (!warnedDegraded) {
           warnedDegraded = true;
           console.warn(
-            `[zcode-executor] snapshot 轮询不可达，连接态转 down：${
-              alarm.timedOut() ? `${firstResponseMs}ms 没等到响应` : describeError(err)
+            `[zcode-executor] snapshot polling unreachable, connection state going down: ${
+              alarm.timedOut() ? `no response within ${firstResponseMs}ms` : describeError(err)
             }`,
           );
         }
@@ -392,27 +392,27 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
     if (mode === 'degraded') {
       if (running && polling) pollTimer = setTimeout(() => void runPoll('degraded'), pollDelayNow());
     } else if (running && !polling) {
-      // 退化轮询接管期间安全网不排；流恢复（stopPolling）后由恢复点重排
+      // The safety net doesn't schedule while degraded polling owns the loop; the recovery point reschedules after the stream recovers (stopPolling)
       safetyTimer = setTimeout(() => void runPoll('safety'), safetyPollMs);
     }
   };
 
-  /** 连 snapshot 都不可达：整个数据源看不见了，合成 down（已在 down / failed 不重复打扰订阅者）。 */
+  /** Even snapshot unreachable: the whole data source is gone, synthesize down (no repeat disturbance when already down / failed). */
   const noteTransportDown = (): void => {
-    // failed 是服务端自己的诊断（watch 起不来 + 原因），transport 全断盖不掉它——
-    // 「起不来」比「看不见」更接近病根，覆盖掉会误导排障
+    // failed is the server's own diagnosis (watch failed to start + reason); a full transport outage must not erase it —
+    // "cannot start" is closer to the root cause than "cannot see"; overwriting it would mislead debugging
     if (state.link === 'down' || state.link === 'failed') return;
     const before = state;
-    accept({ type: 'connection', link: 'down', message: '实时连接中断，正在重试' });
+    accept({ type: 'connection', link: 'down', message: 'Live stream connection lost, retrying' });
     if (state !== before) notify();
   };
 
-  /** admit 拒绝（401/403）：连接态仍记 down（横幅位置不变），message 把病根与出路说清；
-   *  轮询照常继续，用户重新登录后下一轮自动恢复。
-   *  与 noteTransportDown 的守卫不对称是有意的：401/403 是服务端的权威响应而非本函数合成的
-   *  down——响应能回来本身就证明传输是通的，病根在鉴权；所以它允许更新 failed（「起不来」的
-   *  旧诊断在服务端亲口改判「请求被拒」时让位于更接近病根的说法），而 transport 全断只是
-   *  「看不见」，那个猜测盖不掉服务端自己的 failed 诊断。 */
+  /** Admit rejection (401/403): connection state still records down (banner slot unchanged), and message explains the root cause and the way out;
+   *  polling continues as usual, and the next round recovers automatically after the user signs in again.
+   *  The guard asymmetry vs noteTransportDown is intentional: 401/403 is the server's authoritative response, not a down synthesized by this
+   *  function — a response coming back at all proves the transport works and the root cause is auth; so it may update failed (the stale
+   *  "cannot start" diagnosis yields to the truer account when the server itself re-judges it as "request rejected"), while a full transport outage is only
+   *  "cannot see", a guess that must not erase the server's own failed diagnosis. */
   const noteAuthDenied = (): void => {
     if (state.link === 'down' && state.message === AUTH_DENIED_MESSAGE) return;
     const before = state;
@@ -420,26 +420,26 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
     if (state !== before) notify();
   };
 
-  /** 连一次流：逐行喂归约器；任何形状的收场（读到底、报错、被掐、首响应超时）都走断流处理。 */
+  /** Connect the stream once: feed the reducer line by line; every kind of ending (read to EOF, error, aborted, first-response timeout) goes through stream-down handling. */
   const connectStream = async (): Promise<void> => {
     if (!running) return;
     const controller = new AbortController();
     streamController = controller;
     const alarm = armFirstResponse(controller);
-    liveSide = sideOfSessionId(sessionId); // 本连接的侧：之后 setSession 的侧变化据此判重开
+    liveSide = sideOfSessionId(sessionId); // this connection's side: later setSession side changes are judged against it for reopening
     try {
       const res = await fetch(`${baseUrl}${STREAM_PATH}${sessionQuery()}`, {
         signal: controller.signal,
         headers: { accept: 'application/x-ndjson' },
-        cache: 'no-store', // 同上：流请求也不许任何缓存层介入
+        cache: 'no-store', // same as above: no caching layer may touch the stream request either
       });
-      alarm.disarm(); // 响应头到了：之后的流读不限时（watch 空闲时长时间无行是常态）
+      alarm.disarm(); // headers arrived: later stream reads are unlimited (long gaps between lines are normal while watch is idle)
       if (isUnbridged(res)) noteUnbridged(await reasonOfUnbridged(res));
       if (!res.ok || res.body === null) throw new Error(`stream HTTP ${res.status}`);
-      unbridged = false; // 流接上了：未桥接解除，节奏回常规
-      stopPolling(); // 流恢复即停退化轮询；若刚连上又断，onStreamDown 会再排
-      startSafetyPoll(); // 安全网回到低频节奏（退化期间它让位）
-      warnedDegraded = false; // 流活了：退化提示位复位，下次再退化才再提示
+      unbridged = false; // stream connected: unbridged cleared, cadence back to regular
+      stopPolling(); // stream recovered: stop degraded polling; if it drops again right away, onStreamDown reschedules
+      startSafetyPoll(); // the safety net returns to its low-frequency cadence (it yields during degradation)
+      warnedDegraded = false; // stream alive: reset the degradation notice flag; only a new degradation notifies again
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
       let buffer = '';
@@ -458,26 +458,26 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
           try {
             parsed = JSON.parse(line);
           } catch {
-            continue; // 坏行跳过（服务端对坏行同款容错）
+            continue; // skip malformed lines (the server tolerates them the same way)
           }
           const before = state;
           accept(parsed);
           if (state !== before) notify();
         }
       }
-      // 正常读到底也是断流（服务端关了流）；残缺的末行没有换行符，视为截断丢弃
+      // Reaching EOF normally is also stream-down (the server closed the stream); a truncated final line without a newline is treated as cut off and dropped
     } catch (err) {
       alarm.disarm();
-      // 连接已被换掉（侧切换重开 abort 旧流、新连接已顶上，streamController 不再是本
-      // 连接）或主动 stop：静默收场——旧连接的收场不代表数据源健康状况，且侧切换每次
-      // 都会踩一遍，「退化」warn 属误报（decisions D28）。其余（真失败与超时）各打一条，
-      // 去重位拦住重试期的周期性重复。
+      // The connection was already replaced (a side switch aborted the old stream and a new connection took over, so streamController is no longer this
+      // connection) or stop() was called: end silently — the old connection's ending says nothing about the data source's health, and every side switch
+      // would trip it once, so the "degraded" warn would be a false positive (decisions D28). The rest (real failures and timeouts) each get one line,
+      // with the dedupe flag blocking periodic repeats during the retry period.
       if (streamController !== controller || !running) return;
       if (!warnedDegraded) {
         warnedDegraded = true;
         console.warn(
-          `[zcode-executor] 实时流连接失败，退化为 snapshot 轮询兜底：${
-            alarm.timedOut() ? `${firstResponseMs}ms 没等到响应` : describeError(err)
+          `[zcode-executor] Live stream connection failed, falling back to snapshot polling: ${
+            alarm.timedOut() ? `no response within ${firstResponseMs}ms` : describeError(err)
           }`,
         );
       }
@@ -485,11 +485,11 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
       if (streamController === controller) streamController = null;
     }
     if (!running) return;
-    if (controller.signal.aborted && !alarm.timedOut()) return; // stop 的主动掐断不算退化
+    if (controller.signal.aborted && !alarm.timedOut()) return; // stop's deliberate cut is not a degradation
     onStreamDown();
   };
 
-  /** 停掉在途取数（定时器与两个 abort），不动 running：stop 与侧切换重开共用。 */
+  /** Stop in-flight fetching (timers and both aborts) without touching running: shared by stop and the side-switch reopen. */
   const halt = (): void => {
     stopPolling();
     if (retryTimer !== null) {
@@ -506,7 +506,7 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
     pollController = null;
   };
 
-  /** 侧切换的清屏：表/基线/同步态归零、连接态回 starting；scopeRepo 是外层的过滤意图，保留。 */
+  /** Side-switch clearing: table/baseline/sync reset to zero, connection state back to starting; scopeRepo is the outer filter intent, kept. */
   const resetForSide = (): void => {
     state = { ...emptyState(), link: 'starting', message: null, scopeRepo: state.scopeRepo, dataAt: 0 };
     unbridged = false;
@@ -533,14 +533,14 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
     },
     setSession: (next: string | null): void => {
       const side = sideOfSessionId(next);
-      // 正在跑的连接与新的侧不同侧才重开（本机 ↔ 远程、或两台主服务端之间）；同侧内换
-      // 会话只换后续请求的参数，数据是整机的、流不动。liveSide 为 null（还没连过/已停）
-      // 时不重开：start 的下一次连接自然用新参数。
+      // Reopen only when the running connection's side differs from the new side (local ↔ remote, or between two primary servers); switching
+      // sessions within the same side only changes the parameter on later requests — data is whole-machine, the stream stays. When liveSide is null
+      // (never connected / already stopped) don't reopen: start's next connection naturally uses the new parameter.
       const restart = running && liveSide !== null && !sideEquals(liveSide, side);
       sessionId = next;
       if (!restart) return;
-      halt(); // 关掉当前流与兜底（在途的无参/旧侧请求作废）
-      resetForSide(); // 清空面板数据：旧侧的整机数据对新侧是错的
+      halt(); // close the current stream and fallback (in-flight parameter-less/old-side requests are voided)
+      resetForSide(); // clear the pane data: the old side's whole-machine data is wrong for the new side
       void connectStream();
     },
     setScopeRepo: (repo: string | null): void => {

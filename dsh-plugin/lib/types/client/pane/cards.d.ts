@@ -1,41 +1,46 @@
 import type { ReactElement } from 'react';
 import type { SessionSnapshot } from '../view.ts';
-/** 卡片公共 props：一条快照 + 走字用的当前时间（分钟精度，pane/index.tsx 每分钟一跳）。 */
+/** Props shared by cards: one snapshot plus the current time for elapsed text (minute precision; pane/index.tsx ticks once a minute). */
 export interface CardProps {
     s: SessionSnapshot;
     now: number;
 }
-/** 所属仓库的显示名：路径最后一段。 */
+/** Display name of the owning repo: the last path segment. */
 export declare function repoNameOf(repo: string | null | undefined): string;
-/** 结束时刻的 HH:MM（卡片右上角与已结束行）；解析不了返回 null（不显示）。 */
+/** HH:MM of the end time (card corner and ended rows); null when unparseable (not shown). */
 export declare function endClockOf(iso: string | null | undefined): string | null;
 /**
- * 回复区：复刻 CC mod replyOf 的折叠语义——有内容的行 ≤2（replyFold 判定）整段按 Markdown
- * 显示、不出按钮（zxe-flat，CSS 里与展开态同显全文）；超过 2 行默认收起成前两行 +「展开回复」，
- * 展开后全文 +「收起」。fold=false 整段显示是 CC mod 的原行为，2026-10-07 晚间修复：此前该
- * 分支渲染进 .zxe-full 却被 CSS 无条件藏死、又没有展开按钮——单段无换行的回复（真实数据约
- * 一成）与执行中每条新消息的开头整段不可见。
- * 来源 resolveReply（replyMarkdown 优先、空窗粘滞上一条；缺失回退 reply 逐行）。
+ * Reply area: mirrors CC mod replyOf's fold semantics — with at most 2 content-bearing lines
+ * (decided by replyFold) the whole text renders as Markdown with no button (zxe-flat, CSS shows
+ * it the same as the expanded state); past 2 lines it defaults to collapsed as the first two
+ * lines + "Expand reply", and expanded shows the full text + "Collapse". fold=false showing the
+ * whole text is CC mod's original behavior, fixed the evening of 2026-10-07: before that the
+ * branch rendered into .zxe-full but was unconditionally hidden by CSS with no expand button —
+ * single-paragraph replies without line breaks (about a tenth of real data) and the start of
+ * each new message while running were entirely invisible.
+ * Source is resolveReply (replyMarkdown first, sticky to the previous value across gaps;
+ * falls back to reply line-by-line when missing).
  */
 export declare function ReplyView(props: {
     s: SessionSnapshot;
 }): ReactElement | null;
-/** 挂起卡片（待处理段）：审批请求带工具名与命令全文，提问带条数与问题文本；下方最新回复（2026-10-07 用户要求补，原版无）。 */
+/** Pending card (todo section): approval requests carry the tool name and full command, questions the count and question texts; the latest reply below (added at the user's request on 2026-10-07; the original had none). */
 export declare function PendingCard(props: CardProps): ReactElement;
-/** 中断卡片（待处理段）：回合没有正常收尾，重投或取消仍由派单智能体在对话里处理。 */
+/** Stale card (todo section): the turn did not finish cleanly; re-dispatch or cancel remains handled by the dispatching agent in the conversation. */
 export declare function StaleCard(props: CardProps): ReactElement;
-/** 闲时排队卡片（执行中段）：转弧动态图标 + 排位，就绪后文案换「闲时已就绪」。 */
+/** Off-peak queue card (doing section): spinner icon + queue position; once ready the copy switches to "Off-peak slot ready". */
 export declare function QueueCard(props: CardProps): ReactElement;
-/** 执行中卡片：脉冲图标、回复（Markdown + 折叠）、正在执行与最近完成的工具。 */
+/** Running card: pulse icon, reply (Markdown + fold), running and recently finished tools. */
 export declare function RunningCard(props: CardProps): ReactElement;
 /**
- * 刚结束的卡片（已结束段，30 分钟内；已结束行点开也复用它）：结果配色 + 最后回复（默认一行+展开）。
- * onCollapse 有值时多出「收起」按钮——已结束行点开成卡片的收回入口。
+ * Just-ended card (ended section, within 30 minutes; ended rows reuse it when expanded): outcome
+ * color + last reply (default one line + expand). When onCollapse is present an extra "Collapse"
+ * button appears — the collapse entry for an ended row expanded into a card.
  */
 export declare function RecentCard(props: CardProps & {
     onCollapse?: (() => void) | undefined;
 }): ReactElement;
-/** 已结束的一行（超出 30 分钟的）：图标 + 结果 + 标题 +（全部项目时的仓库名，repo 缺失回退 cwd）+ 时刻；点行展开成卡片。 */
+/** One ended row (past the 30-minute window): icon + outcome + title + (repo name when showing all projects, falling back to cwd when repo is missing) + time; click the row to expand into a card. */
 export declare function EndedRow(props: CardProps & {
     onToggle?: (() => void) | undefined;
 }): ReactElement;

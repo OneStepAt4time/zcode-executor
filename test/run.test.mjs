@@ -340,7 +340,7 @@ test('剧本 v4CommandStatus: rejected → executor.steer_failed + steerUnavaila
   assert.equal(steer.status, 0, steer.stderr); // steerUnavailable 还没置上：入队放行
   await waitFor(async () => (readEvents(env.runsDir).some((e) => e.type === 'executor.steer_failed') ? true : undefined));
   const failed = readEvents(env.runsDir).find((e) => e.type === 'executor.steer_failed');
-  assert.match(failed.reason, /v4 命令 sendText 未被接受：rejected/);
+  assert.match(failed.reason, /v4 command sendText not accepted: rejected/);
   assert.equal(failed.text, '插句话'); // 返工第 2 条：失败也留正文
   const state = JSON.parse(await readFile(path.join(env.runsDir, 'state.json'), 'utf8'));
   assert.match(state.steerUnavailable, /rejected/);
@@ -446,7 +446,7 @@ test('陈年 answer.json：无 requestId 不被答；带正确 requestId 才被�
   await writeFile(path.join(env.runsDir, 'answer.json'), JSON.stringify({ decision: 'allow', requestId: 'req_wrong' }));
   await waitFor(async () => {
     const log = await readFile(path.join(env.runsDir, 'runner.log'), 'utf8').catch(() => '');
-    return /requestId 对不上/.test(log) ? log : undefined;
+    return /does not match the current pending/.test(log) ? log : undefined;
   });
   assert.equal(existsSync(path.join(env.runsDir, 'pending.json')), true); // 还挂着
   const pending = JSON.parse(await readFile(path.join(env.runsDir, 'pending.json'), 'utf8'));
@@ -507,7 +507,7 @@ test('_runner：已有活 runner → 退出码 2；死 pid 的陈年锁 → 新 
   trackRunnerPids(env.runsDir); // 这个 runner 最后要靠 after() 杀
   const second = runBin(env.env, ['_runner', env.entry.id]);
   assert.equal(second.status, 2, `stderr: ${second.stderr}`);
-  assert.match(second.stderr, /已有 runner/);
+  assert.match(second.stderr, /a runner is already running/);
 
   // 杀掉活 runner（留下死锁与未消费的队列项），写一个死 pid 的锁，新 runner 应当覆盖锁、
   // 重投队列里那一条并正常退出。先把剧本换成能完成的：新 runner 起来时读到的是新剧本
@@ -590,7 +590,7 @@ test('投递重投超过 2 次 → 按 failed 丢弃并清队列（评审 T2.3b 
   assert.equal(third.status, 0, third.stderr); // runner 正常收场
   const last = JSON.parse(await readFile(path.join(env.runsDir, 'last.json'), 'utf8'));
   assert.equal(last.outcome, 'failed');
-  assert.match(last.reason, /重投 2 次/);
+  assert.match(last.reason, /after 2 redeliveries/);
   const left = await readdir(path.join(env.runsDir, 'queue'));
   assert.equal(left.filter((f) => f.endsWith('.json')).length, 0);
   const failedEvents = readEvents(env.runsDir).filter((e) => e.type === 'executor.result' && e.outcome === 'failed');
@@ -626,11 +626,11 @@ test('runner 启动白名单复查：登记簿 cwd 改到白名单外 → _runne
   await writeFile(registryPath, JSON.stringify(registry));
   const run = runBin(env.env, ['_runner', env.entry.id]);
   assert.equal(run.status, 2, `stderr: ${run.stderr}`);
-  assert.match(run.stderr, /不在白名单/);
+  assert.match(run.stderr, /outside the allowlist/);
   assert.equal(existsSync(path.join(env.runsDir, 'lock')), false); // 锁清掉了
   const state = JSON.parse(await readFile(path.join(env.runsDir, 'state.json'), 'utf8'));
   assert.equal(state.phase, 'exited'); // state 写了 exited 带 error（T2.3b 第 14 条）
-  assert.match(state.error, /白名单/);
+  assert.match(state.error, /allowlist/);
 });
 
 test('runner.log 不含明文密钥（评审 T2.3b 第 10 条）', async (t) => {
@@ -706,7 +706,7 @@ test('send：会话不在登记簿 → 退出码 2', async (t) => {
   const env = await setupSend(t);
   const run = runBin(env.env, ['send', 'sess_missing', '干活']);
   assert.equal(run.status, 2, `stderr: ${run.stderr}`);
-  assert.match(run.stderr, /不在登记簿/);
+  assert.match(run.stderr, /is not in the registry/);
 });
 
 test('send：正文 - 从 stdin 读', async (t) => {
@@ -1002,9 +1002,9 @@ test('ZCE-9：超时回合 + 工作区断点 → last.json/status 给可复制�
   assert.equal(last.outcome, 'timeout');
   const checkpointPath = path.join(env.runsDir, 'checkpoint.md');
   assert.equal(readFileSync(checkpointPath, 'utf8'), '已完成：A、B\n未完成：C\n阻塞：D 报错'); // 归档
-  assert.match(last.resumeHint, /^zcode-executor send \S+ '先读 /);
+  assert.match(last.resumeHint, /^zcode-executor send \S+ 'read /);
   assert.ok(last.resumeHint.includes(checkpointPath)); // 引用的是 runs 里的归档，不是工作区那份
-  assert.match(last.resumeHint, /从断点继续完成剩余工作/);
+  assert.match(last.resumeHint, /finish the remaining work from the checkpoint/);
   // 命令必须可原样复制进 shell 执行：单引号包裹、无换行
   assert.equal(last.resumeHint.includes('\n'), false);
   // status --json 同源给出（验收点：status 直接可读）
@@ -1087,7 +1087,7 @@ test('ZCE-6 F1：并发 4 个 _runner 竞争死锁时恰好 1 个成功持锁，
   const deadLockPath = path.join(tmpLockDir, 'dead.lock');
   await writeFile(deadLockPath, JSON.stringify({ pid: 999999999, startedAt: '2026-01-01T00:00:00Z' }));
   await writeFile(`${deadLockPath}.reclaim`, JSON.stringify({ pid: 999999998, startedAt: new Date().toISOString() }));
-  assert.throws(() => acquireSessionLock(deadLockPath, 's_reclaim'), (err) => err?.exitCode === 2 && /交接窗口/.test(err.message));
+  assert.throws(() => acquireSessionLock(deadLockPath, 's_reclaim'), (err) => err?.exitCode === 2 && /handover window/.test(err.message));
   assert.equal(existsSync(`${deadLockPath}.reclaim`), true);
 
   const env = await setupSend(t, {

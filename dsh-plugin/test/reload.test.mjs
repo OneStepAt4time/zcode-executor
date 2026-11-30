@@ -1,17 +1,19 @@
-// 配置热重载守卫（src/reload.ts）的测试。fake ctx（effect 收 disposer、on 收监听、
-// fiber.restart 数调用、logger.warn 收文案）+ 可变行配置桩（loader 包 volatile 字段的
-// { get() } 现场引用形状，测试中途改 holder 模拟设置页保存）。断言只看外部行为：
-// loader/volatile-update 且解析值有变 → fiber.restart 恰好一次；值没变（指纹相同）不重载；
-// 轮询兜底同样 fire-at-most-once；没 fiber 只 warn 不炸；restart 被拒只 warn 不炸；
-// effect 的 disposer 能停守卫。先例：dsh-zen-remote src/restart-watcher.ts（指纹 +
-// 双触发 + fire-at-most-once）与 loader 1.0.5 的 loader/volatile-update 事件实证（其
-// src/index.ts:949-997 注释）。
+// Tests for the config hot-reload guard (src/reload.ts). A fake ctx (effect collects disposers,
+// on collects listeners, fiber.restart counts calls, logger.warn collects the wording) plus a
+// mutable row-config stub (the { get() } live-reference shape the loader hands apply for volatile
+// fields; the test mutates the holder mid-run to simulate a settings-page save). Assertions only
+// look at external behavior: loader/volatile-update plus a changed resolved value → fiber.restart
+// exactly once; unchanged values (same fingerprint) do not reload; the polling fallback is also
+// fire-at-most-once; no fiber only warns without exploding; a rejected restart only warns without
+// exploding; the effect's disposer stops the guard. Precedent: dsh-zen-remote's
+// src/restart-watcher.ts (fingerprint + dual trigger + fire-at-most-once) and the loader
+// 1.0.5 loader/volatile-update event (verified in its src/index.ts:949-997 comments).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { installReloadWatcher, settingsKey, startReloadWatcher } from '../src/reload.ts';
 
-/** 可变的行配置桩：loader 转 volatile 字段给 apply 的样子（{ get() } 现场引用）。 */
+/** Mutable row-config stub: what the loader hands apply for a volatile field ({ get() } live reference). */
 function volatileConfig(holder) {
   return {
     execPath: { get: () => holder.execPath },
@@ -20,7 +22,7 @@ function volatileConfig(holder) {
   };
 }
 
-/** fake ctx：effect 收 disposer、on 收监听、fiber.restart 数次数、warn 收文案。 */
+/** Fake ctx: effect collects disposers, on collects listeners, fiber.restart counts calls, warn collects the wording. */
 function fakeCtx() {
   const calls = { restart: 0, warn: [] };
   const listeners = new Map();
@@ -46,7 +48,7 @@ function fakeCtx() {
   };
 }
 
-test('settingsKey：解析后的三项按稳定键序组指纹（键序不同、值相同则同串）', () => {
+test('settingsKey: the three resolved values form a fingerprint in stable key order (different key order, equal values → same string)', () => {
   const a = settingsKey({ execPath: 'x', watchMode: 'always', announceToAgent: true });
   const b = settingsKey({ announceToAgent: true, watchMode: 'always', execPath: 'x' });
   assert.equal(a, b);
@@ -55,29 +57,29 @@ test('settingsKey：解析后的三项按稳定键序组指纹（键序不同、
   assert.notEqual(a, settingsKey({ execPath: 'x', watchMode: 'always', announceToAgent: false }));
 });
 
-test('loader/volatile-update 且解析值有变：fiber.restart 被调恰好一次，之后不再触发', () => {
+test('loader/volatile-update with a changed resolved value: fiber.restart is called exactly once and never fires again', () => {
   const holder = { execPath: '/old/path', watchMode: 'always', announceToAgent: true };
   const f = fakeCtx();
   installReloadWatcher(f.ctx, volatileConfig(holder));
-  holder.execPath = '/new/path'; // 设置页保存了新值（volatile-only 提交，宿主广播事件）
+  holder.execPath = '/new/path'; // the settings page saved a new value (volatile-only commit, host broadcasts the event)
   f.fire('loader/volatile-update');
   assert.equal(f.calls.restart, 1);
-  f.fire('loader/volatile-update'); // 行还没真重载、值没再变：不得连发
+  f.fire('loader/volatile-update'); // the row has not really reloaded and the value has not changed again: must not fire repeatedly
   assert.equal(f.calls.restart, 1);
 });
 
-test('值未变（解析后指纹相同）不重载；原文变了但解析值没变也不重载', () => {
+test('unchanged values (same resolved fingerprint) do not reload; raw text changed but resolved value unchanged also does not reload', () => {
   const holder = { execPath: '/p', watchMode: 'always', announceToAgent: true };
   const f = fakeCtx();
   installReloadWatcher(f.ctx, volatileConfig(holder));
-  f.fire('loader/volatile-update'); // 没有任何变化
+  f.fire('loader/volatile-update'); // nothing changed at all
   assert.equal(f.calls.restart, 0);
-  holder.execPath = '  /p  '; // 原文变了，resolveWatchSettings 的解析值没变（trim）
+  holder.execPath = '  /p  '; // the raw text changed, resolveWatchSettings' resolved value did not (trim)
   f.fire('loader/volatile-update');
   assert.equal(f.calls.restart, 0);
 });
 
-test('announceToAgent / watchMode 变更同样触发重载（不精细到只撤销公告）', () => {
+test('announceToAgent / watchMode changes trigger a reload too (not fine-grained down to just withdrawing the announcement)', () => {
   for (const field of ['watchMode', 'announceToAgent']) {
     const holder = { execPath: '/p', watchMode: 'always', announceToAgent: true };
     const f = fakeCtx();
@@ -88,7 +90,7 @@ test('announceToAgent / watchMode 变更同样触发重载（不精细到只撤�
   }
 });
 
-test('轮询兜底：注入假 interval，tick 发现变化 → 恰好一次并自解除武装', () => {
+test('polling fallback: inject a fake interval; a tick that sees a change → fires exactly once and disarms itself', () => {
   const holder = { execPath: '/p', watchMode: 'always', announceToAgent: true };
   const f = fakeCtx();
   const ticks = [];
@@ -98,16 +100,16 @@ test('轮询兜底：注入假 interval，tick 发现变化 → 恰好一次并�
     setIntervalImpl: (cb, ms) => { ticks.push(cb); intervals.push(ms); return ticks.length; },
     clearIntervalImpl: (handle) => { cleared.push(handle); ticks[handle - 1] = null; },
   });
-  assert.deepEqual(intervals, [2000]); // 缺省 2 秒兜底（zen-remote 同款）
-  holder.execPath = '/q'; // 轮询兜底要抓的正是「事件没覆盖到的变化」
+  assert.deepEqual(intervals, [2000]); // the default 2-second fallback (same as zen-remote)
+  holder.execPath = '/q'; // the polling fallback exists precisely to catch "changes the event does not cover"
   ticks[0]?.();
-  assert.equal(f.calls.restart, 1); // 第一 tick 就 fire
-  assert.deepEqual(cleared, [1]); // fire 后自停：轮询计时器已清
-  ticks[0]?.(); // 句柄已清成 null：第二声不触发
+  assert.equal(f.calls.restart, 1); // fires on the very first tick
+  assert.deepEqual(cleared, [1]); // self-stops after firing: the polling timer is cleared
+  ticks[0]?.(); // the handle was cleared to null: no second fire
   assert.equal(f.calls.restart, 1);
 });
 
-test('没有 fiber（路由测试等 fake 场景）：只 warn 不炸，更不抛', () => {
+test('no fiber (fake scenarios like route tests): only warns without exploding, and never throws', () => {
   const holder = { execPath: '/p', watchMode: 'always', announceToAgent: true };
   const f = fakeCtx();
   delete f.ctx.fiber;
@@ -118,37 +120,38 @@ test('没有 fiber（路由测试等 fake 场景）：只 warn 不炸，更不�
   assert.ok(f.calls.warn.flat().join(' ').includes('fiber'));
 });
 
-test('restart 被拒（行重载失败）：warn 一条，不炸、不冒未处理的 rejection', async () => {
+test('restart rejected (row reload failed): one warn, no explosion, no unhandled rejection', async () => {
   const holder = { execPath: '/p', watchMode: 'always', announceToAgent: true };
   const f = fakeCtx();
   f.ctx.fiber = { restart: () => Promise.reject(new Error('boom')) };
   installReloadWatcher(f.ctx, volatileConfig(holder));
   holder.execPath = '/q';
   f.fire('loader/volatile-update');
-  await new Promise((resolve) => setTimeout(resolve, 0)); // 给 rejection 的处理留一拍
+  await new Promise((resolve) => setTimeout(resolve, 0)); // leave the rejection handling one turn
   assert.ok(f.calls.warn.flat().join(' ').includes('boom'));
 });
 
-test('effect 的 disposer 停守卫：dispose 后事件与轮询都不再触发', () => {
+test("the effect's disposer stops the guard: after dispose neither the event nor polling triggers", () => {
   const holder = { execPath: '/p', watchMode: 'always', announceToAgent: true };
   const f = fakeCtx();
   installReloadWatcher(f.ctx, volatileConfig(holder));
-  assert.equal(f.disposers.length, 1); // 守卫的停止函数挂在行 effect 上
+  assert.equal(f.disposers.length, 1); // the guard's stop function rides on the row effect
   f.disposers[0]();
   holder.execPath = '/q';
   f.fire('loader/volatile-update');
   assert.equal(f.calls.restart, 0);
 });
 
-// 以下两例直接测 startReloadWatcher（SPEC.md「缝 3」声称的两条语义）：
-// 基线读失败延后补记、轮询句柄 unref。走纯逻辑半场（假钟驱动），不经 installReloadWatcher
-// ——基线失败要 getValues 首调抛错，行配置桩给不出这个形状。
+// The next two cases test startReloadWatcher directly (two semantics claimed by SPEC.md "seam 3"):
+// a failed baseline read is backfilled later, and the polling handle is unref'd. They go through
+// the pure-logic half (fake clock driven) without installReloadWatcher — a failing baseline needs
+// getValues to throw on the first call, a shape the row-config stub cannot produce.
 
-test('基线读失败延后补记：不 fire，首个成功触发补记基线，之后的真实变化才 fire', () => {
+test('failed baseline read is backfilled later: no fire, the first successful trigger backfills the baseline, and only a real change after that fires', () => {
   let values = { execPath: '/p', watchMode: 'always', announceToAgent: true };
   let baselineBroken = true;
   const getValues = () => {
-    if (baselineBroken) throw new Error('config not ready'); // 启动时基线读失败
+    if (baselineBroken) throw new Error('config not ready'); // the baseline read fails at startup
     return values;
   };
   let fired = 0;
@@ -159,16 +162,16 @@ test('基线读失败延后补记：不 fire，首个成功触发补记基线，
     setIntervalImpl: (cb) => { ticks.push(cb); return { unref() {} }; },
     clearIntervalImpl: () => {},
   });
-  baselineBroken = false; // 配置恢复可读，但值没变过
-  ticks[0]?.(); // 首个成功触发：只补记基线
-  assert.equal(fired, 0); // 基线缺失不得当成「变化」误 fire
+  baselineBroken = false; // the config is readable again, but no value changed
+  ticks[0]?.(); // the first successful trigger: only backfills the baseline
+  assert.equal(fired, 0); // a missing baseline must not be mistaken for a "change" and misfire
   values = { ...values, execPath: '/q' };
-  ticks[0]?.(); // 基线已补记，这回是真变化
+  ticks[0]?.(); // the baseline is backfilled; this time it is a real change
   assert.equal(fired, 1);
   watcher.stop();
 });
 
-test('轮询句柄 unref：兜底计时器不托住宿主进程', () => {
+test('polling handle unref: the fallback timer does not keep the host process alive', () => {
   const holder = { execPath: '/p', watchMode: 'always', announceToAgent: true };
   const f = fakeCtx();
   const unrefCalls = [];
@@ -176,6 +179,6 @@ test('轮询句柄 unref：兜底计时器不托住宿主进程', () => {
     setIntervalImpl: (cb, ms) => ({ unref: () => { unrefCalls.push(ms); } }),
     clearIntervalImpl: () => {},
   });
-  assert.equal(unrefCalls.length, 1); // 句柄一拿到就 unref
-  assert.equal(unrefCalls[0], 2000); // unref 的就是兜底轮询那个计时器
+  assert.equal(unrefCalls.length, 1); // unref'd as soon as the handle arrives
+  assert.equal(unrefCalls[0], 2000); // the unref'd timer is exactly the fallback polling timer
 });

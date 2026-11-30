@@ -1,14 +1,16 @@
-// src/bridge.ts（PB-6 插件桥声明）的测试：fake ctx 收集 inject/effect 调用，断言只看外部
-// 行为——登记了什么声明、dispose 有没有挂进 effect、服务缺席/形状不对/声明被拒时是否
-// 降级不炸。协议权威在 zen-remote 仓（其 test 对 normalizeDeclaration 全量覆盖）；这里只
-// 守本仓一侧：我们交出去的东西形状正确、失败不伤插件。
+// Tests for src/bridge.ts (the PB-6 plugin bridge declaration): a fake ctx collects the
+// inject/effect calls and assertions only look at external behavior — what declaration was
+// registered, whether the dispose went into the effect, and whether service absence / wrong shape
+// / rejected declaration degrade without exploding. The protocol authority lives in the zen-remote
+// repo (its tests fully cover normalizeDeclaration); this file only guards our side: what we hand
+// over is correctly shaped, and failure does not hurt the plugin.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { bridgeDeclaration, PACKAGE_VERSION, registerBridgeDeclaration } from '../src/bridge.ts';
 import { REPO_ROUTE, SNAPSHOT_ROUTE, STREAM_ROUTE } from '../src/routes.ts';
 
-/** fake zenRemote 服务：记下收到的声明，dispose 可数。 */
+/** Fake zenRemote service: records the declarations received, with a countable dispose. */
 function fakeZenRemote({ throwOnBridge } = {}) {
   const declarations = [];
   let disposes = 0;
@@ -28,8 +30,9 @@ function fakeZenRemote({ throwOnBridge } = {}) {
 }
 
 /**
- * fake 插件行 ctx：inject(['zenRemote'], fn) 按有无服务决定执不执行回调（cordis 等服务
- * 语义：没装 zen-remote 时回调永不触发）。effect 收集登记的 disposer。
+ * Fake plugin row ctx: inject(['zenRemote'], fn) runs the callback only when the service exists
+ * (cordis optional-service semantics: without zen-remote the callback never fires). effect
+ * collects the registered disposers.
  */
 function fakeCtx({ hasService, service } = {}) {
   const effects = [];
@@ -37,7 +40,7 @@ function fakeCtx({ hasService, service } = {}) {
   const ctx = {
     inject(services, fn) {
       injectCalls.push([...services]);
-      if (!hasService) return; // cordis 语义：服务缺席，回调根本不执行
+      if (!hasService) return; // cordis semantics: service absent, the callback does not even run
       fn({
         zenRemote: service,
         effect(dispose, name) {
@@ -50,7 +53,7 @@ function fakeCtx({ hasService, service } = {}) {
   return { ctx, effects, injectCalls };
 }
 
-test('声明内容：三条路由，stream/snapshot 是 server 级（stream 标真），repo 是 session 级', () => {
+test('declaration contents: three routes, stream/snapshot are server-scoped (stream flagged), repo is session-scoped', () => {
   const decl = bridgeDeclaration('9.9.9');
   assert.equal(decl.plugin, 'dsh-zcode-executor');
   assert.equal(decl.version, '9.9.9');
@@ -61,13 +64,13 @@ test('声明内容：三条路由，stream/snapshot 是 server 级（stream 标�
   ]);
 });
 
-test('版本取自包根 package.json（npm 包只发 dsh-plugin/lib，须上跳两级）：PACKAGE_VERSION 与包根版本一致，声明缺省带上它', () => {
+test('version comes from the package-root package.json (the npm package ships only dsh-plugin/lib, so hop two levels up): PACKAGE_VERSION matches the package root and the declaration defaults to it', () => {
   const pkg = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
   assert.equal(PACKAGE_VERSION, pkg.version);
   assert.equal(bridgeDeclaration().version, pkg.version);
 });
 
-test('登记：inject 等 zenRemote 服务，bridge 收到声明，dispose 挂进 effect 随 fiber 撤', () => {
+test('registration: inject waits for the zenRemote service, bridge receives the declaration, the dispose goes into the effect and is withdrawn with the fiber', () => {
   const zen = fakeZenRemote();
   const { ctx, effects, injectCalls } = fakeCtx({ hasService: true, service: zen.service });
   const logger = { info: () => {}, warn: () => {} };
@@ -77,32 +80,32 @@ test('登记：inject 等 zenRemote 服务，bridge 收到声明，dispose 挂�
   assert.equal(zen.declarations[0].plugin, 'dsh-zcode-executor');
   assert.equal(effects.length, 1);
   assert.match(effects[0].name, /zenRemote bridge declaration/);
-  effects[0].dispose(); // effect 的 disposer 执行 = 撤销登记
+  effects[0].dispose(); // running the effect disposer = undoing the registration
   assert.equal(zen.disposed(), 1);
 });
 
-test('没装 zen-remote：inject 回调永不触发，登记调用整体无副作用', () => {
+test('zen-remote not installed: the inject callback never fires and the registration call has no side effects at all', () => {
   const { ctx, effects, injectCalls } = fakeCtx({ hasService: false });
-  registerBridgeDeclaration(ctx, undefined); // logger 都不给（最裸的宿主形状）
+  registerBridgeDeclaration(ctx, undefined); // no logger either (the barest host shape)
   assert.deepEqual(injectCalls, [['zenRemote']]);
   assert.deepEqual(effects, []);
 });
 
-test('zenRemote 服务在但没有 bridge 方法（zen-remote 过旧）：warn 降级，不炸', () => {
+test('zenRemote service exists but has no bridge method (zen-remote too old): warn and degrade, no explosion', () => {
   const warns = [];
   const { ctx, effects } = fakeCtx({ hasService: true, service: {} });
   registerBridgeDeclaration(ctx, { warn: (fmt, ...args) => warns.push(`${fmt} ${args.join(' ')}`) });
   assert.equal(warns.length, 1);
-  assert.match(warns[0], /bridge 方法/);
+  assert.match(warns[0], /bridge method/);
   assert.deepEqual(effects, []);
 });
 
-test('声明被拒（bridge 抛错）：warn 降级，插件行不受影响', () => {
+test('declaration rejected (bridge throws): warn and degrade, the plugin row is unaffected', () => {
   const warns = [];
   const zen = fakeZenRemote({ throwOnBridge: true });
   const { ctx, effects } = fakeCtx({ hasService: true, service: zen.service });
   registerBridgeDeclaration(ctx, { warn: (fmt, ...args) => warns.push(`${fmt} ${args.join(' ')}`) });
   assert.equal(warns.length, 1);
-  assert.match(warns[0], /被拒绝/);
-  assert.deepEqual(effects, []); // 没挂 effect：没有登记成功这回事
+  assert.match(warns[0], /rejected/);
+  assert.deepEqual(effects, []); // no effect attached: no registration ever succeeded
 });

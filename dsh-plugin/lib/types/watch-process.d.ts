@@ -1,31 +1,35 @@
 /**
- * dsh-zcode-executor，服务端 watch 子进程管理。
+ * dsh-zcode-executor, server-side watch child-process management.
  *
- * spawn `zcode-executor watch --json`（argv 从 execPath 换算，缺省 PATH 里找），cwd 取用户主目录
- * （hello.repo 为 null → 流里是全量会话，按仓库过滤归客户端）。逐行 JSON.parse 进快照表，语义与
- * 客户端归约器（src/client/reducer.ts）一致：hello 回到未同步、synced 前只进基线、synced 把基线
- * 整体换上——基线的「只当新基线、不当更新」在客户端归约器里管，服务端只负责把行原样转发加维护
- * 这张表与连接态。
+ * Spawns `zcode-executor watch --json` (argv derived from execPath, falls back to PATH lookup),
+ * with cwd set to the user home directory (hello.repo is null → the stream carries all sessions;
+ * per-repo filtering belongs to the client). Each line is JSON.parse'd into the snapshot table with
+ * the same semantics as the client reducer (src/client/reducer.ts): hello resets to unsynced, lines
+ * before synced only enter the baseline, synced swaps the baseline in wholesale — the "baseline is a
+ * new baseline, not an update" rule lives in the client reducer; the server just forwards lines
+ * verbatim and maintains this table plus the link state.
  *
- * 重起语义照 zcode-executor 的 CC mod（hooks/register.mjs keepWatching）：收到 synced 之前退出 =
- * failed（起不来，重试也一样，不重试）；synced 之后退出 = down，restartMs（默认 5 秒）后重起。
- * 订阅接口把每一行原样递给订阅者（{ kind: 'line' }），连接态变化单独递（{ kind: 'link' }）。
- * on-demand 模式下由 stream 路由的活跃连接计数驱动起停（addStreamClient / removeStreamClient），
- * always 模式忽略计数、由 apply 起到 fiber dispose。
+ * Restart semantics follow zcode-executor's CC mod (hooks/register.mjs keepWatching): exiting
+ * before synced = failed (it won't start; retrying won't help, so no retry); exiting after synced =
+ * down, restarted after restartMs (default 5 seconds). The subscription interface hands every line
+ * verbatim to subscribers ({ kind: 'line' }), and link-state transitions are delivered separately
+ * ({ kind: 'link' }). In on-demand mode the stream route's active-connection count drives start/stop
+ * (addStreamClient / removeStreamClient); always mode ignores the count and runs from apply until
+ * fiber dispose.
  */
-/** 连接四态：starting 尝试中、live 已同步在跑、down 断了等重起、failed 起不来。 */
+/** The four link states: starting = attempting, live = synced and running, down = lost, waiting to restart, failed = won't start. */
 export type WatchLink = 'starting' | 'live' | 'down' | 'failed';
-/** 对外的状态：连接态、给人看的原因（down/failed 时有）、当前是否已过首轮同步。 */
+/** The externally visible status: link state, a human-readable reason (set on down/failed), and whether the first sync has completed. */
 export interface WatchStatus {
     link: WatchLink;
     message: string | null;
     synced: boolean;
 }
-/** 一次性全量快照：状态加快照表（会话 id → watch 的 session 快照，字段表见 zcode-executor PRD 第 4 节）。 */
+/** One-shot full snapshot: status plus the snapshot table (session id → the watch session snapshot; field table in zcode-executor PRD section 4). */
 export interface WatchSnapshot extends WatchStatus {
     table: Record<string, unknown>;
 }
-/** 订阅者收到的事件：watch 的一行原样转发，或一次连接态迁移。 */
+/** Events subscribers receive: a watch line forwarded verbatim, or one link-state transition. */
 export type WatchStreamEvent = {
     kind: 'line';
     line: unknown;
@@ -34,7 +38,7 @@ export type WatchStreamEvent = {
     link: WatchLink;
     message: string | null;
 };
-/** 路由层需要的最小形状（WatchProcess 满足；测试用桩满足同形状）。 */
+/** The minimal shape the route layer needs (WatchProcess satisfies it; tests satisfy it with a stub). */
 export interface WatchSource {
     getSnapshot(): WatchSnapshot;
     subscribe(listener: (event: WatchStreamEvent) => void): () => void;
@@ -42,15 +46,15 @@ export interface WatchSource {
     removeStreamClient(): void;
 }
 export interface WatchProcessOptions {
-    /** watch CLI 的可执行路径，argv 换算成 [execPath, 'watch', '--json']。 */
+    /** Executable path for the watch CLI; argv becomes [execPath, 'watch', '--json']. */
     execPath: string;
-    /** 子进程 cwd：用户主目录（hello.repo 为 null，流里是全量会话）。 */
+    /** Child-process cwd: the user home directory (hello.repo is null, so the stream carries all sessions). */
     cwd: string;
-    /** synced 之后意外退出过多久重起，默认 5000（CC mod 的 RESTART_MS）。 */
+    /** How long after an unexpected post-synced exit to restart; default 5000 (the CC mod's RESTART_MS). */
     restartMs?: number;
-    /** always（默认）常驻由 apply/dispose 管；on-demand 按活跃连接计数起停。 */
+    /** always (default) means the process is managed by apply/dispose; on-demand starts/stops by active-connection count. */
     mode?: 'always' | 'on-demand';
-    /** 可选日志（cordis 的 ctx.logger 形状）：坏行打 debug。 */
+    /** Optional logger (cordis ctx.logger shape): bad lines log at debug. */
     logger?: {
         debug?(format: string, ...args: unknown[]): void;
     };
@@ -72,36 +76,36 @@ export declare class WatchProcess {
     private refs;
     private disposed;
     private intentionalStop;
-    /** 本轮（一次 spawn 到退出）是否已收尾：'error' 与 'exit' 可能都来，只认第一个。 */
+    /** Whether this run (one spawn-to-exit cycle) has been settled: 'error' and 'exit' can both arrive; only the first counts. */
     private settled;
-    /** 本轮是否见到过 synced：重起判定的分界（CC mod keepWatching 同款）。 */
+    /** Whether this run has seen synced: the boundary for the restart decision (same as the CC mod's keepWatching). */
     private runSynced;
     private stderrTail;
     private stdoutBuffer;
     constructor(options: WatchProcessOptions);
-    /** 当前状态与快照表（表做浅拷贝，外部改不动内部）。 */
+    /** Current status and snapshot table (the table is shallow-copied so outsiders cannot mutate the internals). */
     getSnapshot(): WatchSnapshot;
-    /** 只测用：当前子进程 pid（没起时 null）。纯读；竞态回归用例拿它断言陈旧 exit 没清掉新进程。 */
+    /** Test-only: current child pid (null when not running). Pure read; the race regression case uses it to assert a stale exit did not clear the new process. */
     get childPidForTest(): number | null;
-    /** 订阅行与连接态；返回退订函数（stream 路由断开时调）。 */
+    /** Subscribe to lines and link state; returns the unsubscribe function (called when the stream route disconnects). */
     subscribe(listener: (event: WatchStreamEvent) => void): () => void;
-    /** stream 路由：一条活跃连接。on-demand 下 0→1 起进程；always 只计数。 */
+    /** Stream route: one active connection. Under on-demand, 0→1 starts the process; always only counts. */
     addStreamClient(): void;
-    /** stream 路由：一条连接断开。on-demand 下归零杀进程且不进重起循环；always 只计数。 */
+    /** Stream route: one connection closed. Under on-demand, reaching zero kills the process without entering the restart loop; always only counts. */
     removeStreamClient(): void;
-    /** 起一次 watch（已在跑或已卸载时不重复）。 */
+    /** Start watch once (no-op when already running or disposed). */
     start(): void;
-    /** 卸载：杀子进程、清计时器与订阅者；之后不再重起。 */
+    /** Unload: kill the child, clear the timer and subscribers; no further restarts afterwards. */
     dispose(): void;
-    /** on-demand 计数归零：杀进程、停掉重起计时，状态记 down（没在跑）。已在 failed 时不覆盖原因。 */
+    /** On-demand count reached zero: kill the process, stop the restart timer, record down (not running). Does not overwrite the reason when already failed. */
     private stopForIdle;
     private clearRestartTimer;
     private onStdout;
-    /** 一行进表（与 src/client/reducer.ts 同语义，服务端自己留一份全量给 snapshot 路由）。 */
+    /** Fold one line into the table (same semantics as src/client/reducer.ts; the server keeps its own full copy for the snapshot route). */
     private applyLine;
     private onChildError;
     private onChildExit;
-    /** synced 之后断开：报 down 带原因，restartMs 后重起（重起到下个 synced 之间的行只作新基线）。 */
+    /** Lost after synced: report down with the reason, restart after restartMs (lines between the restart and the next synced only form the new baseline). */
     private scheduleRestart;
     private setLink;
     private emit;

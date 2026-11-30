@@ -1,5 +1,5 @@
 // This file: syncs the version from package.json to every place that carries a version —
-// the version badges in the two READMEs, and the version fields of the per-agent plugin manifests
+// the version badge in the README, and the version fields of the per-agent plugin manifests
 // (plugin.json in .claude-plugin, .codex-plugin, .github/plugin, .grok-plugin,
 // plus gemini-extension.json and plugin.yaml).
 // Hooked into npm's version lifecycle: runs after `npm version patch` has updated package.json and before the
@@ -17,7 +17,7 @@ const version = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).ver
 const checkOnly = process.argv.includes('--check');
 
 const targets = [
-  ...['README.md', 'README.zh-CN.md'].flatMap((file) => [
+  ...['README.md'].flatMap((file) => [
     { file, label: 'version badge', pattern: /badge\/version-v\d+\.\d+\.\d+[^"'\s]*-/, replace: `badge/version-v${version}-` },
     { file, label: 'badge alt', pattern: /alt="v\d+\.\d+\.\d+[^"]*"/, replace: `alt="v${version}"` },
   ]),

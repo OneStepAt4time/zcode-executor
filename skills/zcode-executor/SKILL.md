@@ -1,63 +1,77 @@
 ---
 name: zcode-executor
-description: 把一件已经想清楚的开发任务交给本机 ZCode（GLM）执行，在隔离的执行副本里改代码，用 git diff 和测试验收。当用户说「让 zcode 去做」「派给 zcode」「派给执行端」，或者当前会话负责规划、实际改代码要交给 zcode 时使用。也用于闲时投递（用户选择时）、查看 zcode 会话状态、给正在跑的回合插话、应答挂起的审批请求或提问。
+description: Hand a development task that has already been thought through to the local ZCode (GLM) for execution: it edits code in an isolated execution copy, and you accept the result with git diff and tests. Use when the user says "let zcode do it", "dispatch it to zcode" or "hand it to the executor", or when the current session owns planning and the actual code changes go to zcode. Also used for off-peak dispatch (when the user opts in), checking zcode session status, interjecting into a running turn, and answering pending approval requests or questions.
 ---
 
-# 把任务派给 zcode 执行
+# Dispatch tasks to zcode for execution
 
-你是规划中枢，zcode 是执行端。你把要做什么写成任务单，zcode 在隔离的执行副本（git worktree）里改，
-你用客观证据验收。命令是 `zcode-executor`，下面的命令块替换占位符后可直接复制运行。
-终端里先 `command -v zcode-executor` 确认；找不到时按宿主取值：Claude Code 插件装好时已进 PATH；散装用法用 `<插件根>/bin/zcode-executor` 绝对路径；或 `npx zcode-executor …`。
+You are the planning hub; zcode is the executor. You write what to do as a task file, zcode makes the changes in an isolated execution copy (a git worktree), and you accept the result with objective evidence. The command is `zcode-executor`; the command blocks below can be copied and run as-is after replacing the placeholders.
+In a terminal, run `command -v zcode-executor` first to confirm it is available; if it is not found, pick by host: it is already on PATH when the Claude Code plugin is installed; for standalone use, use the absolute path `<plugin root>/bin/zcode-executor`; or `npx zcode-executor …`.
 
-## 工作模式：主 agent 编排，原会话闭环
+## Setup notes for this fork
 
-- 主 agent 管任务单、调度和证据验收；实现与返工归执行会话，评审与复审归独立 review 会话（只读）。记录执行 id、review id、执行副本路径。
-- **返工 → 原执行会话；复审 → 原 review 会话。** 评审问题与通过标准写进返工单，回合结束后带 `--task` 重投；最新 diff 与返工单交回原 review 会话逐项关闭。主 agent 不亲自接管修补；原会话确实不可恢复才新建并移交上下文。
-- **投递后先推进独立工作，无事可做再等待。** 默认不带 `--wait`，后台 `follow` 记 job id；期间规划下一步或准备验收清单，不碰执行端在改的文件。不要用反复 `status` 或 sleep 循环代替后台等待。
+- **Node**: 22.5 or newer is required, because ZCode's `zcode.cjs` uses `node:sqlite`. Node 24 is recommended and must come first on `PATH`.
+- **`ZCODE_BIN`** must point to ZCode's `zcode.cjs` (for example `D:\Zcode\resources\glm\zcode.cjs` on Windows).
+- **Headless sessions need a Z.ai Coding Plan API key**, because the ZCode desktop app signs in with OAuth. Put the key in a private copy of ZCode's `config.json` (provider `builtin:zai-coding-plan`, `options.apiKey`) kept outside any repository, and point `ZCODE_CONFIG_PATH` at that copy. Never commit keys. The coding-plan endpoint is `https://api.z.ai/api/anthropic` (Anthropic protocol).
+- **`~/.zcode-executor/config.json` keys**: `tiers` (`{"strong": "GLM-5.4", "fast": "GLM-5.3-Flash"}`), `extraModels` (model ids the ZCode app serves for the account but the local provider file does not list, for example `["GLM-5.4"]`; the app-server still decides whether it accepts the model) and `allowedRoots` (worktree roots).
+- **Model choice**: `--tier strong` (GLM-5.4) for complex work, `--tier fast` (GLM-5.3-Flash) for mechanical or high-volume work.
+- **Plan mode**: `new --mode plan` creates a session that only inspects the code and proposes a plan. The plan arrives as a pending item of kind `plan`, shown by `status` / `send --wait` / `follow`. `approve <id>` accepts it — the session continues in build mode, under the same approval gate. To ask for changes, send the feedback to the session: ZCode answers with a revised plan (`answer <id> -- <text>` declines the plan with that text, which is what drives the revision). No full-access mode is offered.
+- **Windows**: the self-protection rule no longer flags commands that mention a path under the default worktrees root written with backslashes.
 
-## 铁律
+## Working mode: the main agent orchestrates, the original session closes the loop
 
-1. **任务单是契约，消息只是门铃。** 任务内容全部写进任务单文件，投递正文一句「执行 tasks/T-xxx.md」就够。
-   `send` 必带 `--task`：不给任务单，审批看不到授权依据，几乎全部转人工。审批认的是**入队那一刻**的快照——之后再改文件不算数，带 `--task` 重投才算。
-2. **验收看 `git diff` 和测试，不看它怎么说。** 回合回答只是执行端自述；一律回主仓看 diff、跑测试、读产物。
-3. **三四轮返工没过，回去改任务单**——写 `tasks/T-xxx-fix.md` 说明差在哪，投原会话（它有上下文）。
-4. **挂起先分流，不替用户批越界。** 能确认且在授权内的按「退出码 5」应答；越界或无法确认的带依据转用户。挂起本身不是危险判据，也不是放行依据。
-5. **Jev 只由配置启用前筛**，不改变执行端审批链语义；细节与配置见「模型等级」一节末尾。
+- The main agent owns the task file, scheduling and evidence-based acceptance; implementation and rework belong to the execution session, and review and re-review belong to a separate review session (read-only). Record the execution id, the review id and the execution-copy path.
+- **Rework → the original execution session; re-review → the original review session.** Put the review findings and the pass criteria into the rework task file and re-dispatch with `--task` after the turn ends; hand the latest diff and the rework file back to the original review session to close findings one by one. The main agent does not take over patching itself; only create a new session and hand over context when the original one is truly unrecoverable.
+- **After dispatching, push independent work first; only wait when there is nothing else to do.** By default do not pass `--wait`; start `follow` in the background and note the job id. Plan the next step or prepare the acceptance checklist meanwhile, and do not touch the files the executor is changing. Do not replace background waiting with repeated `status` or sleep loops.
 
-## 一个任务的完整走法
+## Iron rules
+
+1. **The task file is the contract; the message is only a doorbell.** Put all task content into the task file; a one-line dispatch body — "Execute tasks/T-xxx.md" — is enough.
+   `send` must always carry `--task`: without the task file, the approval has no authorization basis and almost everything falls through to a human. The approval judges the **snapshot taken at enqueue time** — editing the file afterwards does not count; it counts only when re-dispatched with `--task`.
+2. **Acceptance looks at `git diff` and tests, not at what it says.** The turn's answer is the executor's self-report; always go back to the main repo, look at the diff, run the tests and read the artifacts.
+3. **After three or four rework rounds without passing, go back and fix the task file** — write `tasks/T-xxx-fix.md` describing what fell short, and dispatch it to the original session (it has the context).
+4. **Triage suspensions first; never approve out-of-scope actions on the user's behalf.** What you can confirm and is within the authorization, answer per "Exit code 5"; what is out of scope or unverifiable, escalate to the user with the evidence. A suspension by itself is neither a sign of danger nor grounds for approval.
+5. **Jev is only a config-enabled pre-screen**; it does not change the executor's approval-chain semantics. Details and configuration are at the end of the "Model tiers" section.
+
+## The full walkthrough of one task
 
 ```bash
-# 1. 先写任务单（模板 templates/task.md）：验收标准要能被机器检查；一单只做一件能独立验收的事，
-#    大活拆多单串行投。回合默认超时 1 小时，更久的派单给更长 --timeout（超时取消回合、重投浪费额度）
+# 1. Write the task file first (template: templates/task.md): acceptance criteria must be machine-checkable;
+#    one file covers one independently acceptable piece of work — split big jobs into several files dispatched serially.
+#    A turn defaults to a 1-hour timeout; for longer dispatches pass a longer --timeout
+#    (a timeout cancels the turn, and re-dispatching wastes quota)
 
-# 2. 给仓库建执行副本（每个仓库一个，按任务切分支）
-WT=~/.zcode-executor/worktrees/<仓库名>
-git -C <主仓绝对路径> worktree add "$WT" -b task/T-xxx    # 首次：在 $WT 里装一次依赖
+# 2. Create the execution copy for the repo (one per repo; branch per task)
+WT=~/.zcode-executor/worktrees/<repo-name>
+git -C <main-repo-absolute-path> worktree add "$WT" -b task/T-xxx    # First time: install dependencies once inside $WT
 
-# 3. 建会话：只做零 token 登记，返回本地 id（x_ 开头）；zcode 会话第一次投递时才建
+# 3. Create the session: only a zero-token registration, returns a local id (x_ prefix); the zcode session is created on first dispatch
 zcode-executor new --cwd "$WT" --title T-xxx --tier fast --json
 
-# 每个对话第一次派单前：zcode-executor quota（零额度），按「闲时投递」一节的话术告诉用户，然后照常普通投递
-# 4. 非阻塞投递（--task 必带），随后用后台任务起 follow <id>；按「工作模式」推进独立工作
-#    消息里的 tasks/T-xxx.md 是让 zcode 自己在执行副本里读的相对路径，所以任务单必须放在 $WT 里；
-#    --task 给的是模型审批看的授权依据，用绝对路径
-zcode-executor send <id> "执行 tasks/T-xxx.md" --task "$WT/tasks/T-xxx.md"
+# Before the first dispatch in each conversation: run zcode-executor quota (zero quota), tell the user in the words of the
+# "Off-peak dispatch" section, then dispatch normally as usual
+# 4. Non-blocking dispatch (--task is mandatory), then start follow <id> as a background task; keep pushing independent
+#    work per "Working mode"
+#    tasks/T-xxx.md in the message is a relative path for zcode to read itself inside the execution copy, so the task file
+#    must live in $WT; --task is the authorization basis shown to the model approval — use an absolute path
+zcode-executor send <id> "Execute tasks/T-xxx.md" --task "$WT/tasks/T-xxx.md"
 
-# 5. 收到完成通知后，交独立 review 会话评审；主 agent 核对客观证据。
-#    先看一眼证据摘要（ZCE-8）：status --json 的 proofSummary——没证据（null）直接打回，
-#    prematureStop=true 或 failed>0 的从严验收，别进评审队列浪费一轮
-zcode-executor status <id> --json
-#    zcode 不提交，改动停在执行副本工作区，先把未跟踪文件收进来再看 diff
+# 5. After the completion notice, hand the result to a separate review session; the main agent checks objective evidence.
+#    First glance at the evidence summary (ZCE-8): proofSummary from status --json — no evidence (null) means reject
+#    outright; prematureStop=true or failed>0 means accept strictly — don't waste a review round on it
+zcode-executor status <id>
+#    zcode does not commit; the changes stay in the execution copy's working tree — stage untracked files before looking at the diff
 git -C "$WT" add -A && git -C "$WT" diff --cached --stat && git -C "$WT" diff --cached
-git -C "$WT" <跑测试的命令>
-#    还想看审批经过：$ZCODE_EXECUTOR_HOME/runs/<id>/events.jsonl 里 type 为 executor.gate 的行
+git -C "$WT" <command that runs the tests>
+#    To also see the approval trail: the lines with type executor.gate in $ZCODE_EXECUTOR_HOME/runs/<id>/events.jsonl
 
-# 6. 过了：在 $WT 里提交（git -C "$WT" commit -m "T-xxx: …"），再回主仓合并（见下一节）。
-#    没过：git -C "$WT" reset 撤掉暂存，写 tasks/T-xxx-fix.md，投原执行会话；完成后交原 review 会话复审
+# 6. Passed: commit inside $WT (git -C "$WT" commit -m "T-xxx: …"), then merge back in the main repo (next section).
+#    Failed: git -C "$WT" reset to unstage, write tasks/T-xxx-fix.md, dispatch to the original execution session;
+#    after completion hand it back to the original review session for re-review
 ```
 
-默认投递立刻返回、后台 runner 继续工作；`follow` 用宿主的后台任务工具启动（`run_in_background: true`），记下返回的 job id。
-仅当前下一步确实依赖结果且无独立工作时才等待该后台任务；`send --wait` 是可选阻塞用法，挂起时以退出码 5 返回。
+By default a dispatch returns immediately and the background runner keeps working; start `follow` with the host's background-task tool (`run_in_background: true`) and note the returned job id.
+Only wait on that background task when your very next step depends on the result and there is no independent work; `send --wait` is the optional blocking form and returns exit code 5 when the turn suspends.
 
 ## Plan first, then build (`--mode plan`)
 
@@ -72,7 +86,7 @@ zcode-executor new --cwd "$WT" --title T-xxx-plan --tier strong --mode plan --js
 zcode-executor send <id> "Read the code and propose an implementation plan for tasks/T-xxx.md. Do not edit anything." --task "$WT/tasks/T-xxx.md"
 
 # 3. The turn suspends on a plan approval: exit code 5 from --wait / follow, and status prints the plan
-zcode-executor status <id>        # human: "挂起: plan approval" followed by the plan text; --json: pending.kind "plan", pending.plan
+zcode-executor status <id>        # human: "挂起: plan approval" ("suspended: plan approval") followed by the plan text; --json: pending.kind "plan", pending.plan
 
 # 4a. Approve it: zcode switches to build mode and continues in the same turn
 zcode-executor approve <id>
@@ -84,138 +98,138 @@ zcode-executor answer <id> -- "Step 2 should reuse the existing queue helper; dr
 - Read the whole plan against the task file before approving. `deny <id>` rejects it without feedback; `answer <id>` with no text does not approve it (exit code 2).
 - **Approving a plan is not a gate bypass.** Every tool call zcode makes after the approval goes through the hard rules, the model review and the pending approval, exactly as in a build session. The gate does not change with the mode.
 - After an approval `status` and `list` show `mode=build`: that session builds from then on. To plan again, open a new plan session.
-- Only `plan` and `build` can be selected; any other `--mode` value exits 2. A plain question from zcode (AskUserQuestion) is still answered with `answer <id> <值…>`, as described under 退出码 5.
+- Only `plan` and `build` can be selected; any other `--mode` value exits 2. A plain question from zcode (AskUserQuestion) is still answered with `answer <id> <values…>`, as described under Exit code 5.
 
-## git 一律 `-C <绝对路径>`，别靠 cd
+## git always uses `-C <absolute path>`; don't rely on cd
 
-主仓和执行副本是两个目录，`cd` 之后后续 git 命令可能落在错的仓库（真踩过：merge 落在执行副本自合并，主仓没动，下一单缺上一单代码）。
+The main repo and the execution copy are two directories; after a `cd`, later git commands may land in the wrong repo (this really happened: a merge landed inside the execution copy as a self-merge, the main repo was untouched, and the next task was missing the previous task's code).
 
 ```bash
-git -C <主仓绝对路径> merge --ff-only task/T-xxx      # 合并进 main：在主仓
-git -C <主仓绝对路径> log --oneline -1                # 切新分支前核对 main 已含上一单
-git -C "$WT" checkout -b task/T-yyy main              # 切新分支：在执行副本
+git -C <main-repo-absolute-path> merge --ff-only task/T-xxx      # Merge into main: in the main repo
+git -C <main-repo-absolute-path> log --oneline -1                # Before switching branches, confirm main already contains the previous task
+git -C "$WT" checkout -b task/T-yyy main              # Switch to a new branch: in the execution copy
 ```
 
-## 模型等级、思考等级与 Jev 前筛
+## Model tiers, thought levels and the Jev pre-screen
 
-按等级选模型不写模型名（换代不用改习惯），`models` 看当前分配。
+Pick the model by tier instead of writing model names (no habit changes when models are swapped); `models` shows the current assignment.
 
-| 活儿 | 建议 |
+| Work | Suggestion |
 | --- | --- |
-| 机械改动（改名、搬代码、按明确清单补测试） | `--tier fast` |
-| 常规实现（有明确验收标准的功能） | `--tier fast` |
-| 难活（要设计取舍、调试难复现、改陌生代码） | `--tier strong` |
+| Mechanical changes (renames, moving code, adding tests from an explicit list) | `--tier fast` |
+| Regular implementation (features with clear acceptance criteria) | `--tier fast` |
+| Hard work (design trade-offs, hard-to-reproduce bugs, unfamiliar code) | `--tier strong` |
 
-- **思考等级默认 `high` 不用调**；Flash 类模型不要往低调，实测效果差。
-- provider 自动选优（账号型个人版 > 团队版 > config.json coding plan），要换写 `preferredProvider`。
-- 等级建会话时定、后续沿用；难活别复用 fast 会话。
-- **会话上下文超 1M token 就换新会话**——越长固定开销越大，旧上下文对新任务多半是噪声。
+- **The thought level defaults to `high`; no need to adjust it.** Don't lower it for Flash-class models — measured results are worse.
+- The provider is picked automatically for the best option (account-type individual > team > config.json coding plan); to override it, set `preferredProvider`.
+- The tier is fixed when the session is created and reused afterwards; don't reuse a fast session for hard work.
+- **Switch to a new session once the context exceeds 1M tokens** — the longer it is, the larger the fixed overhead, and old context is mostly noise for a new task.
 
-可选 Jev 前筛：非空白 `review.jev.apiKey` 启用提前通过层——pass 结束审批，flag/error/skip 回原 ZCode `fast`+`low` 快筛链；正文省略或输入截断时本地 skip 不发 HTTP。配置 JSON 与权限校验见 `references/cli-and-jev.md`；key 绝不进命令参数、环境变量、任务单或仓库文件。无 fallback，`review.enabled:false` 关闭全部模型审批。
+Optional Jev pre-screen: a non-blank `review.jev.apiKey` enables an early pass layer — pass ends the approval; flag/error/skip fall back to the original ZCode `fast`+`low` fast-screen chain; when the body is omitted or an input is truncated, a local skip sends no HTTP. The config JSON and the permission checks are in `references/cli-and-jev.md`; the key never goes into command arguments, environment variables, task files or repository files. No fallback; `review.enabled:false` turns off all model review.
 
-## 退出码与应对
+## Exit codes and how to respond
 
-| 码 | 含义 | 你该做什么 |
+| Code | Meaning | What you should do |
 | --- | --- | --- |
-| 0 | 回合干完了 | 去验收，别直接信它说完成了 |
-| 1 | 用法错、zcode 起不来 | 看报错；环境问题跑 `doctor`（零额度自检）。仅 ⑤ 闲时接口变了不影响普通派单 |
-| 2 | 被拒：白名单外、未知会话、等级不合法、闲时取号被拒 | 报错自带原因，按原因处理别原样重试 |
-| 3 | `--wait` 超时，**回合已取消** | 直接再投接着做（`follow` 超时只是旁观者离开，不取消回合） |
-| 4 | 回合异常：报错、被中止、撞输出上限 | 读 reason；撞上限就把任务拆小再投 |
-| 5 | 挂起等人：审批请求或提问 | 见下一节，别想办法绕过去 |
+| 0 | The turn finished its work | Go do acceptance; don't just trust "it says it's done" |
+| 1 | Usage error, or zcode cannot start | Read the error; for environment issues run `doctor` (a zero-quota self-check). Only ⑤ "off-peak interface changed" does not affect normal dispatch |
+| 2 | Rejected: outside the whitelist, unknown session, invalid tier, off-peak ticket request refused | The error states the reason; act on that reason, don't retry as-is |
+| 3 | `--wait` timed out, **the turn has been cancelled** | Dispatch again to continue the work (a `follow` timeout only means the observer left; it does not cancel the turn) |
+| 4 | Turn failed: error, aborted, hit the output cap | Read the reason; if it hit the cap, split the task smaller and dispatch again |
+| 5 | Suspended waiting for a person: approval request or question | See the next section; don't try to route around it |
 
-## 退出码 5：挂起的两种情况
+## Exit code 5: the two kinds of suspension
 
-挂起不过期，会话停在原地等人。`send --wait` 立刻返回 5 并打印挂起内容；后台跑时用 `status <id>` 看。
+Suspensions do not expire; the session stays where it is, waiting for a person. `send --wait` returns 5 immediately and prints the pending content; when running in the background, use `status <id>` to see it.
 
-**审批请求**（执行端要做某个操作，等你允许）：
+**Approval request** (the executor wants to do something and waits for your permission):
 
-1. 读全工具名、参数、目标路径和挂起理由，对照任务单与授权判断；证据不足先做只读核查。
-2. **可自行确认**：明确在授权范围内、未命中红线、上层允许自主应答 → 说明依据后 `approve <id>`（仅本次）；明确违反约束且允许自主拒绝 → `deny <id>` 并把原因交回原执行会话。
-3. **需人工决定**：越界、新增权限、不可逆影响未获授权、证据不足或上层要求转交 → 原样转述并附建议（Claude Code 用 AskUserQuestion，DSH 走宿主上抛），得到决定再 `approve`/`deny`。不得靠改任务单、关审批或换命令绕过限制。
+1. Read the full tool name, the arguments, the target paths and the stated reason; check them against the task file and the authorization; if the evidence is thin, do a read-only check first.
+2. **You can confirm it yourself**: clearly within the authorization, not hitting a red line, and the upper layer allows autonomous answers → state the basis and `approve <id>` (this time only); it clearly violates a constraint and autonomous refusal is allowed → `deny <id>` and hand the reason back to the original execution session.
+3. **A human must decide**: out of scope, new permissions, unauthorized irreversible effects, insufficient evidence, or the upper layer requires escalation → relay it verbatim with a recommendation (Claude Code: AskUserQuestion; DSH: raise it through the host), and only `approve`/`deny` once you have the decision. Never work around limits by editing the task file, turning off review, or swapping commands.
 
-   规则是 `self-modify-approval` 的要格外当心：那是执行端在碰 zcode-executor 自己的数据目录（审批的挂起与应答都在里面）或者在调 `zcode-executor` 命令。正常干活用不着这两样，原样告诉用户它想做什么，别替它解释成无害。
+   Be extra careful when the rule is `self-modify-approval`: that is the executor touching zcode-executor's own data directory (approval suspensions and answers live in there) or invoking the `zcode-executor` CLI. Normal work never needs either; tell the user verbatim what it wants to do, and don't explain it away as harmless.
 
-**应答绑定限制（approve / deny / answer 都适用）**：当前 CLI 会重新读取 pending，未提供 expected-requestId/CAS；只做两次读取或声称单人操作不能防止串答。只有已验证的外部串行化覆盖「核对当前请求 → CLI 读取」全过程，才执行应答；否则保留挂起并报告该限制，请用户协调安全处理，人工说“允许”本身也不消除竞态。不要虚构参数或直接写 answer.json。
+**Answer-binding limitation (applies to approve / deny / answer)**: the current CLI re-reads the pending item and takes no expected-requestId/CAS; two reads, or claiming a single-person operation, does not prevent cross-answering. Only execute the answer when a verified external serialization covers the whole "check the current request → CLI reads" window; otherwise leave the suspension in place and report the limitation so the user can coordinate safe handling — a human saying "allowed" does not remove the race either. Don't invent parameters or write answer.json directly.
 
-**提问**（执行端反过来问你问题，要答案不是要允许）：
+**Question** (the executor asks you a question and wants an answer, not a permission):
 
-1. 任务单里有答案就自己答（不惊动用户）：`answer <id> <值…>`——选项按序号/value/label，多选逗号分隔，无选项自由文本。
-2. 答不了再问人，拿到答案同样 `answer` 回过去。
+1. If the task file has the answer, answer it yourself (without disturbing the user): `answer <id> <values…>` — options by index/value/label, multi-select comma-separated, free text when there are no options.
+2. If you cannot answer, ask the person; once you have the answer, `answer` it back the same way.
 
-## 证据、断点与排查止损
+## Evidence, checkpoints and cutting losses in investigations
 
-**Proof Manifest。** 派单模板约定执行端收尾写 `.executor-proof.json`（真实退出码、产物路径、未验证项）；结算自动落盘 `runs/<id>/proof.json`，`status --json` 的 `proofSummary` 是其折算——**没证据的回合直接打回，别进评审**。忘写文件时，最终回复里的 ```` ```executor-proof ```` 围栏块也算数。
+**Proof Manifest.** The dispatch template has the executor write `.executor-proof.json` when wrapping up (real exit codes, artifact paths, unverified items); settlement automatically writes `runs/<id>/proof.json`, and `proofSummary` in `status --json` is its digest — **turns without evidence are rejected outright; don't send them to review**. If the file was forgotten, a ```` ```executor-proof ```` fenced block in the final reply counts too.
 
-**断点续跑。** 长任务/多阶段任务投递带 `--checkpoint`：执行端每完成一阶段更新 `.executor-checkpoint.md`；超时或被取消时断点自动归档，`status` 给出**可直接复制的续跑命令**——看到 `续跑:` 行复制执行即可，别人工翻工作区猜进度。
+**Checkpoints.** For long/multi-stage tasks, dispatch with `--checkpoint`: the executor updates `.executor-checkpoint.md` after each stage; on timeout or cancellation the checkpoint is archived automatically and `status` gives a **copy-pasteable resume command** — when you see the `续跑:` ("resume:") line, copy and run it; don't manually dig through the worktree guessing progress.
 
-**排查止损。** 排查/定位/复现类派单带 `--task-type investigate`：任务单写死「同一假设连续 2 次证伪即停手改写最小复现并汇报」；超 900 秒未结算时 `status` 给出 `steerHint`（可复制的 `--steer` 止损命令），看到就发，别让排查死磕到超时。
+**Investigation stop-loss.** For investigation/locating/reproduction dispatches, pass `--task-type investigate`: the task file states "after the same hypothesis is falsified twice in a row, stop and write a minimal reproduction and report"; past 900 seconds without settlement, `status` shows a `steerHint` (a copyable `--steer` stop-loss command) — send it when you see it; don't let an investigation grind until the timeout.
 
-## 插话、跟看、叫停
-
-```bash
-zcode-executor send <id> "方向改一下，先只改 A" --steer   # 回合进行中插话，不打断
-zcode-executor follow <id> [--stream]                     # 跟看后台 runner，写出新结果就返回
-zcode-executor status <id>                                # 只读快照：状态、最近工具、队列、挂起多久
-zcode-executor cancel <id>                                # 叫停：挂起的先答拒绝，再停回合，不再取队列
-```
-
-- **`--steer` 是插话不是打断**：下一个工具边界生效，无边界则排到回合结束后；要打断先 `cancel` 再重投。
-- **`follow` 用后台任务起**（`run_in_background`），退出时自动叫你回来。别前台 timeout 包着等——切断的只是旁观者，回合还在跑。
-- `status` 只读零额度。phase：`running` 在跑、`pending` 挂起、`idle` 队列空、`exited` 正常退出（配合上次结果看）、`stale` runner 半途没了（最需要人工看）。
-- 边跑边看加 `--stream`：工具摘要与成型回答打到 stderr。
-
-## 闲时投递与 start plan 投递
-
-走闲时（`--offpeak`）或 Start Plan（`--start-plan`）额度前，先读 `references/offpeak-and-start-plan.md`：
-什么时候提闲时、`quota` 话术、取号/排号/恢复的完整命令、退出码 2 的取号被拒对照表、cron 健康检查都在那里。
-
-## 深入参考：Feature Map
-
-按功能域分五份，**按需选读不要全读**：`references/features/README.md` 是导读——01 基础派单、02 审批闸门与 Jev、03 闲时与 StartPlan、04 watch 面板与插件、05 凭据与 provider 选路。每份含行为契约与 Gotchas（真机核实的踩坑记录）。仓库级验证入口统一为 `scripts/control-executor.mjs`（doctor / zero-token / mock-matrix / orphan-check / live-smoke / flake-swarm）。
-
-## 两种会话 id
-
-- 命令一律用**本地 id**（`x_` 开头）；`sess_…` 只在 `--json` 里并排显示，对账用，不敲命令。
-
-## 别做的事
-
-- **不在 ZCode App 里打开正在跑的会话**——两边写同一 sqlite 无锁互踩。
-- **不在执行副本之外派活**——cwd 白名单是保护不是障碍，两个 agent 改同一批文件会互相覆盖。
-- **不把「zcode 说改好了」当验收**（铁律 2）；不投第四轮（铁律 3）。
-- **任务单里别写凭据**——它会作为授权依据进模型审批，启用 Jev 时脱敏摘要会送 TypeSafe。
-- **不用 shell 参数或环境变量配 Jev key**——唯一入口是 `0600` 保护的 `review.jev.apiKey`。
-
-## 命令速查
+## Interjecting, following, cancelling
 
 ```bash
-zcode-executor doctor [--json]                  # 不花额度的自检：zcode、配置、握手、等级、新 runner 的审批链、闲时接口（⑤ 会联网，每跑一次留一条自检会话）
-zcode-executor doctor --offpeak [--json]        # 只查闲时接口（同样留一条自检会话）；只有退出码 1（接口变了）要处理
-zcode-executor quota [--json]                   # 今天本工具取过几次闲时号、服务器现在能不能取；零额度，不取号
-zcode-executor models [--json]                  # 可用模型、思考等级、禁用原因、自动分到哪个等级
-zcode-executor list [--project 关键字] [--json]  # 登记簿里的会话：本地 id、sess_、上次结果、是否挂起
-zcode-executor new --cwd <绝对路径> [--title T] [--tier fast|strong] [--mode plan|build] [--thought 档] [--deny "工具…"] [--provider id] [--json]
-zcode-executor send <id> <正文|-> [--task 文件] [--wait] [--steer] [--timeout 秒] [--task-type feature|bugfix|investigate] [--checkpoint] [--stream] [--json]
-zcode-executor send <id> <正文|-> --offpeak [--task 文件] [--wait] [--timeout 秒] [--stream] [--json]  # 闲时投递：当场取号
-zcode-executor send <id> --offpeak --resume [--wait] [--stream] [--json]  # 接着跑没收尾的闲时投递
-zcode-executor send <id> <正文|-> --start-plan [--task 文件] [--wait] [--timeout 秒] [--stream] [--json]  # Start Plan 额度
-zcode-executor follow <id> [--timeout 秒] [--stream] [--json]
-zcode-executor status <id> [--tools N] [--json]  # 在跑/空闲/挂起/异常结束、最近工具调用、队列长度
-zcode-executor cancel <id>                       # 叫停：挂起的先答拒绝，之后不再取队列
-zcode-executor approve <id>                      # 应答挂起的审批请求，只回 allow_once
-zcode-executor deny <id>                         # 应答挂起的审批请求为拒绝
-zcode-executor answer <id> <值…>                 # 应答挂起的提问：按序号/value/label，多选逗号分隔
+zcode-executor send <id> "Change of direction: only change A for now" --steer   # Interject while the turn runs, without interrupting
+zcode-executor follow <id> [--stream]                     # Follow the background runner; returns as soon as a new result is written
+zcode-executor status <id>                                # Read-only snapshot: state, recent tools, queue, how long suspended
+zcode-executor cancel <id>                                # Stop: pending items are answered as refusal first, then the turn stops; no more queue pickups
 ```
 
-- 观察面板实时显示进展：Claude Code 输 `/zcode` 打开（投递时自动），DSH 右侧栏「zcode 任务」tab。面板只看不应答，背后是只读的 `watch --json`。
-- 正文写 `-` 从 stdin 读，长文本避免命令行引号转义（`SESSION_ID` 换成实际会话 ID——`list` 输出里的本地 id，可先 `SESSION_ID=abc123` 设好）：
+- **`--steer` interjects, it does not interrupt**: it takes effect at the next tool boundary, or is queued until after the turn when there is none; to interrupt, `cancel` first, then re-dispatch.
+- **Start `follow` as a background task** (`run_in_background`); it calls you back when it exits. Don't wrap it in a foreground timeout — that only cuts off the observer; the turn keeps running.
+- `status` is read-only and costs nothing. Phases: `running` in progress, `pending` suspended, `idle` queue empty, `exited` normal exit (read it together with the last result), `stale` the runner died midway (most in need of human attention).
+- To watch while it runs, add `--stream`: tool summaries and the forming answer go to stderr.
+
+## Off-peak dispatch and Start Plan dispatch
+
+Before using off-peak (`--offpeak`) or Start Plan (`--start-plan`) quota, read `references/offpeak-and-start-plan.md`:
+when to offer off-peak, the `quota` script, the full ticket/queue/resume commands, the exit-code-2 ticket-refusal lookup table, and the cron health check are all there.
+
+## Deeper reference: the Feature Map
+
+Split into five documents by functional area; **pick what you need, don't read them all**: `references/features/README.md` is the guide — 01 basic dispatch, 02 approval gate and Jev, 03 off-peak and Start Plan, 04 watch pane and plugin, 05 credentials and provider selection. Each contains behavior contracts and Gotchas (pitfalls verified on real machines). The repo-level verification entry point is `scripts/control-executor.mjs` (doctor / zero-token / mock-matrix / orphan-check / live-smoke / flake-swarm).
+
+## The two session ids
+
+- Commands always use the **local id** (the `x_` prefix); `sess_…` is only shown side by side in `--json` output, for reconciliation — don't type it into commands.
+
+## What not to do
+
+- **Don't open a running session in the ZCode App** — both sides write the same sqlite with no locking and stomp on each other.
+- **Don't dispatch outside the execution copy** — the cwd whitelist is protection, not an obstacle; two agents editing the same files overwrite each other.
+- **Don't treat "zcode says it's fixed" as acceptance** (iron rule 2); don't dispatch a fourth round (iron rule 3).
+- **Don't put credentials in task files** — they enter the model approval as the authorization basis; with Jev enabled, a redacted summary is sent to TypeSafe.
+- **Don't configure the Jev key via shell arguments or environment variables** — the only entry point is the `0600`-protected `review.jev.apiKey`.
+
+## Command cheat sheet
+
+```bash
+zcode-executor doctor [--json]                  # Zero-cost self-check: zcode, config, handshake, tiers, the new runner's approval chain, the off-peak interface (⑤ touches the network and leaves one self-check session per run)
+zcode-executor doctor --offpeak [--json]        # Only checks the off-peak interface (also leaves one self-check session); only exit code 1 (interface changed) needs action
+zcode-executor quota [--json]                   # How many off-peak tickets this tool took today and whether the server allows one now; zero quota, takes no ticket
+zcode-executor models [--json]                  # Available models, thought levels, why disabled, which tier each maps to
+zcode-executor list [--project keyword] [--json]  # Sessions in the registry: local id, sess_, last result, whether suspended
+zcode-executor new --cwd <absolute path> [--title T] [--tier fast|strong] [--mode plan|build] [--thought level] [--deny "tools…"] [--provider id] [--json]
+zcode-executor send <id> <body|-> [--task file] [--wait] [--steer] [--timeout sec] [--task-type feature|bugfix|investigate] [--checkpoint] [--stream] [--json]
+zcode-executor send <id> <body|-> --offpeak [--task file] [--wait] [--timeout sec] [--stream] [--json]  # Off-peak dispatch: takes a ticket on the spot
+zcode-executor send <id> --offpeak --resume [--wait] [--stream] [--json]  # Continue an off-peak dispatch that never wrapped up
+zcode-executor send <id> <body|-> --start-plan [--task file] [--wait] [--timeout sec] [--stream] [--json]  # Start Plan quota
+zcode-executor follow <id> [--timeout sec] [--stream] [--json]
+zcode-executor status <id> [--tools N] [--json]  # Running/idle/suspended/failed-exit, recent tool calls, queue length
+zcode-executor cancel <id>                       # Stop: pending items are answered as refusal first; no more queue pickups afterwards
+zcode-executor approve <id>                      # Answer a pending approval request; answers allow_once only
+zcode-executor deny <id>                         # Answer a pending approval request as refusal
+zcode-executor answer <id> <values…>             # Answer a pending question: by index/value/label, multi-select comma-separated
+```
+
+- The watch pane shows progress live: in Claude Code type `/zcode` to open it (it opens automatically on dispatch); in DSH, the "zcode tasks" tab in the right sidebar. The pane is view-only, never answering; behind it is the read-only `watch --json`.
+- With `-` the body is read from stdin, avoiding shell quoting for long text (replace `SESSION_ID` with the actual session id — the local id from the `list` output; you can set it first with `SESSION_ID=abc123`):
 
   ```bash
   zcode-executor send "$SESSION_ID" - --task "$WT/tasks/T-xxx.md" <<'EOF'
-  执行 tasks/T-xxx.md，按验收标准逐条自检后再停
+  Execute tasks/T-xxx.md and self-check against the acceptance criteria item by item before stopping
   EOF
   ```
-- `--deny` 建会话时移除工具。**任务不需要上网就带 `--deny "WebFetch WebSearch"`**（Bash/js/MCP 仍可能联网，彻底断网靠系统限制）。
-- 主环境凭据变量（`ANTHROPIC_API_KEY` 等）不带进执行端；GitHub 凭据靠本机 `gh`/git 凭据助手。
-- `--json` 里的 `id` 都是本地 id；`cwd` 解析成真实路径登记（macOS `/tmp` → `/private/tmp`）。
-- 数据目录 `~/.zcode-executor/`（`ZCODE_EXECUTOR_HOME` 可改）：`sessions.json` 登记簿，`runs/<id>/` 下有 `events.jsonl`、`last.json`、`proof.json`、`checkpoint.md`、`pending.json`、`offpeak.json`、`runner.log`。
+- `--deny` removes tools when the session is created. **If the task does not need the network, pass `--deny "WebFetch WebSearch"`** (Bash/js/MCP can still reach the network; a true air-gap needs OS-level limits).
+- Main-environment credential variables (`ANTHROPIC_API_KEY` etc.) are not passed to the executor; GitHub credentials rely on the local `gh`/git credential helper.
+- `id` in `--json` output is always the local id; `cwd` is resolved to the real path when registered (macOS `/tmp` → `/private/tmp`).
+- Data directory `~/.zcode-executor/` (change with `ZCODE_EXECUTOR_HOME`): `sessions.json` is the registry; under `runs/<id>/` there are `events.jsonl`, `last.json`, `proof.json`, `checkpoint.md`, `pending.json`, `offpeak.json`, `runner.log`.

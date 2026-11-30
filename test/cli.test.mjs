@@ -866,7 +866,7 @@ test('ZCE-10：investigate 超 900s 未结算 → status 给 steerHint 可复制
   assert.equal(over.steerHint.taskType, 'investigate');
   assert.ok(over.steerHint.elapsedSec >= 1000);
   assert.equal(over.steerHint.thresholdSec, 900);
-  assert.match(over.steerHint.command, /^zcode-executor send \S+ '排查已超时未结算/);
+  assert.match(over.steerHint.command, /^zcode-executor send \S+ 'The investigation has exceeded/);
   assert.match(over.steerHint.command, /--steer$/);
   assert.equal(over.steerHint.command.includes('\n'), false); // 可复制进 shell：无换行
   const human = spawnSync(process.execPath, [BIN, 'status', env.entry.id], { encoding: 'utf8', env: env.spawnEnv, timeout: 60_000 });

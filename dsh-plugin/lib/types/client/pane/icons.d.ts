@@ -1,26 +1,28 @@
 import type { ReactElement } from 'react';
-/** 静态状态图标键（view.ts 的文案与配色在其外层组件选）。 */
+/** Static status icon keys (view.ts picks the copy and color in its outer components). */
 export type StatusIconKey = 'pause' | 'question' | 'warn' | 'done' | 'timeout' | 'fail' | 'cancel' | 'idle' | 'exited';
 /**
- * 静态状态图标：统一自绘族（宿主映射已撤，见文件头注）。颜色随 currentColor（外层 .zxe-sticon/.zxe-row 定色）。
- * @param props - k 状态键；size 像素边长，默认 16。
+ * Static status icon: the unified self-drawn family (the host mapping was removed, see the file
+ * header note). Color follows currentColor (the outer .zxe-sticon/.zxe-row sets it).
+ * @param props - k is the status key; size is the pixel edge, default 16.
  */
 export declare function StatusIcon(props: {
     k: StatusIconKey;
     size?: number | undefined;
 }): ReactElement;
 /**
- * 执行中的动态脉冲（呼吸点 + 扩散环，绿色）：卡片头 16、摘要实时指示 12 都用它。
- * 动画在 styles.ts 的 .zxe-apulse 段，prefers-reduced-motion 时停用。
+ * The running state's dynamic pulse (breathing dot + expanding ring, green): the card head at 16
+ * and the summary live indicator at 12 both use it. The animation lives in the .zxe-apulse
+ * section of styles.ts and is disabled under prefers-reduced-motion.
  */
 export declare function PulseIcon(props: {
     size?: number | undefined;
 }): ReactElement;
-/** 闲时排队的动态转弧（蓝色匀速弧线 + 淡轨道圈）；动画同上受 prefers-reduced-motion 管制。 */
+/** The off-peak queue's dynamic spinner arc (a blue constant-speed arc + a faint track ring); the animation is likewise governed by prefers-reduced-motion. */
 export declare function QueueIcon(props: {
     size?: number | undefined;
 }): ReactElement;
-/** 右栏 guide 条目的自绘 glyph（宿主 Icon* 无同款方形拉手形；mockup 的 #i-tab）。 */
+/** Self-drawn glyph for the right-sidebar guide entry (no matching square-handle shape among the host Icon* icons; the mockup's #i-tab). */
 export declare function TabGlyph(props: {
     size?: number | undefined;
 }): ReactElement;

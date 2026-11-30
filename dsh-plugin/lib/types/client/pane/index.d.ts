@@ -1,11 +1,12 @@
 import type { ReactElement } from 'react';
 import type { SnapshotStore } from '../store.ts';
-/** 面板的「已结束」条数上限（CC mod 是 5，面板放宽到 20；SPEC 用户故事 13）。 */
+/** The pane's cap on the "ended" count (CC mod is 5, the pane widens it to 20; SPEC user story 13). */
 export declare const PANE_DONE_LIMIT = 20;
 /**
- * 面板 Body。props 的其余成员是槽位框架注入的（hooks/useSession 等），这里只用得到 store；
- * inject 工厂由 register-tab.ts 提供 { store }。
- * @param props - store 与槽位框架的标准注入。
+ * The pane Body. The other props members are injected by the slot framework (hooks/useSession
+ * etc.); only the store is used here. The inject factory is provided by register-tab.ts as
+ * { store }.
+ * @param props - The store plus the slot framework's standard injections.
  */
 export declare function Body(props: {
     store: SnapshotStore;

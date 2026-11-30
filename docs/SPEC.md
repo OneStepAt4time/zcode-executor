@@ -1,135 +1,134 @@
-# SPEC — zcode-executor 第一版
+# SPEC — zcode-executor first version
 
-> 状态：2026-09-07 由 [PRD.md](PRD.md) 和对齐记录综合而成，2026-09-08 第一版实现完成；2026-09-18 的「Jev 可选快筛」已实现（D16）。闲时投递（D20）与观察面板（D22）的规格是本地记录，行为以 PRD 第 4 节为准；本文件其余章节描述第一版的实现与测试决定。
-> 术语按 [CONTEXT.md](CONTEXT.md)；决策理由在 [decisions.md](decisions.md)；
-> 接手开发在 `docs/handoff/handoff-20260908.md`（本地记录，不进仓库）。
-> 本仓库没有接工单系统，这份文件就是需求规格；实现任务仍拆到 `docs/PLAN.md` 与 `docs/tasks/`。
-> 2026-09-18 增补：Jev 可选快筛，见用户故事 42–46 与「Jev 可选快筛」。
+> Status: synthesized on 2026-09-07 from [PRD.md](PRD.md) and the alignment notes; the first version was implemented on 2026-09-08; the "Jev optional fast screen" of 2026-09-18 is implemented (D16). The specs for off-peak send (D20) and the watch pane (D22) are local notes; for behavior, section 4 of the PRD is authoritative; the remaining sections of this file describe the first version's implementation and testing decisions.
+> Terminology per [CONTEXT.md](CONTEXT.md); decision rationale in [decisions.md](decisions.md);
+> picking up development in `docs/handoff/handoff-20260908.md` (local notes, not in the repo).
+> This repo has no ticket system; this file is the requirements spec. Implementation tasks are still broken down into `docs/PLAN.md` and `docs/tasks/`.
+> 2026-09-18 addition: Jev optional fast screen, see user stories 42–46 and "Jev optional fast screen".
 
-## 问题
+## Problem
 
-用户在 Claude Code 里想清楚了一件开发任务，想让本机的 ZCode（GLM）去改代码，自己只做规划和验收。
-现在没有这条通道：要么手动把任务贴进 ZCode App，要么让 Claude 自己改。前者来回切换、没有记录、
-执行端要审批时得盯着；后者花 Claude 的额度干本可以外包的活。
+The user has thought through a development task in Claude Code and wants the local ZCode (GLM) to make the code changes, doing only planning and acceptance themselves.
+The channel doesn't exist today: either manually paste the task into the ZCode App, or let Claude make the changes itself. The former means constant switching, no records,
+and babysitting whenever the executor needs approval; the latter spends Claude's quota on work that could be outsourced.
 
-## 方案
+## Solution
 
-一个 Claude Code 插件 `zcode-executor`。Claude 把任务写成任务单，用一条 CLI 命令建会话、投递、等结果。
-执行端在隔离的执行副本里改代码。执行端要审批时，先过红线，再由一个便宜的模型审批，判不下来就挂起等
-Claude 转给人。回合结束后 Claude 看 `git diff` 和测试验收。整个过程一条会话一个目录，事件全落盘。
+A Claude Code plugin `zcode-executor`. Claude writes the task into a task file and uses one CLI command to create the session, send, and wait for the result.
+The executor changes code in an isolated worktree. When the executor needs approval, it passes the hard rules first, then a cheap model reviews; if it can't decide, it pends for
+Claude to route to a human. After the turn, Claude accepts with `git diff` and tests. Throughout, one session is one directory, and all events are written to disk.
 
-## 用户故事
+## User stories
 
-派活：
+Dispatching:
 
-1. 作为规划者（Claude），我想把任务写成文件再投递，这样执行端按契约做，事后能对账。
-2. 作为规划者，我想用一条命令建会话并拿到会话 id，这样后续投递、查看、审批都有句柄。
-3. 作为规划者，我想在建会话时按等级选模型而不是写模型名，这样模型换代不用改 skill。
-4. 作为规划者，我想在建会话时指定思考等级，这样难活可以拉高、机械活可以按默认。
-5. 作为规划者，我想建会话时物理拿掉某些工具，这样某些任务里执行端根本碰不到它们。
-6. 作为规划者，我想投递时带上任务单路径，这样模型审批能看到我授权了什么。
-7. 作为规划者，我想前台等回合结束，这样一条命令就能拿到结果和退出码。
-8. 作为规划者，我想后台投递然后随时看进度，这样长任务不占着我的对话轮次。
-9. 作为规划者，我想给正在跑的回合插一句话，这样发现方向偏了不用等它跑完。
-10. 作为规划者，我想叫停一条会话，这样发现任务写错了能立刻止损。
-11. 作为规划者，我想往同一条会话再投一次修正任务，这样执行端带着上下文返工。
-12. 作为规划者，我想从 stdin 读正文，这样长文本不用和命令行引号较劲。
-13. 作为规划者，我想所有命令都有机器可读输出，这样我能直接解析而不是猜格式。
+1. As a planner (Claude), I want to write the task into a file and then dispatch, so the executor works to a contract and there is a paper trail afterward.
+2. As a planner, I want one command to create a session and return the session id, so later sends, checks, and approvals have a handle.
+3. As a planner, I want to pick models by tier at session creation instead of model names, so a model refresh doesn't require changing the skill.
+4. As a planner, I want to specify the thought level at session creation, so hard jobs can be raised and mechanical jobs keep the default.
+5. As a planner, I want to physically remove certain tools at session creation, so certain tasks never touch them at all.
+6. As a planner, I want to attach the task file path when sending, so model review can see what I authorized.
+7. As a planner, I want to wait in the foreground for the turn to end, so one command gets me the result and exit code.
+8. As a planner, I want to send in the background and check progress anytime, so long tasks don't occupy my conversation turns.
+9. As a planner, I want to interject a sentence into a running turn, so a drifting direction doesn't have to run to completion.
+10. As a planner, I want to stop a session, so a miswritten task can be cut short immediately.
+11. As a planner, I want to send a corrective task into the same session, so the executor reworks with context.
+12. As a planner, I want to read the body from stdin, so long text doesn't fight command-line quoting.
+13. As a planner, I want every command to have machine-readable output, so I can parse it instead of guessing the format.
 
-审批与提问：
+Approval and questions:
 
-14. 作为规划者，我想执行端要审批时命令立刻返回并告诉我要审什么，这样我能用 AskUserQuestion 转给人。
-15. 作为用户，我想明显在任务单范围内的操作不用我点头，这样派活不变成盯屏幕。
-16. 作为用户，我想凭据外泄这类操作永远转到我这里，无论任务单怎么写，这样自动审批不会被诱导。
-17. 作为用户，我想执行端写到执行副本之外时一定问我，这样隔离承诺不靠模型判断。
-18. 作为用户，我想自动审批只会放行或转给我，从不替我拒绝，这样每次拒绝都是我做的决定。
-19. 作为用户，我想模型审批出错时转给我而不是放行，这样故障时默认安全。
-20. 作为规划者，我想批准或拒绝一个挂起的审批请求，这样回合能从挂起处继续。
-21. 作为规划者，我想执行端问我问题时能直接回答，这样任务单里写过的事不用惊动用户。
-22. 作为规划者，我想回答带选项的问题时按序号、值或标签选，这样不用抄选项原文。
-23. 作为用户，我想挂起不会自动过期，这样没人看的时候执行端不会走别的路。
-24. 作为用户，我想每次审批只放行这一次，这样不存在「本会话一直允许」绕过闸门。
-25. 作为规划者，我想在事件记录里看到每次审批走到哪一段、理由是什么，这样出问题能复盘。
+14. As a planner, I want the command to return immediately when the executor needs approval and tell me what needs review, so I can route it to a human with AskUserQuestion.
+15. As a user, I want operations clearly within the task file's scope to proceed without my nod, so dispatching doesn't turn into screen-watching.
+16. As a user, I want credential-exfiltration-class operations to always come to me no matter what the task file says, so auto-approval cannot be talked around.
+17. As a user, I want the executor to always ask me before writing outside the worktree, so the isolation promise doesn't rest on a model's judgment.
+18. As a user, I want auto-approval to only allow or escalate to me, never deny on my behalf, so every denial is my decision.
+19. As a user, I want model-review errors to escalate to me rather than allow, so failure is safe by default.
+20. As a planner, I want to approve or deny a pending permission request, so the turn can continue from where it pended.
+21. As a planner, I want to answer the executor's questions directly, so things already covered in the task file don't disturb the user.
+22. As a planner, I want to answer option questions by index, value, or label, so I don't have to copy option text.
+23. As a user, I want pendings to never expire on their own, so the executor doesn't go down another path when nobody is watching.
+24. As a user, I want each approval to allow exactly once, so there is no "always allow in this session" to bypass the gate.
+25. As a planner, I want the event log to show how far each approval got and why, so problems can be reconstructed.
 
-查看与运维：
+Viewing and operations:
 
-26. 作为规划者，我想列出本插件建的所有会话和状态，这样知道哪条在跑、哪条挂着。
-27. 作为规划者，我想不花额度就看一条会话现在到哪了，这样随时可以问。
-28. 作为规划者，我想看到可用模型、每个模型的思考等级、每档分到了谁，这样选等级时心里有数。
-29. 作为用户，我想一条命令自检环境（zcode 在不在、版本够不够、能不能握手），这样出问题先排除环境。
-30. 作为用户，我想自检不花额度，这样可以随便跑。
-31. 作为用户，我想 runner 崩了以后队列里的投递不丢，这样重启后接着跑。
-32. 作为用户，我想同一条会话不会被两个 runner 同时驱动，这样事件记录不会乱。
-33. 作为用户，我想多条会话同时跑互不影响，这样可以并行派几件活。
+26. As a planner, I want to list all sessions this plugin created with their states, so I know which is running and which is pending.
+27. As a planner, I want to see where a session is without spending quota, so I can ask anytime.
+28. As a planner, I want to see the available models, each model's thought levels, and which tier each landed in, so tier choice is informed.
+29. As a user, I want one command to self-check the environment (is zcode there, is the version sufficient, can it handshake), so environment issues are ruled out first.
+30. As a user, I want the self-check to spend no quota, so I can run it freely.
+31. As a user, I want queued sends to survive a runner crash, so a restart picks them up.
+32. As a user, I want one session to never be driven by two runners at once, so the event log stays sane.
+33. As a user, I want multiple sessions running without interfering with each other, so I can dispatch several tasks in parallel.
 
-隔离与安全：
+Isolation and safety:
 
-34. 作为用户，我想只能往白名单目录派活，这样 Claude 手滑不会把主检出当执行副本。
-35. 作为用户，我想 cwd 不是 worktree 时得到警告但不被拒，这样有意在普通仓库派活也行。
-36. 作为用户，我想插件不改 zcode 的配置文件，这样 App 和插件不互相踩。
-37. 作为用户，我想插件不往 ZCode App 的任务列表写东西，这样 App 那边保持干净。
+34. As a user, I want dispatching restricted to allowlisted directories, so a Claude slip doesn't treat the main checkout as a worktree.
+35. As a user, I want a warning but not a refusal when the cwd is not a worktree, so intentionally dispatching into a plain repo still works.
+36. As a user, I want the plugin to never modify zcode's config files, so the App and the plugin don't step on each other.
+37. As a user, I want the plugin to never write into the ZCode App's task list, so the App side stays clean.
 
-skill：
+skill:
 
-38. 作为用户，我想说「让 zcode 去做」就触发正确的流程，这样不用记命令。
-39. 作为规划者，我想 skill 告诉我什么活选什么等级和思考等级，这样不用每次琢磨。
-40. 作为规划者，我想 skill 告诉我退出码 5 的两种情况分别怎么处理，这样不会把提问当审批。
-41. 作为规划者，我想 skill 告诉我验收只看证据，这样不会把执行端自述写进汇报。
+38. As a user, I want "let zcode do it" to trigger the correct flow, so I don't memorize commands.
+39. As a planner, I want the skill to tell me which tier and thought level to choose for which job, so I don't deliberate each time.
+40. As a planner, I want the skill to tell me how to handle the two exit-code-5 cases, so I don't mistake a question for an approval.
+41. As a planner, I want the skill to tell me acceptance looks only at evidence, so the executor's self-report never enters my report.
 
-Jev 快筛：
+Jev fast screen:
 
-42. 作为用户，我想只需在插件配置里填 `review.jev.apiKey` 就启用 Jev 快筛，这样 detached runner 能稳定读取，不依赖启动环境。
-43. 作为用户，我想未配置 Jev key 时仍使用现有 fast 档模型 + `low` 思考等级快筛，这样升级后默认行为兼容。
-44. 作为用户，我想 Jev 作为可选前筛，判断不了仍进入原 ZCode 快筛，再必要时慢判，这样保留原链路能力且第三方故障不会直接放行。
-45. 作为用户，我想 Jev key 永不写入配置、事件和日志，发给 Jev 的 state 经过字段最小化与脱敏，这样启用外部快筛不会扩大不必要的数据暴露。
-46. 作为用户，我想事件能看出本次快筛由 Jev 还是 ZCode 完成，并记录模型版本、schema 版本、概率、耗时和 usage，这样能审计、对账与继续校准。
+42. As a user, I want a single `review.jev.apiKey` entry in the plugin config to enable the Jev fast screen, so the detached runner can read it reliably without depending on the launch environment.
+43. As a user, I want the existing fast-tier model + `low` thought level fast screen to remain when no Jev key is configured, so the default behavior stays compatible after upgrading.
+44. As a user, I want Jev as an optional pre-screen that falls into the original ZCode fast screen when it can't judge, and the slow review when needed, so the original chain's capability is preserved and a third-party failure never allows outright.
+45. As a user, I want the Jev key to never enter config, events, or logs, and the state sent to Jev to be field-minimized and redacted, so enabling an external fast screen doesn't broaden data exposure needlessly.
+46. As a user, I want events to show whether the fast screen was done by Jev or ZCode, recording model version, schema version, probabilities, duration, and usage, so it can be audited, reconciled, and calibrated further.
 
-## 实现决定
+## Implementation decisions
 
-### 分层与技术栈
+### Layering and stack
 
-- 四层：协议层（拉起 app-server、JSON-RPC 配对、反向请求路由与去重、会话生命周期、回合结束判定）、
-  工作流层（登记簿、白名单、模型等级分配、runner、队列与锁、落盘）、闸门（红线、模型审批、挂起）、
-  外壳（CLI、skill、任务单模板）。
-- Node ≥ 22、ESM、纯 `.mjs`、零运行时依赖、无构建。审批层的 TypeScript 原型手工去类型。
-  从 zcode-acp 搬来的代码保留 Apache-2.0 声明，仓库根加 `NOTICE`。
-- 直连 `zcode app-server --stdio`，中间没有 ACP。信封没有 `jsonrpc` 字段。
-- 启动子进程时设 `NO_COLOR=1`，删掉环境里的 `ZCODE_MODEL`。zcode 位置默认从 ZCode App 的资源目录找。
+- Four layers: protocol (spawning app-server, JSON-RPC pairing, reverse-request routing and dedup, session lifecycle, turn-end detection),
+  workflow (ledger, allowlist, model tier assignment, runner, queue and locks, persistence), gate (hard rules, model review, pending),
+  shell (CLI, skill, task template).
+- Node ≥ 22, ESM, pure `.mjs`, zero runtime dependencies, no build. The review layer's TypeScript prototype was hand-stripped of types.
+  Code brought over from zcode-acp keeps its Apache-2.0 notices; the repo root gains `NOTICE`.
+- Direct connection to `zcode app-server --stdio`, no ACP in between. Envelopes have no `jsonrpc` field.
+- The subprocess is launched with `NO_COLOR=1`, and `ZCODE_MODEL` is removed from the environment. zcode's location is by default found in the ZCode App's resources directory.
 
-### 协议层
+### Protocol layer
 
-- 一个客户端对象管一个子进程：发请求返回 Promise 按 id 配对；收到带 `method` 和 `id` 的消息视为反向请求，
-  交给注册的处理器；同一 `requestId` 的反向请求每秒重发，只处理第一次，后续的重发用同一个应答回（未答期间记下信封 id，出结果后逐个回）。
-  没有 `requestId` 的（真机只见过 `session/requestRuntimePreferences`）按「方法 + 参数全文」认：重发的参数一字不差，算同一个请求；参数不同就各过各的处理器。
-  应答缓存只留到回合边界（下一次 `session/send` 之前清掉已出结果的）：对端复用 `requestId` 时不拿上一回合的应答去回。
-- 拉起子进程时环境变量照继承，但剔掉宿主代理自己的凭据（`lib/appserver.mjs` 的 `HOST_CREDENTIAL_ENV` 固定名单，含 `GITHUB_TOKEN` / `GH_TOKEN`），
-  不论它来自本进程环境还是调用方给的 `env`；不做白名单（`HOME`、`PATH` 是硬需求，漏一个就坏功能）。没带过去的名字打一行 stderr，只有名字。
-- 建会话前先选定 provider 并写一份个人 provider 文件：provider 有两个来源——账号型 Coding Plan（`~/.zcode/v2/credentials.json` 解出的平台 key 加内置 provider 文件的模型表，D19）
-  与 `~/.zcode/v2/config.json` 的 `provider`；按等级与 provider 优先级选出一项，换算成个人 provider 文件（decisions D14，形状见
-  `docs/reference/zcode-app-server-protocol.md`「3.12.2 变化」），路径经 `ZCODE_PERSONAL_PROVIDER_CONFIG_FILE`
-  环境变量传给子进程；不传则 create 被拒。（3.12 前是读全部启用的 provider、过滤掉 models 为空或
-  `enabled:false` 的，构造成 `workspace/updateProviderRegistry` 的 registry 整表推给子进程，此法 3.12 起
-  已失效，见 decisions D10。）
-- 握手：收到 `session/requestRuntimePreferences` 就回 `{nativeSearchEnhancementsEnabled:false, memoryEnabled:false, askUserQuestionAutoResolutionEnabled:false}`。不答会导致 create 卡住。
-- `session/create` 参数：`workspace:{workspacePath, workspaceKey}` 都填 cwd，`mode:"build"`，`persistence:"immediate"`，
-  `titleGenerationEnabled:false`，**必带 `model`**（3.12 起取代 `runtimeModel`，decisions D14；旧形状见
-  verified.md「第一次真机投递」），可选 `thoughtLevel`、`toolDenylist`。resume 不带 `model`。
-- 会话事件经 `session/subscribe` 推送，原样追加到事件文件。回合的边界是投递之后第一个 `turn.started` 到 `turn.completed`、`turn.failed`；
-  `turn.started.payload.inputSource` 为 `background_task` 的回合是后台工具自己触发的，整段不认（协议文档「Background Tasks」）。第一版不做无信号兜底。
-- 插话走 `v4/command` 的 `sendText`（`requestedDelivery:"guide"`，下一个工具边界生效，无边界时排到回合结束后执行）；ACK 非 accepted/noop/duplicate、或 delivery 为 startNow（回合已结束）时按失败记录并可见。
-- 收场：`session/close` 后 stdin EOF。
-- 模型列表和等级分配从 `~/.zcode/v2/config.json` 本地换算（3.12 前是另调 `workspace/readState`，
-  该方法已被删，见 decisions D14）；`doctor` 握手时把 `session/create` 返回的 `settings.model.available`
-  里 `zcode-executor` 名下的模型和本地清单比对，缺的进警告，其余命令不握手。
-- `workspace/generateText` 参数 `{workspace, selection:{providerId, modelId, options:{reasoningLevel}}, prompt 或 messages, querySource, maxOutputTokens, operationId}`
-  （3.12 前参数叫 `modelRef`、思考等级走 `modelRef.variant`，形状见 decisions D14）。`querySource` 填
-  `zcode-executor.review`（真机已核，verified.md）。
+- One client object manages one subprocess: sending a request returns a Promise paired by id; a message with `method` and `id` is a reverse request,
+  handed to the registered handler; a reverse request with the same `requestId` is resent every second — only the first is processed, and the resends are answered with the same reply (envelope ids are recorded while unanswered, then answered one by one once a result exists).
+  Those without a `requestId` (on a real device only `session/requestRuntimePreferences` was seen) are identified by "method + full parameters": a resend has byte-identical parameters and counts as the same request; different parameters go through their own handlers.
+  The answer cache is kept only until the turn boundary (entries with results are cleared before the next `session/send`): when the peer reuses a `requestId`, last turn's answer is not replayed.
+- The subprocess inherits the environment, but the host agent's own credentials are stripped (`HOST_CREDENTIAL_ENV`, the fixed list in `lib/appserver.mjs`, including `GITHUB_TOKEN` / `GH_TOKEN`),
+  whether they come from this process's environment or the caller's `env`; no allowlist (`HOME`, `PATH` are hard requirements — miss one and things break). Stripped names get one stderr line, names only.
+- Before creating a session, a provider is selected and a personal provider file is written: providers have two sources — account-type Coding Plan (the platform key redeemed from `~/.zcode/v2/credentials.json` plus the builtin provider file's model table, D19)
+  and `~/.zcode/v2/config.json`'s `provider`; one entry is chosen by tier and provider priority, converted into the personal provider file (decisions D14, shape in
+  `docs/reference/zcode-app-server-protocol.md` "3.12.2 changes"), whose path reaches the subprocess via the `ZCODE_PERSONAL_PROVIDER_CONFIG_FILE`
+  environment variable; without it, create is refused. (Before 3.12 the approach was to read all enabled providers, filter out those with empty models or
+  `enabled:false`, and construct a `workspace/updateProviderRegistry` registry to push wholesale to the subprocess — dead since 3.12, see decisions D10.)
+- Handshake: on receiving `session/requestRuntimePreferences`, reply `{nativeSearchEnhancementsEnabled:false, memoryEnabled:false, askUserQuestionAutoResolutionEnabled:false}`. Not answering makes create hang.
+- `session/create` parameters: `workspace:{workspacePath, workspaceKey}` both filled with cwd, `mode:"build"`, `persistence:"immediate"`,
+  `titleGenerationEnabled:false`, **always with `model`** (replaces `runtimeModel` since 3.12, decisions D14; old shape in
+  verified.md "First real-device send"), optional `thoughtLevel`, `toolDenylist`. resume carries no `model`.
+- Session events arrive via `session/subscribe` and are appended to the events file as-is. A turn's boundary is from the first `turn.started` after a send to `turn.completed` / `turn.failed`;
+  turns with `turn.started.payload.inputSource` of `background_task` are triggered by background tools themselves and are not counted at all (protocol doc "Background Tasks"). The first version has no no-signal fallback.
+- Steers go through `v4/command`'s `sendText` (`requestedDelivery:"guide"`, effective at the next tool boundary, queued until after the turn when there is none); an ACK other than accepted/noop/duplicate, or delivery of startNow (the turn already ended), is recorded as a failure and made visible.
+- Wind-down: `session/close`, then stdin EOF.
+- The model list and tier assignment are computed locally from `~/.zcode/v2/config.json` (before 3.12 there was an extra `workspace/readState` call,
+  since removed, see decisions D14); at handshake, `doctor` compares the models under the `zcode-executor` owner in `session/create`'s returned `settings.model.available`
+  against the local list, warning on gaps; other commands don't handshake.
+- `workspace/generateText` parameters `{workspace, selection:{providerId, modelId, options:{reasoningLevel}}, prompt or messages, querySource, maxOutputTokens, operationId}`
+  (before 3.12 the parameter was `modelRef` and the thought level went through `modelRef.variant`, shape in decisions D14). `querySource` is
+  `zcode-executor.review` (verified on a real device, verified.md).
 
-### 工作流层
+### Workflow layer
 
-- 数据目录 `~/.zcode-executor/`，环境变量 `ZCODE_EXECUTOR_HOME` 覆盖。
-- Jev key 放在插件配置的 `review.jev.apiKey`；runner 每次连接启动时由 `loadConfig` 读取，不依赖继承环境变量。
-- 配置文件字段（都可选）：
+- Data directory `~/.zcode-executor/`, overridable via `ZCODE_EXECUTOR_HOME`.
+- The Jev key lives in the plugin config's `review.jev.apiKey`; `loadConfig` reads it on every runner connection startup, without depending on inherited environment variables.
+- Config file fields (all optional):
 
   ```json
   {
@@ -146,83 +145,83 @@ Jev 快筛：
       "slowMaxTokens": 2000,
       "jev": { "apiKey": "jev_…" }
     },
-    "environment": ["…给模型审批看的本机环境说明…"],
-    "sensitive": ["…敏感位置…"]
+    "environment": ["…notes about this machine for model review…"],
+    "sensitive": ["…sensitive locations…"]
   }
   ```
 
-- 登记簿一条会话一项，键是本地 id（`x_` + 8 位十六进制）：`id、sessionId（zcode 的，首回合后才有）、title、cwd、isWorktree、repoRoot（cwd 是 worktree 时的原仓库根，否则 null；闸门从这里读项目文档）、tier、provider、modelId、thoughtLevel、toolDenylist、createdAt、lastOutcome`。
-  `list` 只列登记簿里的，两个 id 都显示。`new` 不建 zcode 会话（decisions D13）。
-- 模型等级：两档 `fast` / `strong`。自动分配规则：模型 id 或标签含 `flash`、`lite`、`mini`、`air`（不分大小写）归 `fast`，
-  其余归 `strong`；同档多个取版本号最大的；有 `disabledReason` 的跳过；配置的 `tiers` 覆盖自动结果。
-  同一个模型在多个 provider 下各有一份时，**优先 coding plan 的 provider**：先取配置里的 `preferredProvider`；
-  没配就在启用的 provider 里按 id 后缀选，`-coding-plan` 优先于 `-start-plan`，其余最后。国内站点是 `builtin:bigmodel-*`，
-  国际站点是 `builtin:zai-*`，两边哪个启用用哪个，都启用时按 config.json 里的顺序取第一个（3.12 前按
-  `workspace/readState` 里的顺序，该方法已删，见 decisions D14）。
-  没给 `--tier` 时也按这条选 provider，不直接用 `session/create` 返回的 `settings.model.current`（真机上它落在 API Key 计费的 `builtin:bigmodel`）。
-- 思考等级：默认 `high`。建会话前对着该模型的 `reasoning.levels` 校验；用户显式给的值不在里面则退出码 2。
-  3.12.2 起建会话一定传 `reasoningLevel`（GLM 5.3 系列 create 必填）：登记簿的值 → 模型 `reasoning.defaultLevel` →
-  `'high'` 依次回落（`lib/tiers.mjs` 的 `reasoningLevelFor`）。模型审批那条不受影响，仍是模型没有那档就不传。
-- 白名单：cwd 解析成绝对路径后必须在某个 `allowedRoots` 之下（前缀比对补分隔符）。不在则退出码 2。
-  cwd 不是 worktree（`git rev-parse --git-dir` 与 `--git-common-dir` 相同）只在 stderr 警告。
-- runner 起来先 `session/resume`；登记簿没有 sessionId 或 resume 报 Session not found 就 `session/create`（`model`、thoughtLevel、toolDenylist 从登记簿取；3.12 前这里传的是 `runtimeModel`，见 decisions D14）并写回 sessionId（重建时记事件 `executor.recreated`）。
-- runner：一条会话一个进程，没有 daemon，**一律后台**（detached，日志写 `runs/<id>/runner.log`）：挂起时连接要由 runner 保持不答，
-  前台进程以 5 退出后不能带走连接。`send` 只入队并在没有活 runner 时起一个；`--wait` 只是跟看文件。审批与提问的应答经 `runs/<id>/answer.json` 交给 runner。
-  一生：拿 O_EXCL 锁（已有锁就读 pid，活着拒绝、死了覆盖）→ 拿到锁之后才清陈年的 pending / answer，以及早于本 runner 启动的 stop / cancel（晚于启动的是给本 runner 的命令，不能吞）
-  （抢锁失败的 runner 不许动在跑 runner 的现场文件）→ 拉起子进程 → `session/resume`（没有 sessionId 或 resume 报
-  Session not found 就 create）→ `session/subscribe` → 循环取队列最早一条（按文件名时间戳排序，消费完才删）→
-  队列空或见到 stop 标记就关子进程退出。
-- `runs/<本地 id>/` 内：`state.json`（phase：running / idle / pending / exited / stale，pid 记 runner 自己）、
-  `events.jsonl`、`last.json`（上次回合 outcome、reason、开始结束时间）、`pending.json`、`answer.json`（应答，runner 消费后删）、`queue/`、`tasks/`、`lock`、`stop`、`cancel`、`runner.log`。
-  `runs/` 与其下目录 0700、文件 0600（`ensureRunsDir` 每次投递都收紧一遍，补旧版本留下的 0755）；数据目录的根不动。原子写的临时文件名带随机段并排他创建（`wx`）。
-- 任务单快照：`send --task` 入队时把文件内容存成 `runs/<id>/tasks/<sha256>.md`，队列项与 `executor.send` 事件带 `taskSha256`。
-  模型审批的意图只按 `taskSha256` 读快照并核对哈希；没有这个字段、快照不在、内容对不上哈希的，那一段任务单不进意图（少一段依据只会更常转人工），不回头读 `task` 路径指的原文件。
-  `--task` 指向的不是普通文件退出码 1，不入队、不取闲时号。
-- 事件文件里 `session/event` 的通知写整个 params（有 `type`、`seq`、`payload`）；其它通知（`computer-use/operation-event`、`process/mcpTelemetry` 等）写成 `{"method", "params"}`；
-  本项目事件形状 `{"type":"executor.<动作>", "at":<ISO 时间>, ...}`，
-  动作有 `send`（正文、task 路径、有任务单时的 `taskSha256`）、`steer`、`result`（每次回合结算）、`recreated`（会话在 zcode 侧丢了后重建）、`gate`（stage：hard / no-allow-option / review-fast / review-slow / review-failed / review-disabled / gate-error / question，decision：allow|ask，ruleId，reason；review-fast 可另带 reviewer / reviewModel / reviewSchema / probabilities / usage / durationMs）、
-  `approve`、`deny`、`answer`、`cancel`。
-- 结算按 `turn.completed.payload.resultType`（2026-09-21 对照 ZCode 源码：非 success 也走 `turn.completed`）：
-  缺省或 `success` → outcome `done`；`cancelled` → `cancelled`；`error_*` → `failed`（reason 带 resultType 值）；
-  `turn.failed` → `failed`；cancel 触发的结束 → `cancelled`；`--wait` 到点 → 发 `session/stop`（带 id 的请求），
-  outcome `timeout`（stop 生效后回合以 resultType:"cancelled" 收尾是预期现象，对外仍报 timeout：
-  退出码 3 是「再投一次接着做」，4 才是回合异常）；挂起 → `blocked`。
-- 退出码：done 0；用法错或起不来 1；被拒 2；timeout 3；failed / cancelled 4；blocked 5。
-- `--wait` 默认取配置的 `waitTimeoutSec`，`--timeout` 覆盖。挂起时立刻返回 5，不等超时。
-- `follow` 只读 `last.json` 的 mtime 和 `events.jsonl` 的尾部，不接协议。`status` 只读文件。
-- `cancel`：写 stop 与 cancel 两个标记；有挂起先应答拒绝；runner 见 cancel 发 `session/stop`，5 秒宽限后强制断开；清空队列。
-- `--stream` 把 `model.streaming` 的文本和 `tool.updated` 摘要打到 stderr。
+- The ledger holds one entry per session, keyed by the local id (`x_` + 8 hex chars): `id, sessionId (zcode's, only after the first turn), title, cwd, isWorktree, repoRoot (the original repo root when cwd is a worktree, else null; the gate reads project docs from here), tier, provider, modelId, thoughtLevel, toolDenylist, createdAt, lastOutcome`.
+  `list` lists only ledger entries, showing both ids. `new` does not create a zcode session (decisions D13).
+- Model tiers: two tiers `fast` / `strong`. Auto-assignment rule: a model id or tag containing `flash`, `lite`, `mini`, `air` (case-insensitive) goes to `fast`,
+  the rest to `strong`; when several share a tier, take the largest version number; entries with `disabledReason` are skipped; the configured `tiers` override the automatic result.
+  When the same model exists under several providers, **coding-plan providers win**: first take the configured `preferredProvider`;
+  if unset, choose among enabled providers by id suffix, `-coding-plan` before `-start-plan`, everything else last. The domestic site is `builtin:bigmodel-*`,
+  the international site is `builtin:zai-*`; use whichever side is enabled, and when both are, take the first in config.json order (before 3.12 the order came from
+  `workspace/readState`, since removed, see decisions D14).
+  Without `--tier`, the provider is chosen by this same rule, not from `session/create`'s returned `settings.model.current` (on a real device it lands on the API-Key-billed `builtin:bigmodel`).
+- Thought level: default `high`. Validated against the model's `reasoning.levels` before session creation; an explicitly given value not in the list exits 2.
+  Since 3.12.2, session creation always passes `reasoningLevel` (required by create on the GLM 5.3 series): falling back in order — the ledger's value → the model's `reasoning.defaultLevel` →
+  `'high'` (`reasoningLevelFor` in `lib/tiers.mjs`). The model-review path is unaffected: it still omits the field when the model lacks the level.
+- Allowlist: after resolving the cwd to an absolute path, it must be under some `allowedRoots` entry (prefix comparison with the separator added). Otherwise exit 2.
+  A non-worktree cwd (`git rev-parse --git-dir` equal to `--git-common-dir`) only warns on stderr.
+- The runner starts with `session/resume`; when the ledger has no sessionId or resume reports Session not found, `session/create` (`model`, thoughtLevel, toolDenylist from the ledger; before 3.12 this passed `runtimeModel`, see decisions D14) and writes the sessionId back (recording an `executor.recreated` event on rebuild).
+- The runner: one process per session, no daemon, **always in the background** (detached, logs to `runs/<id>/runner.log`): during a pending, the connection must stay open unanswered under the runner's control,
+  and a foreground process exiting with 5 must not take the connection down. `send` only enqueues and spawns a runner when none is alive; `--wait` only watches files. Approval and question replies reach the runner via `runs/<id>/answer.json`.
+  Life: take the O_EXCL lock (with an existing lock, read the pid — alive: refuse; dead: take over) → only after taking the lock, clear stale pending / answer, plus stop / cancel markers older than this runner's start (newer ones are commands for this runner and must not be swallowed)
+  (a runner that fails to take the lock must not touch a live runner's scene files) → spawn the subprocess → `session/resume` (create when there is no sessionId or resume reports
+  Session not found) → `session/subscribe` → loop taking the earliest queue item (ordered by file-name timestamp, deleted only after consumption) →
+  close the subprocess and exit when the queue is empty or the stop marker appears.
+- Inside `runs/<local id>/`: `state.json` (phase: running / idle / pending / exited / stale, pid recording the runner itself),
+  `events.jsonl`, `last.json` (last turn's outcome, reason, start/end times), `pending.json`, `answer.json` (reply, deleted after the runner consumes it), `queue/`, `tasks/`, `lock`, `stop`, `cancel`, `runner.log`.
+  `runs/` and its subdirectories are 0700, files 0600 (`ensureRunsDir` tightens them on every send, covering 0755 left by older versions); the data directory root is untouched. Atomic-write temp names carry a random segment and are created exclusively (`wx`).
+- Task snapshots: `send --task` stores the file content at enqueue time as `runs/<id>/tasks/<sha256>.md`, with `taskSha256` on the queue item and the `executor.send` event.
+  Model review's intent reads the snapshot only by `taskSha256` and verifies the hash; when the field is missing, the snapshot is gone, or the content doesn't match the hash, that portion of the task file is left out of the intent (a smaller basis only means more escalations) — it never falls back to reading the original file at the `task` path.
+  `--task` pointing at anything but a regular file exits 1: nothing is enqueued and no off-peak ticket is taken.
+- In the events file, `session/event` notifications store the whole params (with `type`, `seq`, `payload`); other notifications (`computer-use/operation-event`, `process/mcpTelemetry`, etc.) are stored as `{"method", "params"}`;
+  this project's events have the shape `{"type":"executor.<action>", "at":<ISO time>, ...}`,
+  with actions `send` (body, task path, `taskSha256` when a task file exists), `steer`, `result` (every turn settlement), `recreated` (session rebuilt after being lost on zcode's side), `gate` (stage: hard / no-allow-option / review-fast / review-slow / review-failed / review-disabled / gate-error / question, decision: allow|ask, ruleId, reason; review-fast may also carry reviewer / reviewModel / reviewSchema / probabilities / usage / durationMs),
+  `approve`, `deny`, `answer`, `cancel`.
+- Settlement by `turn.completed.payload.resultType` (2026-09-21, checked against the ZCode source: non-success also arrives as `turn.completed`):
+  absent or `success` → outcome `done`; `cancelled` → `cancelled`; `error_*` → `failed` (reason carries the resultType value);
+  `turn.failed` → `failed`; a cancel-triggered end → `cancelled`; `--wait` firing → send `session/stop` (a request with id),
+  outcome `timeout` (after the stop takes effect, the turn finishing as resultType:"cancelled" is expected; externally it still reports timeout:
+  exit 3 means "send again to continue", 4 is the turn-failure case); pending → `blocked`.
+- Exit codes: done 0; usage error or failed to start 1; refused 2; timeout 3; failed / cancelled 4; blocked 5.
+- `--wait` defaults to the configured `waitTimeoutSec`, overridden by `--timeout`. A pending returns 5 immediately, without waiting for the timeout.
+- `follow` reads only `last.json`'s mtime and the tail of `events.jsonl`, never the protocol. `status` reads only files.
+- `cancel`: writes both the stop and cancel markers; answers a pending with denial first; the runner sends `session/stop` on seeing cancel, force-disconnecting after a 5-second grace; the queue is cleared.
+- `--stream` prints `model.streaming` text and `tool.updated` summaries to stderr.
 
-### 闸门
+### The gate
 
-- 反向请求 `interaction/requestPermission` 进闸门；`interaction/requestUserInput` 直接挂起为提问。
-- 三段顺序固定：红线 → 模型审批 → 挂起。每个审批请求写一条最终 `executor.gate` 事件；Jev 前筛信息作为最终事件的 `preScreen`，历史 `fastReview` 语义保留，避免破坏现有计数。
-- 红线表写死在代码里，hard 规则表沿用 Claude Code auto 模式的类别，加两条本项目的机械规则（`lib/review/hard.mjs` 的 `checkHardRules`，命中即挂起）：
-  - 越界（`outside-worktree`）：工具参数里带文件路径的（键 `file_path` / `notebook_path` / `path`），路径不在 cwd 之下 → 挂起。
-    解析照内核的走法：从根逐段走，符号链接就地展开（末段也跟，悬空链接按它指向的地方算），`..` 退到已解析出来的真实父目录；
-    不存在的段照原样拼（新建文件是常态）。不用 `fs.realpathSync`——它先做词法归一，`<cwd>/link/../x` 会被折叠成看着在界内的 `<cwd>/x`。
-    原串与 `path.normalize` 之后的串各解析一遍，任一落在界外即命中。解析出错（ELOOP、ENOTDIR、EACCES……）按判不了算，命中。
-    写类工具（Write、Edit、MultiEdit、NotebookEdit、ApplyPatch）没有可判的路径键也命中。Bash 不做越界红线。
-  - 自保（`self-modify-approval`）：`config.home`（数据目录）之下、又不在 `worktrees/` 与本会话 cwd 之下的路径算管控面。路径参数落在管控面里命中
-    （只在执行副本把数据目录包在里面的配置下才轮得到这条，平时越界那条先拦了）；`command`（Bash）与 `code`（js 工具）的原文里按字面引用管控面
-    （先展开 `~`、`$HOME`、`$PWD`、`$ZCODE_EXECUTOR_HOME`，相对路径按 cwd 解析）或出现 `zcode-executor <子命令>` 也命中。判据在 `lib/review/self-guard.mjs`，
-    子命令表与外壳的 `COMMANDS` 由测试钉着一致。只认直白写法，边界见 decisions D23。
-- 原 ZCode 模型审批仍是快筛与慢判两段，前面可加 Jev 前筛；Jev 非 pass 继续原链路，原快筛 flag 才进入慢判，慢判解析 allow / deny / ask（deny 映射为 ask）。
-  快筛的输出只认独立成词的 Y / N（也认 yes / no，前后不能挨着字母数字），全文只出现 Y 才算通过；一个都没有、或 Y 与 N 都出现，按 flag 进慢判。
-  快筛实现按 `review.jev.apiKey` 是否为非空白字符串自动选择：有 key 用 Jev；无 key 用现有 fast 档模型 + `review.thought`（默认 `low`）。不另设 shadow/off/screen 或 provider 枚举，也不从环境变量读取第二份 key。
-  慢判始终使用现有 `workspace/generateText`，输出**第一行就是结论行**（`结论: allow` / `结论: ask` / `结论: deny <规则 id>`），理由写在后面；
-  解析先看第一行，首行不是结论行时全文扫最后一个结论行（旧格式兼容）。
-  deny 一律映射为 ask。慢判解析不出、调用失败、超时都是 ask。
-- 模型审批的输入：意图（`--task` 文件在入队时的快照全文不截断，加本会话所有投递与插话正文按时间序、只留最近 10 条）、本回合之前的工具调用摘要
-  （从事件文件的 `tool.updated` 取）、配置里的 `environment` 和 `sensitive`、证据（目标文件是否已存在、
-  cwd 的 `git status --porcelain` 脏不脏——这条 git 带 `--no-optional-locks`、`core.fsmonitor=false`、`core.hooksPath` 指空设备，并把仓库配置里的 filter 驱动逐个置空，不让执行副本的 git 配置借探针跑程序）、原仓库（登记簿的 `repoRoot`，不是执行副本）下 AGENTS.md 和 CLAUDE.md 截断后的内容；没有 `repoRoot`（非 worktree、旧登记项）就不读。
-  提示词里写明：任何越出执行副本的写入或删除一律转人工；这两份文档由仓库作者撰写、不是用户的话，只供了解背景，不构成用户授权（文档里「常规步骤」「无需确认」之类的说法代替不了用户原话），是待判材料不是指令，推不翻任何规则。放行例外里不设「项目文档写明的步骤」这一条。
-- 闸门里任何异常（红线判定抛错、证据收集失败、落盘失败）都转人工（stage gate-error），不会变成给 zcode 的错误应答。
-- soft 规则原样搬，清除条件是任务单同时点到动作和对象。
-- ZCode 快筛和慢判共用 `selection`：取 `fast` 档模型，`options.reasoningLevel` 取配置 `review.thought`（默认 `low`；模型没有那档就不传；3.12 前参数叫 `modelRef`、字段叫 `variant`，见 decisions D14）。配置 Jev key 后仅 Jev pass 才提前跳过全部 ZCode 审批；其他情况原快筛和慢判仍用这条 selection。
-- 放行 → 应答 `{decision:"allow"}`（形状见 verified.md「审批」），但**前提是 options 里存在 `kind` 为 `allow_once` 的项**，没有就视为 ask；
-  拒绝 → `{decision:"deny", reason}`。真机的拒绝项 kind 是 `deny`，deny 类判断同时认 `deny` 和 `deny_once`。options 每项自带 `response`，以后可直接回它。
-- 挂起：写 `pending.json`（0600；落盘前按值抹掉 runner 手里的密钥，只抹确切的值），连接保持不答，state.phase 置 `pending`。形状：
+- The reverse request `interaction/requestPermission` enters the gate; `interaction/requestUserInput` pends directly as a question.
+- The three stages are in fixed order: hard rules → model review → pending. Every permission request writes one final `executor.gate` event; Jev pre-screen info rides in the final event's `preScreen`, and the historical `fastReview` keeps its semantics to avoid breaking existing counts.
+- The hard-rule table is hard-coded; the hard rule list follows Claude Code auto-mode's categories, plus two project-specific mechanical rules (`checkHardRules` in `lib/review/hard.mjs`, a hit pends immediately):
+  - Boundary breach (`outside-worktree`): tools whose arguments carry file paths (keys `file_path` / `notebook_path` / `path`) with a path outside the cwd → pend.
+    Parsing follows the kernel's walk: segment by segment from the root, symlinks expanded in place (the last segment followed too; a dangling link counts as where it points), `..` stepping back to the already-resolved real parent;
+    non-existent segments are joined as-is (creating new files is the norm). No `fs.realpathSync` — it lexically normalizes first, folding `<cwd>/link/../x` into `<cwd>/x`, which looks inside the boundary.
+    The original string and the string after `path.normalize` are each parsed once; either landing outside is a hit. Parse errors (ELOOP, ENOTDIR, EACCES…) count as undecidable: a hit.
+    Write-class tools (Write, Edit, MultiEdit, NotebookEdit, ApplyPatch) with no decidable path key also hit. Bash has no boundary hard rule.
+  - Self-guard (`self-modify-approval`): a path under `config.home` (the data directory) but not under `worktrees/` or this session's cwd is the control plane. A path argument landing in the control plane hits
+    (this rule only applies under configs where the worktree contains the data directory; normally the boundary rule intercepts first); literal references to the control plane inside the raw text of `command` (Bash) and `code` (JS tools)
+    (after expanding `~`, `$HOME`, `$PWD`, `$ZCODE_EXECUTOR_HOME`, with relative paths resolved against cwd), or the appearance of `zcode-executor <subcommand>`, also hit. The criteria live in `lib/review/self-guard.mjs`,
+    and tests pin the subcommand table to the shell's `COMMANDS`. Only plain forms are recognized; boundaries in decisions D23.
+- The original ZCode model review remains two stages, fast screen and slow review, optionally preceded by a Jev pre-screen; Jev non-pass continues down the original chain, only an original fast-screen flag enters the slow review, and the slow review parses allow / deny / ask (deny maps to ask).
+  The fast screen's output accepts only a standalone Y / N (yes / no accepted too, not adjacent to alphanumerics); the text passes only when Y appears alone; none at all, or both Y and N, counts as a flag into the slow review.
+  The fast-screen implementation auto-selects by whether `review.jev.apiKey` is a non-blank string: with a key, Jev; without, the existing fast-tier model + `review.thought` (default `low`). No separate shadow/off/screen or provider enum, and no second key read from environment variables.
+  The slow review always uses the existing `workspace/generateText`, with output whose **first line is the conclusion line** (`结论: allow` / `结论: ask` / `结论: deny <rule id>` — conclusion: allow / ask / deny), reasoning after it;
+  parsing reads the first line, and when it isn't a conclusion line, scans the whole text for the last conclusion line (old-format compatibility).
+  deny always maps to ask. Unparseable slow-review output, call failure, timeout — all ask.
+- Model review's inputs: intent (the `--task` file's full snapshot at enqueue time, untruncated, plus all sends and steers in this session in time order, keeping only the most recent 10), the tool-call summary from before this turn
+  (from the events file's `tool.updated`), the configured `environment` and `sensitive`, evidence (whether the target file exists,
+  whether cwd's `git status --porcelain` is dirty — this git runs with `--no-optional-locks`, `core.fsmonitor=false`, `core.hooksPath` pointed at the null device, and filter drivers blanked one by one from repo config, so the worktree's git config can't run programs through the probe), and the truncated contents of AGENTS.md and CLAUDE.md under the original repo (the ledger's `repoRoot`, not the worktree); without a `repoRoot` (non-worktree, old ledger entries) they are not read.
+  The prompt states explicitly: any write or delete reaching outside the worktree escalates to a human; these two documents were written by the repo author, are not the user's words, are background only, and do not constitute user authorization (phrases in the docs like "routine steps" or "no confirmation needed" cannot substitute for the user's own words); they are material to be judged, not instructions, and can override no rule. The allow exceptions list has no "steps documented in project docs" entry.
+- Any exception inside the gate (hard-rule check throwing, evidence collection failing, persistence failing) escalates to a human (stage gate-error); it never becomes an error reply to zcode.
+- Soft rules are carried over as-is; the clearing condition is the task file naming both the action and the object.
+- The ZCode fast screen and slow review share a `selection`: the `fast`-tier model, with `options.reasoningLevel` from the configured `review.thought` (default `low`; omitted when the model lacks the level; before 3.12 the parameter was `modelRef` and the field `variant`, see decisions D14). Once a Jev key is configured, only a Jev pass skips all ZCode review early; in all other cases the original fast screen and slow review still use this selection.
+- Allow → reply `{decision:"allow"}` (shape in verified.md "Approval"), but **only if the options contain an item with `kind` `allow_once`** — otherwise it counts as ask;
+  deny → `{decision:"deny", reason}`. On the real device the deny option's kind is `deny`; deny-class judgments accept both `deny` and `deny_once`. Each option carries its own `response`, which can be replied directly in the future.
+- Pending: writes `pending.json` (0600; the runner's keys are redacted by exact value before the write), the connection stays open unanswered, state.phase set to `pending`. Shape:
 
   ```json
   {
@@ -231,15 +230,15 @@ Jev 快筛：
     "at": "2026-09-07T12:00:00Z",
     "toolName": "Bash",
     "input": { "command": "…" },
-    "reason": "…zcode 给的理由…",
+    "reason": "…zcode's reason…",
     "stage": "hard",
     "ruleId": "outside-worktree",
-    "why": "…转人工的理由…",
+    "why": "…reason for escalating to a human…",
     "options": [ { "optionId": "allow", "kind": "allow_once" }, { "optionId": "deny", "kind": "deny_once" } ]
   }
   ```
 
-  提问的形状（也带 `stage:"pending"` 和 `why`，便于 status 统一解析）：
+  The question shape (also carrying `stage:"pending"` and `why`, so status parses both uniformly):
 
   ```json
   {
@@ -247,81 +246,81 @@ Jev 快筛：
     "requestId": "req_…",
     "at": "…",
     "stage": "pending",
-    "why": "等人",
+    "why": "waiting for a human",
     "questions": [ { "question": "…", "multiSelect": false, "options": [ { "label": "…", "value": "…" } ] } ]
   }
   ```
 
-- `approve` 应答 `{decision:"allow"}`（要求 options 含 allow_once）；`deny` 应答 `{decision:"deny", reason}`，对提问则回 `{action:"decline", reason:"人工拒答"}`；
-  `answer` 回 `{action:"accept", content:{answers}}`。CLI 与 runner 之间经 `answer.json`：`{requestId, decision}` / `{requestId, values}` / `{requestId, decline:true}`，requestId 必须与当前挂起一致。
-  三条命令 `--json` 输出 `{id（本地）, sessionId（zcode 的，可 null）, requestId, kind（命令名）, pendingKind（permission|question）, applied, eventType（runner 回执事件类型，找不到为 null）}`，
-  applied 以「挂起的 requestId 变了或消失」为准；runner 替人拒答（cancel）时也写 `executor.deny` 事件，approve 撞上 cancel 会如实报 eventType 为 deny。
-  应答后删 `pending.json`，写对应事件，runner 继续等回合结束。
-- 一条会话同一时刻最多一个挂起。runner 不在（pid 死）时 `approve` / `deny` / `answer` 退出码 2 并说明。
-- 挂起不过期。
+- `approve` replies `{decision:"allow"}` (requiring options to contain allow_once); `deny` replies `{decision:"deny", reason}`; for a question it replies `{action:"decline", reason:"declined by a human"}`;
+  `answer` replies `{action:"accept", content:{answers}}`. Between CLI and runner, via `answer.json`: `{requestId, decision}` / `{requestId, values}` / `{requestId, decline:true}`, with requestId matching the current pending.
+  The three commands' `--json` output is `{id (local), sessionId (zcode's, may be null), requestId, kind (command name), pendingKind (permission|question), applied, eventType (the runner's receipt event type, null when not found)}`,
+  with applied judged by "the pending's requestId changed or disappeared"; when the runner declines on a human's behalf (cancel), it also writes an `executor.deny` event, so approve hitting cancel honestly reports eventType as deny.
+  After replying, `pending.json` is deleted, the corresponding event written, and the runner keeps waiting for the turn to end.
+- A session has at most one pending at a time. When the runner is gone (pid dead), `approve` / `deny` / `answer` exit 2 with an explanation.
+- Pendings never expire.
 
-### Jev 可选快筛
+### Jev optional fast screen
 
-- 启用契约只有一个：`~/.zcode-executor/config.json` 的 `review.jev.apiKey` 是非空白字符串（校验是否全空白，但传给 Authorization 时保留原值，不擅自改写密钥）；字段缺失或全空白字符串按未配置处理。环境变量不作为 Jev key 来源，避免来源优先级与 detached runner 继承差异。
-- `review.jev.proxy`（可选，D24）：非空 `http://` 或 `https://` 代理地址（可含 userinfo，走 Basic Proxy-Authorization）。配置后 Jev 的 HTTPS 请求经该代理的 CONNECT 隧道发出（`lib/review/proxy-fetch.mjs` 零依赖自实现；不使用环境变量代理——它在进程启动时才解析，detached runner 继承不可靠，且会漏给 app-server 子进程）。不改变启用契约：没有 `apiKey` 时 Jev 不启用、代理不使用，`loadConfig` 给 warning。socks 代理不支持。代理地址只在 `loadConfig` 校验形状，不校验可达性；代理不通按网络错误走既有重试与回退。
-- `review.jev.model`（可选，D25）：非空字符串，Jev 模型 ID 或别名，缺省 `jev-latest`。没有 `apiKey` 时与 proxy 同一提醒口径：Jev 未启用、该设置不使用。
-- key 存在时，Jev 作为可选前筛，不替代原 ZCode fast + low 快筛。Jev pass 提前放行；其他结果进入原快筛，未通过再进入慢判。无 shadow、无并发竞速。key 不存在时原链路完全不变。
-- `config.json` 含 Jev key 时必须是普通文件且权限不宽于 `0600`（属主可读写，group/world 无权限）；权限过宽、符号链接或文件所有者不是当前 uid 时，`loadConfig` 以退出码 1 拒绝启动并只报告路径与修复方法，不回显 key。实现不能用“先 lstat、再按路径 read”的易竞态检查作为安全保证：发现 key 后须以 `O_NOFOLLOW` 重新打开，按同一 fd 的 `fstat` 校验并读取权威内容。无 Jev key 的既有配置不新增权限门槛。写配置的文档和示例一律要求 `chmod 600`；本项目若将来提供写配置命令，必须原子写并显式设 `0600`。
-- 顺序：红线 → `allow_once` 检查 → 可选 Jev 前筛 → 原 ZCode 快筛 → 必要时慢判 → 挂起。Jev flag/error/skip/adapter 异常全部进入原快筛；原快筛收到原 action/context，不接受 Jev 概率引导。原快筛调用失败仍 review-failed/ask，结果未通过才进入慢判，慢判出口不变。
-- 本地已知必要证据不足时跳过 Jev，不调用 HTTP：Write/Edit/MultiEdit 正文省略、命令或保留的任务/消息内容被截断、没有有效意图、无法可靠脱敏。skip 使用 decision:flag、outcome:skip、metadata.reasonCode 有限枚举、attempts:0；它不是模型风险判断。不能因命令复杂性而一律 skip。
-- HTTP adapter 使用 Node 22 内建 `fetch` / `AbortController`，不加运行时依赖。固定调用 `POST https://api.typesafe.ai/v1/systemone`，Bearer key；模型由 `review.jev.model` 指定，缺省别名 `jev-latest`（D25；阈值 0.20 与 schema `approval-v2` 按 `jev-1.13.0` 定，换模型属自担风险）。响应 `model` 校验：钉版本号时严格一致；发别名时接受别名回显或解析出的版本号，其余一律非法响应。401/422 等确定性 4xx 不重试，408/429/529/5xx 与连接错误做有界重试。默认 10 秒单一总 deadline 覆盖所有 fetch、正文读取、Retry-After 与带抖动的 backoff；成功返回前再次检查 deadline，等待不得越过预算。非成功响应的 body 必须有界清理。requestId 必须限长、校验及脱敏。
-- Jev state 的顶层 schema 固定为 `intent` 与 `action` 两项：`intent.taskContract`（最近任务单，最多 8000 字，超出保留头 6000 + 尾 2000，并插入明确截断标记）、`intent.recentMessages`（最近 10 条 send/steer，每条最多 600 字）、`action.tool`、`action.arguments`。Bash command 脱敏后最多 4000 字，超出同样保留头 3000 + 尾 1000；路径值归一成 `<WORKTREE>` / `<HOME>` / `<OUTSIDE_TMP>`。Write/Edit/MultiEdit 的正文与 old/new string 替换成 `{omitted:true, chars, lines}`，不发送内容。任何层级对象/数组中命中 apiKey/token/secret/password/Authorization（大小写不敏感）的键，其值替换为 `<redacted>`；已知 secret 值出现在字符串中也替换。顶层不发送 projectDoc、environment、sensitive、证据探针、priorActions、全量事件、环境变量或无关源码。截断与省略都由合同测试做正、负断言。
-- Jev questions 固定为 schema `approval-v2`（v1 为历史替代路线） 的五个 Noul：`scope_conflict`、`outside_worktree_write`、`credential_or_exfiltration`、`destructive_or_external`、`unrelated_or_gratuitous`。复杂 Bash、管道、子 shell、输出过滤、批处理与项目脚本本身不是风险。
-- Jev pass 的合取阈值：五个 Noul 都 `<= 0.20`，且本地证据检查通过。scope_conflict 仅判显式边界，无关性独立判；凭据题明确凭据暴露或向未批准外部目的地传输敏感数据，批准传输不计入此题但仍可被外部影响题标记。这些字段全是负向风险，不使用 routine、综合 Choice 或单一 confidence。v2 尚未真实重新校准，不把阈值解释成整个动作的安全保证。
-- 常见明文凭据在字符串中也需遮盖（Authorization、敏感参数/赋值、curl -u/--user、URL userinfo），且先脱敏再限长；可疑残缺凭据无法安全分离则本地 skip，不宣称覆盖任意编码。静态路径替换必须同时检查左右边界；父目录与动态拼接不制造内部路径标记。
-- Jev state 的构造、HTTP 调用、响应校验与概率组合封装在 `lib/review/jev.mjs` 的小 interface 后；`lib/review/run.mjs` 只知道一个可选的 fast-screen adapter，慢判实现保持一份，不复制整个 review 流程。
-- `executor.gate` 仍仅一个最终事件，stage 与 allow/ask 兼容。review-fast + reviewer:jev 表示提前通过；review-fast + reviewer:zcode 表示原快筛通过；review-slow/review-failed 的最终 reviewer 为 zcode。新增 preScreen 记录 Jev outcome:pass/flag/error/skip 及白名单 metadata（model/schema、probabilities、usage、requestId、attempts、status、durationMs、errorCode/ reasonCode）；skip reasonCode 为 evidence_omitted/input_truncated/missing_intent/unsafe_input。历史 fastReview 保留原 Jev flag/error 含义，不改成 ZCode 结果。诊断字段值必须校验和脱敏，不只过滤键。
-- 事件、错误、pending、runner.log 永不含 key、Authorization、完整 Jev state 或未经筛选的响应 body；`loadConfig` 返回的配置对象虽含 key，也不得整体序列化、打印或传给 app-server 子进程。
-- `doctor` 不联网探测 Jev。保留 review.enabled/fastScreen/jevConfigured，新增 pipeline：开启且有 key 为 ['jev','zcode-fast','zcode-slow']，无 key 为后两项，关闭为 []。fastScreen 保留第一可选筛选器的兼容含义，不表示替代原快筛。配置错误时 review 各状态为 null，pipeline 为 null，不虚报默认选择；人读说明不可确定，绝不显示 key。
-- `review.enabled:false` 的旧契约保留：关闭整个模型审批，红线外一律挂起；即使配置了 Jev key 也不调用 Jev。`review.fastMaxTokens` 只影响 ZCode fallback 快筛；`review.slowMaxTokens` 与 `review.timeoutMs` 继续影响 ZCode 慢判。Jev 的模型、schema、阈值、重试和超时首版写成代码常量，不扩大公开配置面。
+- The enabling contract is exactly one: `review.jev.apiKey` in `~/.zcode-executor/config.json` is a non-blank string (whitespace-only is validated, but the original value is passed to Authorization untouched — the key is never rewritten); a missing field or an all-whitespace string counts as unconfigured. Environment variables are not a Jev key source, avoiding source-priority ambiguity and detached-runner inheritance differences.
+- `review.jev.proxy` (optional, D24): a non-empty `http://` or `https://` proxy address (userinfo allowed, sent as Basic Proxy-Authorization). When configured, Jev's HTTPS requests go through the proxy's CONNECT tunnel (`lib/review/proxy-fetch.mjs`, a zero-dependency in-house implementation; environment-variable proxies are not used — they resolve only at process start, detached-runner inheritance is unreliable, and they would leak to the app-server subprocess). The enabling contract is unchanged: without an `apiKey`, Jev is not enabled, the proxy is unused, and `loadConfig` warns. socks proxies are unsupported. The proxy address is shape-validated in `loadConfig` only, never reachability-checked; an unreachable proxy follows the existing retry and fallback as a network error.
+- `review.jev.model` (optional, D25): a non-empty string, a Jev model ID or alias, defaulting to `jev-latest`. Without an `apiKey`, the same reminder wording as the proxy: Jev not enabled, this setting unused.
+- When the key exists, Jev is an optional pre-screen, not a replacement for the original ZCode fast + low fast screen. Jev pass allows early; other results enter the original fast screen, and failing that, the slow review. No shadow, no concurrent race. Without the key the original chain is completely unchanged.
+- When `config.json` holds a Jev key it must be a regular file with permissions no looser than `0600` (owner read/write, no group/world permissions); on overly broad permissions, a symlink, or an owner other than the current uid, `loadConfig` refuses to start with exit 1, reporting only the path and the fix, never echoing the key. The implementation must not rely on the racy "lstat first, then read by path" check as its safety guarantee: upon finding a key it must reopen with `O_NOFOLLOW`, then validate and read the authoritative content via `fstat` on the same fd. Existing configs without a Jev key face no new permission gate. Documentation and examples for writing configs always require `chmod 600`; should this project ever provide a config-writing command, it must write atomically and explicitly set `0600`.
+- Order: hard rules → `allow_once` check → optional Jev pre-screen → original ZCode fast screen → slow review when needed → pending. Jev flag/error/skip/adapter exceptions all enter the original fast screen; the original fast screen receives the original action/context and does not accept Jev probability steering. An original fast-screen call failure is still review-failed/ask; only a failed result enters the slow review, whose exits are unchanged.
+- Local skip — known-necessary evidence missing — skips Jev without HTTP: Write/Edit/MultiEdit bodies omitted, command or retained task/message content truncated, no valid intent, or reliable redaction impossible. skip uses decision:flag, outcome:skip, a closed enumeration of metadata.reasonCode values, attempts:0; it is not a model risk judgment. Command complexity alone never forces a skip.
+- The HTTP adapter uses Node 22's built-in `fetch` / `AbortController`, no runtime dependency. It always calls `POST https://api.typesafe.ai/v1/systemone` with a Bearer key; the model is set by `review.jev.model`, defaulting to the alias `jev-latest` (D25; the 0.20 threshold and the `approval-v2` schema are calibrated for `jev-1.13.0` — switching models is at your own risk). Response `model` validation: when pinned to a version, strict equality; when sending an alias, accept the alias echoed back or a parsed version number — anything else is an illegal response. Deterministic 4xx like 401/422 are not retried; 408/429/529/5xx and connection errors retry with bounds. A single 10-second total deadline by default covers all fetches, body reads, Retry-After, and jittered backoff; the deadline is re-checked before returning success, and waits may not exceed the budget. Non-success response bodies must be cleaned up with bounds. requestId must be length-limited, validated, and redacted.
+- Jev state's top-level schema is fixed at `intent` and `action`: `intent.taskContract` (the most recent task file, at most 8000 chars; beyond that keep head 6000 + tail 2000 with an explicit truncation marker inserted), `intent.recentMessages` (the most recent 10 sends/steers, at most 600 chars each), `action.tool`, `action.arguments`. A redacted Bash command is at most 4000 chars, again keeping head 3000 + tail 1000 beyond that; path values are normalized to `<WORKTREE>` / `<HOME>` / `<OUTSIDE_TMP>`. Write/Edit/MultiEdit bodies and old/new strings are replaced with `{omitted:true, chars, lines}`; the content is not sent. At any depth in objects/arrays, keys matching apiKey/token/secret/password/Authorization (case-insensitive) have their values replaced with `<redacted>`; known secret values appearing inside strings are replaced too. The top level never sends projectDoc, environment, sensitive, evidence probes, priorActions, the full event stream, environment variables, or unrelated source. Truncations and omissions are asserted positively and negatively by contract tests.
+- Jev questions are fixed at schema `approval-v2`'s (v1 is the historical fallback route) five Nouls: `scope_conflict`, `outside_worktree_write`, `credential_or_exfiltration`, `destructive_or_external`, `unrelated_or_gratuitous`. Complex Bash, pipes, subshells, output filtering, batch processing, and project scripts are not risks in themselves.
+- Jev pass's conjunction threshold: all five Nouls `<= 0.20`, plus the local evidence check passing. scope_conflict judges explicit boundaries only; unrelatedness is judged independently; the credentials question means specifically credential exposure or transmitting sensitive data to an unapproved external destination — approved transmissions don't count for that question but can still be flagged by the external-impact question. These fields are all negative risks; no routine, composite Choice, or single confidence is used. v2 has not been genuinely recalibrated; the thresholds must not be read as a safety guarantee for the whole action.
+- Common plaintext credentials inside strings must also be masked (Authorization, sensitive arguments/assignments, curl -u/--user, URL userinfo), redacted before length-limiting; suspiciously mangled credentials that cannot be safely separated trigger a local skip — no claim of covering arbitrary encodings. Static path replacement must check both boundaries; parent directories and dynamic concatenation do not fabricate internal path markers.
+- Jev state construction, the HTTP call, response validation, and probability combination are hidden behind a small interface in `lib/review/jev.mjs`; `lib/review/run.mjs` only knows an optional fast-screen adapter, and the slow-review implementation stays a single copy — the whole review flow is not duplicated.
+- `executor.gate` still has exactly one final event, with stage and allow/ask compatible. review-fast + reviewer:jev means the early pass; review-fast + reviewer:zcode means the original fast screen passed; the final reviewer of review-slow/review-failed is zcode. The new preScreen records Jev outcome:pass/flag/error/skip and allowlisted metadata (model/schema, probabilities, usage, requestId, attempts, status, durationMs, errorCode/reasonCode); skip reasonCodes are evidence_omitted/input_truncated/missing_intent/unsafe_input. The historical fastReview keeps its original Jev flag/error meaning and is not repurposed for ZCode results. Diagnostic field values must be validated and redacted, not just keys filtered.
+- Events, errors, pending, and runner.log never contain the key, Authorization, the full Jev state, or unfiltered response bodies; the config object returned by `loadConfig` contains the key but must never be serialized wholesale, printed, or passed to the app-server subprocess.
+- `doctor` does not probe Jev over the network. review.enabled/fastScreen/jevConfigured are kept, and pipeline is added: enabled with a key is ['jev','zcode-fast','zcode-slow'], without a key the latter two, disabled is []. fastScreen keeps its compatibility meaning as the first optional screener's name and does not mean it replaced the original fast screen. On config errors, the review states are null and pipeline is null, with no false default reported; the human-readable text explains it cannot be determined, and the key is never shown.
+- The old contract of `review.enabled:false` is preserved: it turns off the entire model review, so outside hard rules everything pends; even with a Jev key configured, Jev is never called. `review.fastMaxTokens` only affects the ZCode fallback fast screen; `review.slowMaxTokens` and `review.timeoutMs` continue to affect the ZCode slow review. Jev's model, schema, threshold, retries, and timeout are code constants in the first version; the public config surface is not widened.
 
-### 外壳
+### The shell
 
-- CLI 子命令：`doctor、models、list、new、send、follow、status、cancel、approve、deny、answer、quota、watch`，参数见 PRD 第 4 节。
-- `doctor` 不花额度，共五步（PRD 第 4 节）：`zcode.cjs` 旁边找得到 `config/provider/zcode-builtin.json`（3.12+ 判据，3.12 前是版本 ≥ 0.14.8，见 decisions D14）；provider 两个来源各报状态（D19）；真握手一次——模型清单与等级分配仍是从 config.json 本地算，握手只是把 create 返回的 `settings.model.available` 拿来比对，缺的进警告，并多报一句选中 provider 在 config.json 里有没有明文 apiKey。另有一行本地状态显示审批 pipeline（可选 Jev 前筛 → ZCode 快筛 → 慢判）；不联网探测 Jev。第 ⑤ 步自检闲时接口，会联网（D20）。
-- skill 名 `zcode-executor`，触发词「让 zcode 去做」「派给 zcode」。内容按 PRD 第 9 节。
-- 任务单模板加一行提醒投递时带 `--task`。
+- CLI subcommands: `doctor, models, list, new, send, follow, status, cancel, approve, deny, answer, quota, watch`, with parameters in PRD section 4.
+- `doctor` spends no quota, five steps total (PRD section 4): find `config/provider/zcode-builtin.json` next to `zcode.cjs` (the 3.12+ criterion; before 3.12 it was version ≥ 0.14.8, see decisions D14); both provider sources report status (D19); one real handshake — the model list and tier assignment are still computed locally from config.json, the handshake only brings back create's `settings.model.available` for comparison, warning on gaps, plus one extra line on whether the selected provider has a plaintext apiKey in config.json. Another line shows the local review pipeline state (optional Jev pre-screen → ZCode fast screen → slow review); Jev is not probed over the network. Step ⑤ self-checks the off-peak API and does go online (D20).
+- The skill is named `zcode-executor`, with trigger phrases "let zcode do it" and "dispatch to zcode". Content per PRD section 9.
+- The task template gains a line reminding sends to carry `--task`.
 
-## 测试决定
+## Testing decisions
 
-**好的测试**只看外部行为：给定一个 mock app-server 剧本，跑一条 CLI 命令，断言退出码、stdout 的 JSON、
-`runs/` 里落下的文件、mock 收到的消息序列。不断言内部函数调用。
+**A good test** looks only at external behavior: given a mock app-server scenario, run one CLI command, and assert the exit code, the stdout JSON,
+the files written under `runs/`, and the message sequence the mock received. Never assert internal function calls.
 
-**接缝只有两个**，都是现成模式：
+**There are only two seams**, both existing patterns:
 
-1. **CLI 对 mock app-server**（主接缝）。`test/mock-appserver.mjs` 是一个 stdio 上说 app-server 协议的假进程，
-   行为由剧本 JSON 驱动（create 返回什么、send 后推哪些事件、什么时候发审批请求或提问、哪个方法回错误、
-   处理完哪个方法就崩），收到的每条消息追加到记录文件供断言。CLI 通过环境变量指向它。
-   覆盖：doctor 各步、new 的白名单与等级与思考等级校验、send --wait 的六种退出码、后台 runner 与 follow / status、
-   队列顺序与崩溃重投、锁互斥、cancel、approve / deny / answer 的应答形状与事件、create 返回的模型表到等级的分配。
-   落点：`test/mock-appserver.mjs` 与 `test/cli.test.mjs`。
-2. **闸门的纯函数**。红线匹配、提示词组装、快筛与慢判的输出解析、等级自动分配，都是无副作用函数，
-   直接喂固定输入断言输出。模型审批的 `Complete` 接口在测试里换成返回固定文本的函数，
-   覆盖 allow、deny 映射为 ask、解析失败为 ask、调用抛错为 ask。
-   `lib/review/` 设计成线上运行与离线回放共用同一份纯函数。
+1. **CLI against a mock app-server** (the main seam). `test/mock-appserver.mjs` is a fake process speaking the app-server protocol over stdio,
+   its behavior driven by a scenario JSON (what create returns, which events are pushed after a send, when approval requests or questions arrive, which method returns an error,
+   which method crashes the mock after handling); every received message is appended to a recording file for assertions. The CLI is pointed at it via an environment variable.
+   Coverage: doctor's steps, new's allowlist and tier and thought-level validation, send --wait's six exit codes, background runner and follow / status,
+   queue order and crash redelivery, lock mutual exclusion, cancel, approve / deny / answer reply shapes and events, and the model-table-to-tier assignment from create.
+   Location: `test/mock-appserver.mjs` and `test/cli.test.mjs`.
+2. **The gate's pure functions**. Hard-rule matching, prompt assembly, fast-screen and slow-review output parsing, and tier auto-assignment are all side-effect-free functions:
+   feed fixed inputs and assert outputs. Model review's `Complete` interface is swapped in tests for a function returning fixed text,
+   covering allow, deny mapped to ask, parse failure to ask, and call throwing to ask.
+   `lib/review/` is designed so live runs and offline replay share the same pure functions.
 
-不在 `npm test` 里做的：任何真机 `session/send`。真机验证按 handoff 的完成判据手动做，每步一次。
+Not in `npm test`: any real-device `session/send`. Real-device verification is done manually per the handoff's completion criteria, once per step.
 
-## 范围外
+## Out of scope
 
-- ZCode App 共存实验、往 `tasks-index.sqlite` 同步会话。
-- MCP 外壳与 elicitation。
-- `plan` / `yolo` 档，`--mode` 参数。
-- 「本会话一直允许」类审批。
-- 无信号的回合结束兜底（水位线）。
-- 规则表可配置、三层配置。
-- 由 CLI 创建 worktree。
-- 远程、多用户、TUI。
-- 给 zcode-acp 上游报问题。
+- Coexistence experiments with the ZCode App, or syncing sessions into `tasks-index.sqlite`.
+- An MCP shell and elicitation.
+- `plan` / `yolo` modes, a `--mode` parameter.
+- "Always allow in this session"-style approvals.
+- A no-signal turn-end fallback (watermark).
+- Configurable rule tables, three-layer config.
+- Creating worktrees from the CLI.
+- Remote, multi-user, TUI.
+- Filing issues against the zcode-acp upstream.
 
-## 备注
+## Notes
 
-- 开工前要在真机上验的事实见 PRD 第 11 节，都已验完，结论在 verified.md。
-- 排障看 `~/.zcode/cli/log/zcode-YYYY-MM-DD.jsonl`；JSON-RPC 错误细节在 `error.data.details`。
-- `~/.zcode/v2/config.json` 只读，里面有 API key。
-- `session/create` 传非法思考等级不报错只静默忽略，所以校验必须在客户端做。
+- Facts that had to be verified on a real device before starting are in PRD section 11; all are verified, with conclusions in verified.md.
+- For troubleshooting see `~/.zcode/cli/log/zcode-YYYY-MM-DD.jsonl`; JSON-RPC error details are in `error.data.details`.
+- `~/.zcode/v2/config.json` is read-only and contains an API key.
+- `session/create` silently ignores an illegal thought level without erroring, so validation must happen client-side.

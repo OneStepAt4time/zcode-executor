@@ -1,34 +1,38 @@
 /**
- * dsh-zcode-executor，host 半场（Node）。
+ * dsh-zcode-executor, host half (Node).
  *
- * 按 watchMode 起 `zcode-executor watch --json` 子进程（src/watch-process.ts，
- * always 常驻到 fiber dispose；on-demand 由 stream 路由的活跃连接数起停），并把三个路由挂进
- * 宿主 webServer（src/routes.ts，全部先过 connection.admit）。webServer / connection 用
- * ctx.inject 惰性注入（照 dsh-zen-remote 的 absent-half 模式）：composition 里没有这两个
- * 服务时回调根本不执行——插件行照常加载，只是不挂路由、不起 watch。
+ * Spawns the `zcode-executor watch --json` child process according to watchMode (src/watch-process.ts:
+ * always stays resident until fiber dispose; on-demand is started/stopped by the stream route's active
+ * connection count) and mounts the three routes into the host webServer (src/routes.ts, all behind
+ * connection.admit). webServer / connection are injected lazily via ctx.inject (following dsh-zen-remote's
+ * absent-half pattern): when the composition lacks these two services the callback never runs at all —
+ * the plugin row loads as usual, just without routes or a watch process.
  *
- * 派单教学：ensureSkillLink 幂等软链 ~/.dsh/skills/zcode-executor → 包内 skill 目录
- * （src/skill-link.ts），systemPrompt 公告把派单通道与「挂起按授权分流」写进智能体的系统提示。
- * 浏览器半边经 package.json 的 dsh.client 声明走 exports["./client"]。
+ * Dispatch teaching: ensureSkillLink idempotently symlinks ~/.dsh/skills/zcode-executor → the in-package
+ * skill directory (src/skill-link.ts), and the systemPrompt announcement writes the dispatch channel and
+ * "pending items routed per authorization" into the agent's system prompt.
+ * The browser half goes through package.json's dsh.client declaration via exports["./client"].
  *
- * 插件桥：另起 ctx.inject(['zenRemote'], …) 向 dsh-zen-remote 2.1 登记桥声明
- * （src/bridge.ts），远程会话里 zen-remote 的子客户端把三条路由改道到主服务端执行；
- * 没装 zen-remote 时该 inject 永不触发，插件照常。
+ * Plugin bridge: a separate ctx.inject(['zenRemote'], …) registers a bridge declaration with
+ * dsh-zen-remote 2.1 (src/bridge.ts); in remote sessions zen-remote's child client redirects the three
+ * routes to the primary server for execution; without zen-remote installed that inject never fires and
+ * the plugin works as usual.
  */
 import type { Context } from '@deepseek-ai/cordis';
 import type { RowConfig } from './config.ts';
-/** 插件名：cordis 对象插件的标识（同 dsh-auto-approve 等自研插件的惯例，用包名）。 */
+/** Plugin name: the identity of the cordis object plugin (same convention as in-house plugins like dsh-auto-approve: use the package name). */
 export declare const name = "dsh-zcode-executor";
 /**
- * 依赖的服务：这里故意留空。路由要的 webServer / connection 走 apply 里的 ctx.inject
- * 惰性注入——声明在这里的话，没有这些服务的 composition（如 Electron）会让整行加载失败。
+ * Required services: intentionally empty here. The webServer / connection the routes need go through
+ * lazy ctx.inject inside apply — declaring them here would make compositions without these services
+ * (such as Electron) fail to load the whole row.
  */
 export declare const inject: string[];
 export { Config, resolveWatchSettings } from './config.ts';
 export type { RowConfig } from './config.ts';
 /**
- * @param ctx - 插件行上下文。
- * @param config - 插件行配置（volatile 引用）。
+ * @param ctx - Plugin row context.
+ * @param config - Plugin row config (volatile references).
  */
 export declare function apply(ctx: Context, config?: RowConfig): void;
 //# sourceMappingURL=index.d.ts.map

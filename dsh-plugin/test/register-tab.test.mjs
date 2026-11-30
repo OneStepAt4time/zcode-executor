@@ -1,6 +1,8 @@
-// register-tab 的纯数据面（src/client/tab-def.ts）：tab 类型定义的形状与到点未注册的说明行。
-// 接线本体（register-tab.ts）依赖 ctx 与 react 组件，不进单测（仓库无 React 组件测试先例，
-// SPEC 测试决策：纯逻辑层 + 服务端半场两条缝）。
+// Tests for register-tab's pure-data face (src/client/tab-def.ts): the shape of the tab type
+// definition and the note emitted when registration has not happened by the deadline. The wiring
+// itself (register-tab.ts) depends on ctx and react components and stays out of unit tests (the
+// repo has no precedent for React component tests; SPEC test decision: the pure-logic layer plus
+// the server half are the two seams).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -13,31 +15,31 @@ import {
   tabDefinition,
 } from '../src/client/tab-def.ts';
 
-test('tab 类型定义：id/kind 同名、extension 段、标题与 guide 条目形状齐备', () => {
+test('tab type definition: id/kind share the name, extension priority, and the title and guide entry shapes are complete', () => {
   const def = tabDefinition();
   assert.equal(def.id, 'zcode-executor:tasks');
-  assert.equal(def.kind, TAB_ID); // 页面类型 kind 同 id
+  assert.equal(def.kind, TAB_ID); // the page-type kind matches the id
   assert.equal(def.priority, 'extension');
-  assert.equal(def.title('/any/address'), TAB_TITLE); // title 是地址上的函数，恒给标题
+  assert.equal(def.title('/any/address'), TAB_TITLE); // title is a function of the address, always returning the title
   assert.equal(def.guide.length, 1);
   const entry = def.guide[0];
-  assert.equal(entry.id, 'tasks'); // 官方要求条目 id 在提供方内唯一
+  assert.equal(entry.id, 'tasks'); // the entry id must be unique within the provider per the official requirement
   assert.equal(entry.order, TAB_GUIDE_ORDER);
   assert.equal(entry.title(), TAB_TITLE);
   assert.equal(entry.description(), TAB_DESCRIPTION);
-  assert.equal(entry.icon, undefined); // 不给图标就没有该字段（DSH 对空串 description 有过教训，字段缺席要干净）
+  assert.equal(entry.icon, undefined); // no icon means the field is absent entirely (DSH has been burned by empty-string descriptions; field absence must stay clean)
 });
 
-test('tab 类型定义：传入图标时进 guide 条目，每次调用出新对象（可安全交给 register）', () => {
+test('tab type definition: a passed icon lands in the guide entry and each call returns a fresh object (safe to hand to register)', () => {
   const icon = (props) => ({ size: props.size });
   const def = tabDefinition(icon);
   assert.equal(def.guide[0].icon, icon);
-  assert.notEqual(tabDefinition(), def); // 两次调用不共享引用，注册方持有自己的定义
+  assert.notEqual(tabDefinition(), def); // two calls share no reference; the registrant owns its own definition
 });
 
-test('到点未注册的说明行：已注册给 null，未注册给一行说明', () => {
+test('the note for a missing registration at the deadline: null when registered, one explanatory line when not', () => {
   assert.equal(missingServiceNote(true), null);
   const note = missingServiceNote(false);
   assert.match(note, /sidebarRightTabs/);
-  assert.match(note, /不挂载/);
+  assert.match(note, /not mounted/);
 });

@@ -521,7 +521,7 @@ export function runBoundaryChecks(root = defaultRoot) {
     return total;
   }
   const actual = countTests();
-  for (const readme of ['README.md', 'README.zh-CN.md']) {
+  for (const readme of ['README.md']) {
     const file = join(root, readme);
     if (!existsSync(file)) continue;
     const src = readFileSync(file, 'utf8');
@@ -537,7 +537,7 @@ export function runBoundaryChecks(root = defaultRoot) {
     if (documented !== actual) {
       fail('doc test count', file, 1,
         `${readme} badge says ${documented} passing, but the static count of test/ is ${actual}`,
-        `Change tests-${documented}%20passing to tests-${actual}%20passing in both READMEs, or switch entirely to a badge without a hard-coded number (eliminating the manual-sync burden). The release script sync-doc-version.mjs does not manage this number; this check is what keeps watch on it.`);
+        `Change tests-${documented}%20passing to tests-${actual}%20passing in the README, or switch entirely to a badge without a hard-coded number (eliminating the manual-sync burden). The release script sync-doc-version.mjs does not manage this number; this check is what keeps watch on it.`);
     }
   }
 

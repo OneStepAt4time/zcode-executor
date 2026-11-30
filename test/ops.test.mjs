@@ -382,7 +382,7 @@ test('cancel：会话不在登记簿 → 退出码 2', async (t) => {
   const env = await setupOps(t);
   const run = runBin(env.env, ['cancel', 'sess_missing']);
   assert.equal(run.status, 2, run.stderr);
-  assert.match(run.stderr, /不在登记簿/);
+  assert.match(run.stderr, /is not in the registry/);
 });
 
 // ---------- list ----------
@@ -717,11 +717,11 @@ test('cancel 在挂起出现前被回合内观察点抢走 → 挂起轮询凭 c
   const decline = readRecord(env.recordPath)
     .filter((m) => m.id !== undefined && m.method === undefined)
     .find((m) => m.result?.action === 'decline');
-  assert.equal(decline.result.reason, '任务已取消');
+  assert.equal(decline.result.reason, 'task cancelled');
   // 事件也带 decline 标记（T2.6b 第 2 条）
   const denyEvent = readEvents(env.runsDir).find((e) => e.type === 'executor.deny' && e.decline === true);
   assert.ok(denyEvent, 'events 里要有带 decline:true 的 executor.deny');
-  assert.equal(denyEvent.reason, '任务已取消');
+  assert.equal(denyEvent.reason, 'task cancelled');
   await waitFor(
     async () => (existsSync(path.join(env.runsDir, 'lock')) ? undefined : true),
     { timeoutMs: 20000 },

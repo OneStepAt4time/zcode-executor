@@ -1,7 +1,7 @@
-// src/client/store.ts 的测试：node:http 桩服务器（stream 端点可吐行 / 可中途断开 / 可拒连，
-// snapshot 端点吐固定 JSON），计时全部注入小值（pollMs=20 / retryMs=30）。
-// 断言只看外部行为——喂行 / 断流 → store 状态出；不碰真 DSH、不建会话、不花 token。
-// routes.ts 一并 import 只为路由常量防漂移断言（node 测试环境引 node:* 没问题，客户端不引）。
+// Tests for src/client/store.ts: a node:http stub server (the stream endpoint can emit lines / cut off mid-stream / reject connections,
+// the snapshot endpoint serves fixed JSON), all timers injected as small values (pollMs=20 / retryMs=30).
+// Assertions only look at external behavior — feed lines / cut the stream → store state comes out; no real DSH touched, no sessions created, no tokens spent.
+// routes.ts is imported too only for the route-constant anti-drift assertions (the node test environment may import node:*, the client may not).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
@@ -16,18 +16,18 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 async function waitFor(fn, label, ms = 2000) {
   const deadline = Date.now() + ms;
   while (!fn()) {
-    if (Date.now() > deadline) throw new Error(`waitFor 超时：${label}`);
+    if (Date.now() > deadline) throw new Error(`waitFor timed out: ${label}`);
     await sleep(4);
   }
 }
 
-/** 一条 stream 连接的句柄：send 吐一行 NDJSON，cut 中途掐断（res.destroy）。 */
+/** Handle for one stream connection: send emits one NDJSON line, cut kills the connection mid-stream (res.destroy). */
 
 /**
- * 桩服务器。onStream(ctx, url) 每条 stream 连接调一次（ctx 存进 ctxs 供测试后续推行，
- * 连接关闭时移除；url 是完整请求 URL，PB-6 的 sessionId 参数断言用）；snapshot() 每次
- * 轮询请求现算 { status, headers?, body }。返回 baseUrl、命中计数 hits（stream/snapshot）、
- * 存活连接 ctxs、两类请求的 URL 账目 urls 与 close()。
+ * Stub server. onStream(ctx, url) is called once per stream connection (ctx is stored in ctxs so tests can push lines later,
+ * and removed when the connection closes; url is the full request URL, used by the PB-6 sessionId parameter assertions); snapshot() computes
+ * { status, headers?, body } fresh for each polling request. Returns baseUrl, the hit counters hits (stream/snapshot),
+ * the live connections ctxs, the URL ledgers urls for both request kinds, and close().
  */
 async function startStub({ onStream, snapshot }) {
   const hits = { stream: 0, snapshot: 0 };
@@ -38,7 +38,7 @@ async function startStub({ onStream, snapshot }) {
     if (pathname === '/zcode-executor/stream') {
       hits.stream += 1;
       urls.stream.push(req.url);
-      // 200 头 lazy 到第一行数据才写：rejectUnbridged 要回 503，先写头就撞 ERR_HTTP_HEADERS_SENT
+      // The 200 head is written lazily at the first data line: rejectUnbridged must answer 503, and writing the head earlier would hit ERR_HTTP_HEADERS_SENT
       let headed = false;
       const ensureHead = () => {
         if (!headed && !res.headersSent) {
@@ -51,13 +51,13 @@ async function startStub({ onStream, snapshot }) {
           ensureHead();
           res.write(`${JSON.stringify(line)}\n`);
         },
-        // 绕过 JSON.stringify 原样写：测跨 chunk 的半行（字符串或 UTF-8 字节块）
+        // Write verbatim, bypassing JSON.stringify: to test a half line across chunks (string or UTF-8 byte block)
         sendRaw: (chunk) => {
           ensureHead();
           res.write(chunk);
         },
         cut: () => res.destroy(),
-        // PB-6：子客户端拦截层回「未桥接」（503 + x-zen-remote: unbridged + reason 体）
+        // PB-6: the child client's interception layer answers "unbridged" (503 + x-zen-remote: unbridged + a reason body)
         rejectUnbridged: (reason) => {
           res.writeHead(503, { 'Content-Type': 'application/json', 'x-zen-remote': 'unbridged' });
           res.end(JSON.stringify({ ok: false, error: { code: 'zr-plugin-unbridged', reason, plugin: 'dsh-zcode-executor' } }));
@@ -74,7 +74,7 @@ async function startStub({ onStream, snapshot }) {
     if (pathname === '/zcode-executor/snapshot') {
       hits.snapshot += 1;
       urls.snapshot.push(req.url);
-      // snapshot() 可返回 Promise（测试 hold 响应控制放行时机）也可同步返回，统一走 then
+      // snapshot() may return a Promise (tests hold the response to control timing) or return synchronously; normalize through then
       void Promise.resolve(snapshot()).then(({ status, headers, body }) => {
         res.writeHead(status, { 'Content-Type': 'application/json', ...headers });
         res.end(JSON.stringify(body));
@@ -95,7 +95,7 @@ async function startStub({ onStream, snapshot }) {
   };
 }
 
-/** 路由连接回放的等价形状：connection live + hello + 表 + synced（src/routes.ts stream 处理器同款）。 */
+/** The equivalent shape of the route's connection replay: connection live + hello + table + synced (same as the stream handler in src/routes.ts). */
 const replay = (...sessions) => (ctx) => {
   ctx.send({ type: 'connection', link: 'live', message: null });
   ctx.send({ type: 'hello', repo: null });
@@ -105,7 +105,7 @@ const replay = (...sessions) => (ctx) => {
 
 const liveSnapshot = (table) => () => ({ status: 200, body: { link: 'live', message: null, synced: true, table } });
 
-test('流式全链路：connection/hello/session/synced 逐行进状态，后续 session/removed 跟进', async () => {
+test('full stream pipeline: connection/hello/session/synced enter state line by line, with later session/removed updates following', async () => {
   const stub = await startStub({
     onStream: replay({ id: 'a', repo: '/r', phase: 'running' }),
     snapshot: liveSnapshot({}),
@@ -115,41 +115,41 @@ test('流式全链路：connection/hello/session/synced 逐行进状态，后续
     const seen = [];
     const unsubscribe = store.subscribe(() => seen.push(store.getState()));
     store.start();
-    await waitFor(() => store.getState().synced && store.getState().table.a, '首轮同步');
+    await waitFor(() => store.getState().synced && store.getState().table.a, 'first sync round');
     const same = store.getState();
     assert.equal(same.link, 'live');
     assert.equal(same.table.a.phase, 'running');
-    assert.equal(store.getState(), same); // useSyncExternalStore：不变则同引用
+    assert.equal(store.getState(), same); // useSyncExternalStore: same reference while unchanged
     assert.ok(seen.length > 0);
 
     stub.ctxs[0].send({ type: 'session', session: { id: 'a', repo: '/r', phase: 'idle', lastOutcome: 'done' } });
-    await waitFor(() => store.getState().table.a?.phase === 'idle', 'session 更新');
+    await waitFor(() => store.getState().table.a?.phase === 'idle', 'session update');
     stub.ctxs[0].send({ type: 'removed', id: 'a' });
-    await waitFor(() => store.getState().table.a === undefined, 'removed 删行');
+    await waitFor(() => store.getState().table.a === undefined, 'removed deletes the row');
 
-    assert.deepEqual(stub.hits.snapshot, 0); // 流健康时绝不轮询
+    assert.deepEqual(stub.hits.snapshot, 0); // never polls while the stream is healthy
 
     unsubscribe();
     const calls = seen.length;
     stub.ctxs[0].send({ type: 'session', session: { id: 'b', repo: '/r', phase: 'running' } });
-    await waitFor(() => store.getState().table.b !== undefined, '退订后状态仍前进');
-    assert.equal(seen.length, calls); // 退订后不再通知
+    await waitFor(() => store.getState().table.b !== undefined, 'state still advances after unsubscribing');
+    assert.equal(seen.length, calls); // no more notifications after unsubscribing
   } finally {
     store.stop();
     await stub.close();
   }
 });
 
-test('一行 JSON 拆成两次写到达：跨 chunk 的半行攒齐后照常解析', async () => {
+test('one line of JSON arriving as two writes: a half line across chunks is parsed as usual once reassembled', async () => {
   const stub = await startStub({
     onStream: (ctx) => {
       ctx.send({ type: 'connection', link: 'live', message: null });
       ctx.send({ type: 'hello', repo: null });
       void (async () => {
         const line = `${JSON.stringify({ type: 'session', session: { id: 'a', repo: '/r', phase: 'running' } })}\n`;
-        const at = Math.floor(line.length / 2); // 切点落在行中间（全 ASCII，按字符切即按字节切）
+        const at = Math.floor(line.length / 2); // split point in the middle of the line (all ASCII, so splitting by character is splitting by byte)
         ctx.sendRaw(line.slice(0, at));
-        await sleep(10); // 隔开两次写，让客户端收到两个独立 chunk（stub-watch.mjs 同款）
+        await sleep(10); // separate the two writes so the client receives two independent chunks (same as stub-watch.mjs)
         ctx.sendRaw(line.slice(at));
         ctx.send({ type: 'synced' });
       })();
@@ -159,7 +159,7 @@ test('一行 JSON 拆成两次写到达：跨 chunk 的半行攒齐后照常解�
   const store = createSnapshotStore({ baseUrl: stub.baseUrl, pollMs: POLL_MS, retryMs: RETRY_MS, safetyPollMs: 0 });
   try {
     store.start();
-    await waitFor(() => store.getState().synced && store.getState().table.a, '拆成两半的一行攒齐解析进表');
+    await waitFor(() => store.getState().synced && store.getState().table.a, 'the split-in-half line is reassembled and parsed into the table');
     assert.equal(store.getState().table.a.phase, 'running');
   } finally {
     store.stop();
@@ -167,8 +167,8 @@ test('一行 JSON 拆成两次写到达：跨 chunk 的半行攒齐后照常解�
   }
 });
 
-test('含中文的行按 UTF-8 字节半切：跨 chunk 边界的多字节字符不坏（对齐服务端 watch-process 同款用例）', async () => {
-  // 切点落在「中」字的三个字节中间：先到 1 个字节、再到剩下 2 个
+test('a line containing Chinese split mid-character at UTF-8 byte boundaries: multi-byte characters across chunk edges survive (mirrors the matching case in the server-side watch-process)', async () => {
+  // the split point lands inside the three UTF-8 bytes of the session id's first character: 1 byte arrives first, then the remaining 2
   const splitAt = Buffer.byteLength('{"type":"session","session":{"id":"', 'utf8') + 1;
   const stub = await startStub({
     onStream: (ctx) => {
@@ -190,34 +190,34 @@ test('含中文的行按 UTF-8 字节半切：跨 chunk 边界的多字节字符
   const store = createSnapshotStore({ baseUrl: stub.baseUrl, pollMs: POLL_MS, retryMs: RETRY_MS, safetyPollMs: 0 });
   try {
     store.start();
-    await waitFor(() => store.getState().synced && store.getState().table['中文会话'], '半切的中文行照常解析进表');
-    assert.equal(store.getState().table['中文会话'].phase, 'running'); // 不是乱码，照常进表
-    assert.ok(!JSON.stringify(store.getState()).includes('\uFFFD')); // 整个状态里没有替换字符 U+FFFD
+    await waitFor(() => store.getState().synced && store.getState().table['中文会话'], 'the half-split Chinese line still parses into the table');
+    assert.equal(store.getState().table['中文会话'].phase, 'running'); // not mojibake; enters the table as usual
+    assert.ok(!JSON.stringify(store.getState()).includes('\uFFFD')); // no replacement character U+FFFD anywhere in the state
   } finally {
     store.stop();
     await stub.close();
   }
 });
 
-test('connection 行驱动连接态：failed 与 message 都进状态', async () => {
+test('a connection line drives connection state: both failed and message enter state', async () => {
   const stub = await startStub({
     onStream: (ctx) => {
-      ctx.send({ type: 'connection', link: 'failed', message: '启动 watch 失败：ENOENT' });
+      ctx.send({ type: 'connection', link: 'failed', message: 'Failed to start watch: ENOENT' });
     },
     snapshot: liveSnapshot({}),
   });
   const store = createSnapshotStore({ baseUrl: stub.baseUrl, pollMs: POLL_MS, retryMs: RETRY_MS, safetyPollMs: 0 });
   try {
     store.start();
-    await waitFor(() => store.getState().link === 'failed', 'failed 进状态');
-    assert.equal(store.getState().message, '启动 watch 失败：ENOENT');
+    await waitFor(() => store.getState().link === 'failed', 'failed enters state');
+    assert.equal(store.getState().message, 'Failed to start watch: ENOENT');
   } finally {
     store.stop();
     await stub.close();
   }
 });
 
-test('connection 行 link 非法：整行零副作用（message 也不更新）', async () => {
+test('a connection line with an invalid link: zero side effects for the whole line (message is not updated either)', async () => {
   const stub = await startStub({
     onStream: (ctx) => {
       ctx.send({ type: 'connection', link: 'live', message: null });
@@ -228,17 +228,17 @@ test('connection 行 link 非法：整行零副作用（message 也不更新）'
   const store = createSnapshotStore({ baseUrl: stub.baseUrl, pollMs: POLL_MS, retryMs: RETRY_MS, safetyPollMs: 0 });
   try {
     store.start();
-    await waitFor(() => store.getState().link === 'live', '合法行照常进状态');
-    await sleep(POLL_MS * 2); // 给坏行的处理留时间
-    assert.equal(store.getState().link, 'live'); // link 没被带偏
-    assert.equal(store.getState().message, null); // 坏行的 message 没被存
+    await waitFor(() => store.getState().link === 'live', 'the valid line still enters state');
+    await sleep(POLL_MS * 2); // give the bad line's handling time to run
+    assert.equal(store.getState().link, 'live'); // link was not led astray
+    assert.equal(store.getState().message, null); // the bad line's message was not stored
   } finally {
     store.stop();
     await stub.close();
   }
 });
 
-test('断流退化为轮询且状态仍前进（snapshot 可见），流恢复后停轮询', async () => {
+test('stream drop degrades to polling while state still advances (visible via snapshot), and polling stops once the stream recovers', async () => {
   let connections = 0;
   let liveCtx = null;
   const stub = await startStub({
@@ -246,38 +246,38 @@ test('断流退化为轮询且状态仍前进（snapshot 可见），流恢复�
       connections += 1;
       if (connections === 1) {
         replay({ id: 'a', repo: '/r', phase: 'running' })(ctx);
-        ctx.cut(); // 首轮回放完中途掐断
+        ctx.cut(); // cut mid-stream after the first replay
         return;
       }
       liveCtx = ctx;
-      replay({ id: 'c', repo: '/r', phase: 'running' })(ctx); // 重连后的健康回放
+      replay({ id: 'c', repo: '/r', phase: 'running' })(ctx); // healthy replay after reconnect
     },
     snapshot: liveSnapshot({ a: { id: 'a', repo: '/r', phase: 'idle' }, b: { id: 'b', repo: '/r', phase: 'running' } }),
   });
-  // 这个用例的 retryMs 特意拉大：退化轮询要能跑出多轮，才观察得到「轮询在前进、恢复后停」
+  // this case deliberately enlarges retryMs: degraded polling must get through several rounds to observe "polling advances, stops after recovery"
   const store = createSnapshotStore({ baseUrl: stub.baseUrl, pollMs: POLL_MS, retryMs: 120, safetyPollMs: 0 });
   try {
     store.start();
-    await waitFor(() => store.getState().table.b, '断流后轮询拿到 snapshot 的 b');
-    assert.equal(store.getState().synced, true); // snapshot 喂归约器等价路径
-    await waitFor(() => stub.hits.snapshot >= 2, '确实在按节奏轮询');
-    await waitFor(() => store.getState().table.c, '流恢复重放拿到 c');
+    await waitFor(() => store.getState().table.b, 'after the stream drops, polling gets snapshot\'s b');
+    assert.equal(store.getState().synced, true); // snapshot feeding takes the reducer-equivalent path
+    await waitFor(() => stub.hits.snapshot >= 2, 'indeed polling at cadence');
+    await waitFor(() => store.getState().table.c, 'the stream recovers and replays c');
     assert.ok(stub.hits.snapshot >= 2);
     const frozen = stub.hits.snapshot;
     liveCtx.send({ type: 'session', session: { id: 'c', repo: '/r', phase: 'idle' } });
-    await waitFor(() => store.getState().table.c?.phase === 'idle', '恢复后的流行进状态');
+    await waitFor(() => store.getState().table.c?.phase === 'idle', 'the recovered stream\'s update enters state');
     await sleep(POLL_MS * 4);
-    assert.equal(stub.hits.snapshot, frozen); // 流恢复后停轮询（安全网在本用例关着）
+    assert.equal(stub.hits.snapshot, frozen); // polling stops after the stream recovers (the safety net is off in this case)
   } finally {
     store.stop();
     await stub.close();
   }
 });
 
-test('安全网轮询：流连着但不再吐行（宿主缓冲形态），低频 snapshot 把中途回复带进来', async () => {
-  // 2026-10-07 真机形态：流 fetch 正常、首轮回放能到，中途增量行疑似被传输层攒住——流没断
-  // （link 保持 live、退化轮询不启动），面板就此停格。安全网在流活着时也按 safetyPollMs 拉
-  // snapshot：流正常时与服务端一致等于空转，被缓冲时保证状态 ≤ 间隔必达。
+test('safety-net polling: the stream is connected but stops emitting lines (host buffering shape), and low-frequency snapshot brings mid-stream output in', async () => {
+  // 2026-10-07 real-device shape: the stream's fetch is fine and the first replay arrives, but mid-stream incremental lines seem to be held by the transport — the stream
+  // is not down (link stays live, degraded polling never starts) and the pane just freezes. The safety net also pulls snapshot per safetyPollMs while the stream is alive:
+  // when the stream is healthy it matches the server and is effectively a no-op; when buffered it guarantees state arrives within the interval.
   const stub = await startStub({
     onStream: replay({ id: 'a', repo: '/r', phase: 'running', replyMarkdown: '' }),
     snapshot: liveSnapshot({ a: { id: 'a', repo: '/r', phase: 'running', replyMarkdown: '中途输出第一段。' } }),
@@ -285,11 +285,11 @@ test('安全网轮询：流连着但不再吐行（宿主缓冲形态），低�
   const store = createSnapshotStore({ baseUrl: stub.baseUrl, pollMs: POLL_MS, retryMs: RETRY_MS, safetyPollMs: POLL_MS });
   try {
     store.start();
-    await waitFor(() => store.getState().synced, '首轮同步');
+    await waitFor(() => store.getState().synced, 'first sync round');
     assert.equal(store.getState().table.a?.replyMarkdown, '');
-    // 流连着但不送行（模拟缓冲）：安全网把 snapshot 里的中途回复带进来
-    await waitFor(() => store.getState().table.a?.replyMarkdown === '中途输出第一段。', '安全网轮询带回中途回复');
-    assert.equal(store.getState().link, 'live'); // 全程没断流，不进 down
+    // the stream stays connected but sends no lines (simulated buffering): the safety net brings the mid-stream reply from snapshot in
+    await waitFor(() => store.getState().table.a?.replyMarkdown === '中途输出第一段。', 'the safety-net poll brings the mid-stream reply in');
+    assert.equal(store.getState().link, 'live'); // the stream never dropped, so no down
     assert.ok(stub.hits.snapshot >= 1);
   } finally {
     store.stop();
@@ -297,10 +297,10 @@ test('安全网轮询：流连着但不再吐行（宿主缓冲形态），低�
   }
 });
 
-test('在途的轮询响应在流恢复后被丢弃：晚到的旧全量不得倒拨流上已有的新状态', async () => {
+test('an in-flight polling response is discarded once the stream recovers: a late stale full table must not roll back newer state already delivered on the stream', async () => {
   let streamAttempts = 0;
   let snapshotCalls = 0;
-  let release = null; // 放行被 hold 的首轮 snapshot 响应
+  let release = null; // release the held first-round snapshot response
   const staleSnapshot = {
     status: 200,
     body: { link: 'live', message: null, synced: true, table: { a: { id: 'a', repo: '/r', phase: 'running' } } },
@@ -310,15 +310,15 @@ test('在途的轮询响应在流恢复后被丢弃：晚到的旧全量不得�
       streamAttempts += 1;
       if (streamAttempts === 1) {
         replay({ id: 'a', repo: '/r', phase: 'running' })(ctx);
-        setTimeout(() => ctx.cut(), 10); // 回放先冲到客户端再掐断，进轮询兜底
+        setTimeout(() => ctx.cut(), 10); // let the replay reach the client first, then cut, entering polling fallback
         return;
       }
-      replay({ id: 'b', repo: '/r', phase: 'idle' })(ctx); // 恢复后的健康回放：新表只有 b
+      replay({ id: 'b', repo: '/r', phase: 'idle' })(ctx); // healthy replay after recovery: the new table only has b
     },
     snapshot: () => {
       snapshotCalls += 1;
       if (snapshotCalls === 1) {
-        return new Promise((resolve) => { release = () => resolve(staleSnapshot); }); // 首轮故意 hold
+        return new Promise((resolve) => { release = () => resolve(staleSnapshot); }); // deliberately hold the first round
       }
       return { status: 503, body: {} };
     },
@@ -326,15 +326,15 @@ test('在途的轮询响应在流恢复后被丢弃：晚到的旧全量不得�
   const store = createSnapshotStore({ baseUrl: stub.baseUrl, pollMs: POLL_MS, retryMs: RETRY_MS, safetyPollMs: 0 });
   try {
     store.start();
-    await waitFor(() => store.getState().table.a, '流首轮的 a 进表');
-    await waitFor(() => stub.hits.snapshot >= 1 && release !== null, '断流进轮询，首轮响应被 hold 在途');
-    await waitFor(() => store.getState().table.b && store.getState().synced, '流恢复并回放完新表（轮询响应仍在途）');
+    await waitFor(() => store.getState().table.a, 'the stream\'s first-round a enters the table');
+    await waitFor(() => stub.hits.snapshot >= 1 && release !== null, 'stream dropped into polling, first response held in flight');
+    await waitFor(() => store.getState().table.b && store.getState().synced, 'stream recovered and replayed the new table (polling response still in flight)');
     const frozen = store.getState();
-    assert.equal(frozen.table.a, undefined); // 恢复后的新表里没有 a
+    assert.equal(frozen.table.a, undefined); // a is not in the recovered new table
 
-    release(); // 此刻放行：晚到的旧全量（表里只有 a）
-    await sleep(POLL_MS * 3); // 给丢弃路径留时间走完；守卫若失效，旧全量会在这里换掉状态
-    assert.equal(store.getState(), frozen); // 表不回退：引用都没换（在途响应被丢弃）
+    release(); // release now: the late stale full table (only a in it)
+    await sleep(POLL_MS * 3); // give the discard path time to finish; if the guard broke, the stale table would swap state here
+    assert.equal(store.getState(), frozen); // the table does not roll back: not even the reference changed (in-flight response discarded)
     assert.equal(store.getState().table.b.phase, 'idle');
     assert.equal(store.getState().table.a, undefined);
     assert.equal(store.getState().synced, true);
@@ -344,24 +344,24 @@ test('在途的轮询响应在流恢复后被丢弃：晚到的旧全量不得�
   }
 });
 
-test('snapshot 回放是整表换血：流时期已存在的行不在 snapshot 表里时被移除（removed 语义的等价路径）', async () => {
+test('snapshot replay replaces the whole table: rows that existed during the stream era are removed when absent from the snapshot table (the equivalent path of removed semantics)', async () => {
   const stub = await startStub({
     onStream: (ctx) => {
       ctx.send({ type: 'connection', link: 'live', message: null });
       ctx.send({ type: 'hello', repo: null });
       ctx.send({ type: 'session', session: { id: 'a', repo: '/r', phase: 'running' } });
       ctx.send({ type: 'synced' });
-      setTimeout(() => ctx.cut(), 10); // 首轮同步先冲到客户端再掐断，进轮询兜底
+      setTimeout(() => ctx.cut(), 10); // let the first sync reach the client first, then cut, entering polling fallback
     },
-    snapshot: liveSnapshot({ b: { id: 'b', repo: '/r', phase: 'idle' } }), // 全量里只有 b：a 已结束
+    snapshot: liveSnapshot({ b: { id: 'b', repo: '/r', phase: 'idle' } }), // the full table only has b: a already ended
   });
   const store = createSnapshotStore({ baseUrl: stub.baseUrl, pollMs: POLL_MS, retryMs: RETRY_MS, safetyPollMs: 0 });
   try {
     store.start();
-    await waitFor(() => store.getState().table.a, '流时期的 a 在表');
+    await waitFor(() => store.getState().table.a, 'a from the stream era is in the table');
     await waitFor(
       () => store.getState().synced && store.getState().table.b && !store.getState().table.a,
-      'snapshot 换血：a 移除、b 进表',
+      'snapshot replacement: a removed, b enters the table',
     );
     assert.deepEqual(Object.keys(store.getState().table), ['b']);
     assert.equal(store.getState().synced, true);
@@ -371,7 +371,7 @@ test('snapshot 回放是整表换血：流时期已存在的行不在 snapshot �
   }
 });
 
-test('流一直拒连：纯轮询驱动全链路；snapshot 也不可达时合成 down，恢复后轮询带回', async () => {
+test('the stream keeps refusing connections: polling alone drives the whole pipeline; when snapshot is unreachable too, down is synthesized, and polling brings recovery back', async () => {
   let snap = liveSnapshot({ a: { id: 'a', repo: '/r', phase: 'running' } })();
   const stub = await startStub({
     onStream: (ctx) => ctx.cut(),
@@ -380,16 +380,16 @@ test('流一直拒连：纯轮询驱动全链路；snapshot 也不可达时合�
   const store = createSnapshotStore({ baseUrl: stub.baseUrl, pollMs: POLL_MS, retryMs: RETRY_MS, safetyPollMs: 0 });
   try {
     store.start();
-    await waitFor(() => store.getState().synced && store.getState().table.a, '纯轮询走完 hello+表+synced 等价路径');
+    await waitFor(() => store.getState().synced && store.getState().table.a, 'polling alone completes the hello+table+synced equivalent path');
     assert.equal(store.getState().link, 'live');
 
     snap = { status: 503, body: { ok: false } };
-    await waitFor(() => store.getState().link === 'down', 'snapshot 不可达合成 down');
-    assert.equal(store.getState().synced, false); // 归约器语义：down 回到未同步
-    assert.ok(store.getState().table.a); // 旧表保留
+    await waitFor(() => store.getState().link === 'down', 'snapshot unreachable synthesizes down');
+    assert.equal(store.getState().synced, false); // reducer semantics: down returns to unsynced
+    assert.ok(store.getState().table.a); // old table kept
 
     snap = liveSnapshot({ a: { id: 'a', repo: '/r', phase: 'idle' } })();
-    await waitFor(() => store.getState().synced && store.getState().link === 'live', '恢复后轮询带回同步');
+    await waitFor(() => store.getState().synced && store.getState().link === 'live', 'after recovery polling brings sync back');
     assert.equal(store.getState().table.a.phase, 'idle');
   } finally {
     store.stop();
@@ -397,7 +397,7 @@ test('流一直拒连：纯轮询驱动全链路；snapshot 也不可达时合�
   }
 });
 
-test('setScopeRepo：只改状态里的 scopeRepo，不触发任何取数', async () => {
+test('setScopeRepo: only changes scopeRepo in state, triggers no fetching', async () => {
   const stub = await startStub({
     onStream: replay({ id: 'a', repo: '/r', phase: 'running' }),
     snapshot: liveSnapshot({}),
@@ -405,21 +405,21 @@ test('setScopeRepo：只改状态里的 scopeRepo，不触发任何取数', asyn
   const store = createSnapshotStore({ baseUrl: stub.baseUrl, pollMs: POLL_MS, retryMs: RETRY_MS, safetyPollMs: 0 });
   try {
     store.start();
-    await waitFor(() => store.getState().synced, '同步');
+    await waitFor(() => store.getState().synced, 'synced');
     const hits = { ...stub.hits };
     store.setScopeRepo('/r');
     assert.equal(store.getState().scopeRepo, '/r');
     store.setScopeRepo(null);
     assert.equal(store.getState().scopeRepo, null);
     await sleep(POLL_MS * 4 + RETRY_MS * 2);
-    assert.deepEqual(stub.hits, hits); // 没重连、没轮询：过滤由消费方做，store 只存
+    assert.deepEqual(stub.hits, hits); // no reconnect, no polling: filtering is the consumer's job, the store only stores
   } finally {
     store.stop();
     await stub.close();
   }
 });
 
-test('stop：断流连接、停定时器，请求与状态冻结；start 从头再连', async () => {
+test('stop: cuts the stream connection, stops timers, requests and state freeze; start reconnects from scratch', async () => {
   const stub = await startStub({
     onStream: replay({ id: 'a', repo: '/r', phase: 'running' }),
     snapshot: liveSnapshot({}),
@@ -427,27 +427,27 @@ test('stop：断流连接、停定时器，请求与状态冻结；start 从头�
   const store = createSnapshotStore({ baseUrl: stub.baseUrl, pollMs: POLL_MS, retryMs: RETRY_MS, safetyPollMs: 0 });
   try {
     store.start();
-    await waitFor(() => store.getState().synced, '首轮同步');
+    await waitFor(() => store.getState().synced, 'first sync round');
     store.stop();
-    await waitFor(() => stub.ctxs.length === 0, '桩侧流连接被关掉（AbortController 生效）');
+    await waitFor(() => stub.ctxs.length === 0, 'the stub-side stream connection was closed (AbortController works)');
     const hitsAtStop = { ...stub.hits };
     const stateAtStop = store.getState();
     await sleep(RETRY_MS * 3 + POLL_MS * 5);
-    assert.deepEqual(stub.hits, hitsAtStop); // 无重连、无轮询：没有遗留定时器
-    assert.equal(store.getState(), stateAtStop); // 状态冻结（引用不变）
+    assert.deepEqual(stub.hits, hitsAtStop); // no reconnect, no polling: no leftover timers
+    assert.equal(store.getState(), stateAtStop); // state frozen (reference unchanged)
 
     store.start();
-    store.start(); // 重复 start 不多连
-    await waitFor(() => stub.hits.stream === hitsAtStop.stream + 1, '从头再连一次流');
+    store.start(); // a repeated start does not connect again
+    await waitFor(() => stub.hits.stream === hitsAtStop.stream + 1, 'reconnects the stream from scratch once');
     stub.ctxs.at(-1).send({ type: 'session', session: { id: 'z', repo: '/r', phase: 'running' } });
-    await waitFor(() => store.getState().table.z, '重启后的行进状态');
+    await waitFor(() => store.getState().table.z, 'the row after restart enters state');
   } finally {
     store.stop();
     await stub.close();
   }
 });
 
-test('stop 也能停在轮询态：轮询与流重试都停干净', async () => {
+test('stop also stops in the polling state: polling and stream retries are both cleaned up', async () => {
   const stub = await startStub({
     onStream: (ctx) => ctx.cut(),
     snapshot: liveSnapshot({ a: { id: 'a', repo: '/r', phase: 'running' } }),
@@ -455,12 +455,12 @@ test('stop 也能停在轮询态：轮询与流重试都停干净', async () => 
   const store = createSnapshotStore({ baseUrl: stub.baseUrl, pollMs: POLL_MS, retryMs: RETRY_MS, safetyPollMs: 0 });
   try {
     store.start();
-    await waitFor(() => stub.hits.snapshot >= 1, '进入轮询');
+    await waitFor(() => stub.hits.snapshot >= 1, 'entered polling');
     store.stop();
     const hitsAtStop = { ...stub.hits };
     const stateAtStop = store.getState();
     await sleep(RETRY_MS * 3 + POLL_MS * 5);
-    assert.deepEqual(stub.hits, hitsAtStop); // 轮询与重试定时器都没了
+    assert.deepEqual(stub.hits, hitsAtStop); // both the polling and retry timers are gone
     assert.equal(store.getState(), stateAtStop);
   } finally {
     store.stop();
@@ -468,7 +468,7 @@ test('stop 也能停在轮询态：轮询与流重试都停干净', async () => 
   }
 });
 
-test('createSnapshotStore：pollMs / retryMs / firstResponseMs 非正数构造即抛清晰错误', () => {
+test('createSnapshotStore: non-positive pollMs / retryMs / firstResponseMs throw a clear error at construction', () => {
   assert.throws(() => createSnapshotStore({ baseUrl: '', pollMs: 0 }), /pollMs/);
   assert.throws(() => createSnapshotStore({ baseUrl: '', pollMs: -20 }), /pollMs/);
   assert.throws(() => createSnapshotStore({ baseUrl: '', retryMs: 0 }), /retryMs/);
@@ -477,24 +477,24 @@ test('createSnapshotStore：pollMs / retryMs / firstResponseMs 非正数构造�
   assert.throws(() => createSnapshotStore({ baseUrl: '', firstResponseMs: -1 }), /firstResponseMs/);
 });
 
-test('路由常量两处复制不漂移：store 的 PATH 与 routes.ts 的 ROUTE 逐一相等', () => {
+test('route constants duplicated in two places do not drift: each store PATH equals its routes.ts ROUTE', () => {
   assert.equal(STREAM_PATH, STREAM_ROUTE);
   assert.equal(SNAPSHOT_PATH, SNAPSHOT_ROUTE);
   assert.equal(REPO_PATH, REPO_ROUTE);
 });
 
-test('stream 收下 TCP 不回：首响应超时按连接失败退化进轮询，重试的流恢复后停轮询', async () => {
-  // T4 移交⑤：服务器 accept 之后不写响应头，fetch 永久挂起——修这题之前流会永远挂着、
-  // 轮询永不启动。桩首轮什么都不回，注入 40ms 的首响应超时。
-  // retryMs 特意拉大：轮询要先跑出可见的一轮，才观察得到「挂起的流不再阻塞兜底」。
+test('stream accepts TCP but never answers: the first-response timeout degrades to polling as a connection failure, and polling stops once the retried stream recovers', async () => {
+  // T4 handover ⑤: the server writes no response headers after accept, so fetch hangs forever — before the fix the stream would hang forever and
+  // polling would never start. The stub answers nothing on the first round; inject a 40ms first-response timeout.
+  // retryMs is deliberately enlarged: polling must get through one visible round first, to observe "the hung stream no longer blocks the fallback".
   let attempts = 0;
   let liveCtx = null;
   const stub = await startStub({
     onStream: (ctx) => {
       attempts += 1;
-      if (attempts === 1) return; // 收下连接什么都不写：客户端 fetch 挂起（靶子）
+      if (attempts === 1) return; // accept the connection and write nothing: the client's fetch hangs (the target)
       liveCtx = ctx;
-      replay({ id: 'a', repo: '/r', phase: 'running' })(ctx); // 重试的流：健康回放
+      replay({ id: 'a', repo: '/r', phase: 'running' })(ctx); // the retried stream: healthy replay
     },
     snapshot: liveSnapshot({ s: { id: 's', repo: '/r', phase: 'running' } }),
   });
@@ -506,31 +506,31 @@ test('stream 收下 TCP 不回：首响应超时按连接失败退化进轮询�
   });
   try {
     store.start();
-    await waitFor(() => stub.hits.snapshot >= 1, '流还挂着，超时已把轮询兜底发动');
-    await waitFor(() => store.getState().table.s, '轮询拿到全量（挂起的流不再阻塞兜底）');
-    await waitFor(() => store.getState().table.a, '重试的流恢复并回放（重试确实发生）');
+    await waitFor(() => stub.hits.snapshot >= 1, 'the stream is still hanging, the timeout already started the polling fallback');
+    await waitFor(() => store.getState().table.s, 'polling gets the full table (the hung stream no longer blocks the fallback)');
+    await waitFor(() => store.getState().table.a, 'the retried stream recovers and replays (a retry really happened)');
     const frozen = stub.hits.snapshot;
     liveCtx.send({ type: 'session', session: { id: 'a', repo: '/r', phase: 'idle' } });
-    await waitFor(() => store.getState().table.a?.phase === 'idle', '恢复后的流行进状态');
+    await waitFor(() => store.getState().table.a?.phase === 'idle', 'the recovered stream\'s update enters state');
     await sleep(POLL_MS * 4);
-    assert.equal(stub.hits.snapshot, frozen); // 流恢复后停轮询
+    assert.equal(stub.hits.snapshot, frozen); // polling stops after the stream recovers
   } finally {
     store.stop();
     await stub.close();
   }
 });
 
-test('snapshot 收下 TCP 不回：首轮超时合成 down，下一轮轮询拿到响应即恢复', async () => {
+test('snapshot accepts TCP but never answers: the first-round timeout synthesizes down, and the next polling round recovers as soon as it gets a response', async () => {
   let snapshotCalls = 0;
   const stub = await startStub({
-    onStream: (ctx) => ctx.cut(), // 流一直连不上：全程靠轮询兜底
+    onStream: (ctx) => ctx.cut(), // the stream never connects: polling fallback the whole way
     snapshot: () => {
       snapshotCalls += 1;
-      if (snapshotCalls === 1) return new Promise(() => {}); // 首轮 hold 住不回（永不 resolve）
+      if (snapshotCalls === 1) return new Promise(() => {}); // hold the first round without answering (never resolves)
       return liveSnapshot({ a: { id: 'a', repo: '/r', phase: 'running' } })();
     },
   });
-  // down 的窗口只有一轮 pollMs：订阅记下连接态轨迹，恢复后回头断言它出现过
+  // the down window is only one pollMs round: the subscriber records the connection-state trajectory, and after recovery we assert it appeared
   const links = [];
   const store = createSnapshotStore({
     baseUrl: stub.baseUrl,
@@ -541,9 +541,9 @@ test('snapshot 收下 TCP 不回：首轮超时合成 down，下一轮轮询拿�
   const unsubscribe = store.subscribe(() => links.push(store.getState().link));
   try {
     store.start();
-    await waitFor(() => store.getState().link === 'live' && store.getState().synced, '下一轮拿到响应恢复');
-    assert.ok(snapshotCalls >= 2, '超时不吞轮询节奏：下一轮照常排');
-    assert.ok(links.includes('down'), '首轮超时按连接失败合成过 down');
+    await waitFor(() => store.getState().link === 'live' && store.getState().synced, 'the next round gets a response and recovers');
+    assert.ok(snapshotCalls >= 2, 'the timeout does not swallow the polling cadence: the next round is scheduled as usual');
+    assert.ok(links.includes('down'), 'the first-round timeout synthesized down as a connection failure');
     assert.ok(store.getState().table.a);
   } finally {
     unsubscribe();
@@ -552,22 +552,22 @@ test('snapshot 收下 TCP 不回：首轮超时合成 down，下一轮轮询拿�
   }
 });
 
-test('连 snapshot 都不可达时：服务端已报 failed 的态不被合成的 down 覆盖（⑥：起不来的诊断优先）', async () => {
+test('when even snapshot is unreachable: a failed state already reported by the server is not overwritten by the synthesized down (⑥: the cannot-start diagnosis wins)', async () => {
   const stub = await startStub({
     onStream: (ctx) => {
-      ctx.send({ type: 'connection', link: 'failed', message: '启动 watch 失败：ENOENT' });
-      setTimeout(() => ctx.cut(), 10); // 报完 failed 再断流，进轮询兜底
+      ctx.send({ type: 'connection', link: 'failed', message: 'Failed to start watch: ENOENT' });
+      setTimeout(() => ctx.cut(), 10); // report failed, then cut the stream, entering polling fallback
     },
-    snapshot: () => ({ status: 503, body: {} }), // transport 层也彻底不可达
+    snapshot: () => ({ status: 503, body: {} }), // the transport layer is thoroughly unreachable too
   });
   const store = createSnapshotStore({ baseUrl: stub.baseUrl, pollMs: POLL_MS, retryMs: RETRY_MS, safetyPollMs: 0 });
   try {
     store.start();
-    await waitFor(() => store.getState().link === 'failed', '服务端报的 failed 先进状态');
+    await waitFor(() => store.getState().link === 'failed', 'the server-reported failed enters state first');
     const failedMessage = store.getState().message;
-    assert.match(failedMessage, /启动 watch 失败/);
-    await sleep(POLL_MS * 6); // 给若干轮不可达的轮询留时间
-    assert.equal(store.getState().link, 'failed'); // 合成的 down 不得覆盖 failed
+    assert.match(failedMessage, /Failed to start watch/);
+    await sleep(POLL_MS * 6); // leave time for several rounds of unreachable polling
+    assert.equal(store.getState().link, 'failed'); // the synthesized down must not overwrite failed
     assert.equal(store.getState().message, failedMessage);
   } finally {
     store.stop();
@@ -576,22 +576,22 @@ test('连 snapshot 都不可达时：服务端已报 failed 的态不被合成�
 });
 
 for (const status of [401, 403]) {
-  test(`snapshot 回 ${status}（admit 拒绝）：message 说清鉴权问题，不再说「连接中断」；重新放行后自动恢复`, async () => {
+  test(`snapshot returning ${status} (admit rejected): the message explains the auth problem instead of saying "connection lost"; recovers automatically once allowed through again`, async () => {
     let denied = true;
     const stub = await startStub({
-      onStream: (ctx) => ctx.cut(), // 流一直连不上：401/403 只能从轮询看到
+      onStream: (ctx) => ctx.cut(), // the stream never connects: 401/403 can only be seen via polling
       snapshot: () =>
         denied ? { status, body: { ok: false, error: { code: status === 401 ? 'unauthorized' : 'forbidden' } } } : liveSnapshot({ a: { id: 'a', repo: '/r', phase: 'running' } })(),
     });
     const store = createSnapshotStore({ baseUrl: stub.baseUrl, pollMs: POLL_MS, retryMs: RETRY_MS, safetyPollMs: 0 });
     try {
       store.start();
-      await waitFor(() => store.getState().message !== null, '鉴权拒绝的 message 进状态');
-      assert.equal(store.getState().link, 'down'); // 横幅位置不变（连接态仍是断开）
-      assert.match(store.getState().message, /无权访问/);
-      assert.ok(!/连接中断/.test(store.getState().message), '不再拿「连接中断」误导排障');
-      denied = false; // 用户重新登录后服务端不再拒
-      await waitFor(() => store.getState().link === 'live' && store.getState().synced, '放行后下一轮轮询自动恢复');
+      await waitFor(() => store.getState().message !== null, 'the auth-rejected message enters state');
+      assert.equal(store.getState().link, 'down'); // the banner slot is unchanged (connection state is still disconnected)
+      assert.match(store.getState().message, /Access denied/);
+      assert.ok(!/Live stream connection lost/.test(store.getState().message), 'no more misleading debugging with "connection lost" wording');
+      denied = false; // after the user signs in again the server stops rejecting
+      await waitFor(() => store.getState().link === 'live' && store.getState().synced, 'the next polling round recovers automatically once allowed through');
       assert.ok(store.getState().table.a);
     } finally {
       store.stop();
@@ -600,9 +600,9 @@ for (const status of [401, 403]) {
   });
 }
 
-// ---- PB-6：会话「侧」（本机 / 远程主服务端）与未桥接 503 ----
+// ---- PB-6: session "side" (local / remote primary server) and unbridged 503 ----
 
-test('setSession 侧变化（本机→远程）：关旧流、清空面板数据、按新侧重开且请求带 sessionId', async () => {
+test('setSession side change (local → remote): closes the old stream, clears the pane data, reopens on the new side, and requests carry sessionId', async () => {
   const seenUrls = [];
   const stub = await startStub({
     onStream: (ctx, url) => {
@@ -614,20 +614,20 @@ test('setSession 侧变化（本机→远程）：关旧流、清空面板数据
   const store = createSnapshotStore({ baseUrl: stub.baseUrl, pollMs: POLL_MS, retryMs: RETRY_MS, safetyPollMs: 0 });
   try {
     store.start();
-    await waitFor(() => store.getState().synced && store.getState().table.a, '本机侧首轮同步');
-    store.setSession('zr~abc12345~sess_remote'); // 切到远程会话：本机表对远程侧是错的
-    assert.equal(store.getState().table.a, undefined); // 同步清屏（旧侧数据不残留）
+    await waitFor(() => store.getState().synced && store.getState().table.a, 'first sync round on the local side');
+    store.setSession('zr~abc12345~sess_remote'); // switch to a remote session: the local table is wrong for the remote side
+    assert.equal(store.getState().table.a, undefined); // clears synchronously (no old-side data left behind)
     assert.equal(store.getState().link, 'starting');
-    await waitFor(() => stub.hits.stream === 2, '侧变化重开流');
-    await waitFor(() => store.getState().synced && store.getState().table.a, '新侧重新同步');
-    assert.ok(seenUrls.at(-1).includes('sessionId=zr~abc12345~sess_remote'), `请求应带虚拟 id（URL 规范化后 ~ 字面），实际 ${seenUrls.at(-1)}`); // 由桥改道
+    await waitFor(() => stub.hits.stream === 2, 'a side change reopens the stream');
+    await waitFor(() => store.getState().synced && store.getState().table.a, 'the new side syncs again');
+    assert.ok(seenUrls.at(-1).includes('sessionId=zr~abc12345~sess_remote'), `request should carry the virtual id (~ literal after URL normalization), got ${seenUrls.at(-1)}`); // rerouted by the bridge
   } finally {
     store.stop();
     await stub.close();
   }
 });
 
-test('setSession 同侧换会话不重开流（数据是整机的）；后续请求改用新参数', async () => {
+test('setSession switching sessions within one side does not reopen the stream (data is whole-machine); later requests use the new parameter', async () => {
   let snapshotQuery = null;
   const stub = await startStub({
     onStream: replay({ id: 'a', repo: '/r', phase: 'running' }),
@@ -636,24 +636,24 @@ test('setSession 同侧换会话不重开流（数据是整机的）；后续请
   const store = createSnapshotStore({ baseUrl: stub.baseUrl, pollMs: POLL_MS, retryMs: RETRY_MS, safetyPollMs: 0 });
   try {
     store.start();
-    await waitFor(() => store.getState().synced, '本机侧首轮同步');
-    store.setSession('zr~abc12345~s1'); // 本机 → A 机：侧变化，重开一次
-    await waitFor(() => stub.hits.stream === 2 && store.getState().synced, '切到 A 机重开并同步');
-    store.setSession('zr~abc12345~s2'); // 同机换会话：数据是整机的，流不动
+    await waitFor(() => store.getState().synced, 'first sync round on the local side');
+    store.setSession('zr~abc12345~s1'); // local → machine A: side change, reopen once
+    await waitFor(() => stub.hits.stream === 2 && store.getState().synced, 'switched to machine A, reopened and synced');
+    store.setSession('zr~abc12345~s2'); // switching sessions on the same machine: data is whole-machine, the stream stays
     await sleep(POLL_MS * 2);
-    assert.equal(stub.hits.stream, 2); // 没有第三次连接
-    // 让流断一次，断言兜底轮询用的是新会话参数
+    assert.equal(stub.hits.stream, 2); // no third connection
+    // drop the stream once, and assert the fallback polling uses the new session parameter
     stub.ctxs[0].cut();
-    await waitFor(() => stub.hits.snapshot >= 1, '断流进轮询');
+    await waitFor(() => stub.hits.snapshot >= 1, 'stream dropped into polling');
     snapshotQuery = stub.urls.snapshot.at(-1);
-    assert.ok(snapshotQuery.includes('sessionId=zr~abc12345~s2'), `轮询应带新会话参数，实际 ${snapshotQuery}`);
+    assert.ok(snapshotQuery.includes('sessionId=zr~abc12345~s2'), `polling should carry the new session parameter, got ${snapshotQuery}`);
   } finally {
     store.stop();
     await stub.close();
   }
 });
 
-test('setSession 不同 serverId 重开；远程切回本机重开且请求不带 sessionId', async () => {
+test('setSession reopens for a different serverId; switching from remote back to local reopens and requests carry no sessionId', async () => {
   const stub = await startStub({
     onStream: replay({ id: 'a', repo: '/r', phase: 'running' }),
     snapshot: liveSnapshot({}),
@@ -661,15 +661,15 @@ test('setSession 不同 serverId 重开；远程切回本机重开且请求不�
   const store = createSnapshotStore({ baseUrl: stub.baseUrl, pollMs: POLL_MS, retryMs: RETRY_MS, safetyPollMs: 0 });
   try {
     store.start();
-    await waitFor(() => store.getState().synced, '首轮同步');
+    await waitFor(() => store.getState().synced, 'first sync round');
     store.setSession('zr~abc12345~s1');
-    await waitFor(() => stub.hits.stream === 2 && store.getState().synced, '切到主机 A：重开');
+    await waitFor(() => stub.hits.stream === 2 && store.getState().synced, 'switched to host A: reopen');
     store.setSession('zr~def67890~s1');
-    await waitFor(() => stub.hits.stream === 3 && store.getState().synced, '切到主机 B：另一台，重开');
-    store.setSession(null); // 切回本机（无主会话）
-    await waitFor(() => stub.hits.stream === 4 && store.getState().synced, '回本机：重开');
-    assert.ok(!stub.urls.stream.at(-1).includes('sessionId='), '本机请求不带 sessionId');
-    // 同侧（本机）再 setSession null：不重开
+    await waitFor(() => stub.hits.stream === 3 && store.getState().synced, 'switched to host B: a different machine, reopen');
+    store.setSession(null); // switch back to local (no primary session)
+    await waitFor(() => stub.hits.stream === 4 && store.getState().synced, 'back to local: reopen');
+    assert.ok(!stub.urls.stream.at(-1).includes('sessionId='), 'local requests carry no sessionId');
+    // setSession(null) again on the same side (local): no reopen
     store.setSession(null);
     await sleep(POLL_MS * 2);
     assert.equal(stub.hits.stream, 4);
@@ -679,9 +679,9 @@ test('setSession 不同 serverId 重开；远程切回本机重开且请求不�
   }
 });
 
-test('503 未桥接（流与轮询都回）：面板显示原因、不退化为本机数据、重试节奏放宽', async () => {
+test('503 unbridged (both stream and polling answer): the pane shows the reason, does not degrade to local data, and the retry cadence widens', async () => {
   let snapshotCalls = 0;
-  let bridged = false; // 模拟主服务端主人中途同意
+  let bridged = false; // simulate the primary server owner consenting mid-run
   const stamps = [];
   const unbridged = () => ({
     status: 503,
@@ -702,30 +702,30 @@ test('503 未桥接（流与轮询都回）：面板显示原因、不退化为�
     pollMs: POLL_MS,
     retryMs: RETRY_MS,
     safetyPollMs: 0,
-    unbridgedRetryMs: 80, // 生产默认 5000；测试注入小值驱动
+    unbridgedRetryMs: 80, // production default is 5000; tests inject a small value to drive it
   });
   try {
     store.start();
-    store.setSession('zr~abc12345~sess_remote'); // 远程会话里的未桥接（流重连后带参数再拒）
-    await waitFor(() => stub.hits.stream >= 2, '远程侧重开后再拒');
-    await waitFor(() => store.getState().message !== null, '未桥接原因进面板');
-    assert.equal(store.getState().link, 'down'); // 横幅位置不变
-    assert.match(store.getState().message, /未允许转发整机数据/);
+    store.setSession('zr~abc12345~sess_remote'); // unbridged inside a remote session (the stream reconnects with the parameter and is rejected again)
+    await waitFor(() => stub.hits.stream >= 2, 'rejected again after the remote-side reopen');
+    await waitFor(() => store.getState().message !== null, 'the unbridged reason enters the pane');
+    assert.equal(store.getState().link, 'down'); // the banner slot is unchanged
+    assert.match(store.getState().message, /the server has not allowed forwarding whole-machine data/);
     const snapAtDown = stub.hits.snapshot;
-    await sleep(200); // 若还是 pollMs=20 的节奏，这段会攒下 ~10 轮；80ms 节奏只应 2-3 轮
+    await sleep(200); // at the pollMs=20 cadence this span would accumulate ~10 rounds; at the 80ms cadence it should only be 2-3
     const pollsDuringDown = stub.hits.snapshot - snapAtDown;
-    assert.ok(pollsDuringDown <= 4, `未桥接期间轮询应放宽节奏，200ms 内轮询了 ${pollsDuringDown} 次`);
+    assert.ok(pollsDuringDown <= 4, `polling should slow its cadence while unbridged, but polled ${pollsDuringDown} times within 200ms`);
     if (stamps.length >= 2) {
       const gap = stamps.at(-1) - stamps.at(-2);
-      assert.ok(gap >= 60, `相邻两轮间隔应接近 unbridgedRetryMs(80ms)，实测 ${gap}ms`);
+      assert.ok(gap >= 60, `the gap between adjacent polls should be close to unbridgedRetryMs(80ms), got ${gap}ms`);
     }
-    // 关键：不退化为本机数据——未桥接期间每个请求仍带着远程会话参数，等桥恢复自动接上
+    // crucial: no degradation to local data — every request while unbridged still carries the remote session parameter, ready to reconnect once the bridge recovers
     for (const url of stub.urls.snapshot) {
-      assert.ok(url.includes('sessionId=zr~'), `未桥接期间请求仍带 sessionId，实际 ${url}`);
+      assert.ok(url.includes('sessionId=zr~'), `requests should still carry sessionId while unbridged, got ${url}`);
     }
-    bridged = true; // 桥上了：流重试或下一轮轮询任一先到都该恢复
-    await waitFor(() => store.getState().link === 'live' && store.getState().synced, '桥恢复后自动接上');
-    assert.equal(store.getState().message, null); // 恢复后横幅清掉
+    bridged = true; // bridged: whichever arrives first, the stream retry or the next polling round, should recover
+    await waitFor(() => store.getState().link === 'live' && store.getState().synced, 'reconnects automatically once the bridge recovers');
+    assert.equal(store.getState().message, null); // the banner is cleared after recovery
     assert.ok(store.getState().table.a);
   } finally {
     store.stop();
@@ -733,38 +733,38 @@ test('503 未桥接（流与轮询都回）：面板显示原因、不退化为�
   }
 });
 
-test('503 未桥接：体读不出 reason 时按 unknown 走「其他」文案；各 reason 的文案对表', async () => {
+test('503 unbridged: when the reason cannot be read from the body, fall to the "other" wording via unknown; each reason\'s wording compared against the table', async () => {
   const stub = await startStub({
-    onStream: (ctx) => ctx.rejectUnbridged('declaration-mismatch'), // 体里有 reason（非专名 → 其他文案）
-    snapshot: () => ({ status: 503, headers: { 'x-zen-remote': 'unbridged' }, body: 'not json' }), // 体不是 JSON → unknown
+    onStream: (ctx) => ctx.rejectUnbridged('declaration-mismatch'), // the body has a reason (not a named kind → the "other" wording)
+    snapshot: () => ({ status: 503, headers: { 'x-zen-remote': 'unbridged' }, body: 'not json' }), // the body is not JSON → unknown
   });
   const store = createSnapshotStore({ baseUrl: stub.baseUrl, pollMs: POLL_MS, retryMs: 5_000, safetyPollMs: 0 });
   try {
     store.start();
-    await waitFor(() => store.getState().message !== null, '未桥接原因进面板');
-    assert.match(store.getState().message, /插件桥未桥接，原因：declaration-mismatch/, '非专名 reason 附原文');
+    await waitFor(() => store.getState().message !== null, 'the unbridged reason enters the pane');
+    assert.match(store.getState().message, /Plugin bridge not bridged, reason: declaration-mismatch/, 'a non-named reason carries the raw text');
   } finally {
     store.stop();
     await stub.close();
   }
 });
 
-test('unbridgedMessageOf：四类专名文案 + 其他附 reason 原文', () => {
-  assert.match(unbridgedMessageOf('not-on-server'), /未安装同版本/);
-  assert.match(unbridgedMessageOf('version-mismatch'), /未安装同版本/);
-  assert.match(unbridgedMessageOf('consent-off'), /未允许转发整机数据/);
-  assert.match(unbridgedMessageOf('offline'), /中继离线/);
-  assert.match(unbridgedMessageOf('server-too-old'), /版本过旧/);
-  assert.match(unbridgedMessageOf('weird-reason'), /weird-reason/); // 其他：附原文
+test('unbridgedMessageOf: wording for the four named kinds + others carrying the raw reason', () => {
+  assert.match(unbridgedMessageOf('not-on-server'), /does not have the same version installed/);
+  assert.match(unbridgedMessageOf('version-mismatch'), /does not have the same version installed/);
+  assert.match(unbridgedMessageOf('consent-off'), /the server has not allowed forwarding whole-machine data/);
+  assert.match(unbridgedMessageOf('offline'), /the relay is offline/);
+  assert.match(unbridgedMessageOf('server-too-old'), /the server version is too old/);
+  assert.match(unbridgedMessageOf('weird-reason'), /weird-reason/); // other: carries the raw text
   assert.match(unbridgedMessageOf('not-shared'), /not-shared/);
 });
 
-test('createSnapshotStore：unbridgedRetryMs 非正数构造即抛清晰错误', () => {
+test('createSnapshotStore: non-positive unbridgedRetryMs throws a clear error at construction', () => {
   assert.throws(() => createSnapshotStore({ baseUrl: '', unbridgedRetryMs: 0 }), /unbridgedRetryMs/);
   assert.throws(() => createSnapshotStore({ baseUrl: '', unbridgedRetryMs: -5 }), /unbridgedRetryMs/);
 });
 
-test('侧切换竞态：切侧后旧连接再推的一行不进新侧状态，旧流被 abort 也不误报退化 warn', async () => {
+test('side-switch race: a line pushed by the old connection after the switch does not enter the new side\'s state, and aborting the old stream does not false-alarm the degraded warn', async () => {
   const stub = await startStub({
     onStream: replay({ id: 'a', repo: '/r', phase: 'running' }),
     snapshot: liveSnapshot({}),
@@ -775,19 +775,19 @@ test('侧切换竞态：切侧后旧连接再推的一行不进新侧状态，�
   console.warn = (...args) => warnings.push(args.join(' '));
   try {
     store.start();
-    await waitFor(() => store.getState().synced && store.getState().table.a, '本机侧同步');
-    const staleCtx = stub.ctxs.at(-1); // 本机流的桩侧句柄：切侧后客户端已 abort 这条连接
-    store.setSession('zr~abc12345~s1'); // 切远程：halt（abort 旧流）+ 清屏 + 新流重开
-    await waitFor(() => stub.hits.stream === 2 && store.getState().synced, '新侧重开并同步');
-    staleCtx.send({ type: 'session', session: { id: 'ghost', repo: '/r', phase: 'running' } }); // 旧连接迟到的行
+    await waitFor(() => store.getState().synced && store.getState().table.a, 'local side synced');
+    const staleCtx = stub.ctxs.at(-1); // the stub-side handle of the local stream: after the switch the client has aborted this connection
+    store.setSession('zr~abc12345~s1'); // switch to remote: halt (abort the old stream) + clear + reopen a new stream
+    await waitFor(() => stub.hits.stream === 2 && store.getState().synced, 'the new side reopens and syncs');
+    staleCtx.send({ type: 'session', session: { id: 'ghost', repo: '/r', phase: 'running' } }); // a late line on the old connection
     await sleep(POLL_MS * 3);
-    assert.equal(store.getState().table.ghost, undefined, '旧侧的行不得进新侧状态');
+    assert.equal(store.getState().table.ghost, undefined, 'a line from the old side must not enter the new side\'s state');
     assert.ok(
-      !warnings.some((w) => /实时流连接失败/.test(w)),
-      `旧流被 abort 不该误报「退化为轮询」，却打了：${warnings.join(' | ')}`,
+      !warnings.some((w) => /Live stream connection failed/.test(w)),
+      `an aborted old stream must not false-alarm "fell back to polling", but warned: ${warnings.join(' | ')}`,
     );
     stub.ctxs.at(-1).send({ type: 'session', session: { id: 'b', repo: '/r', phase: 'running' } });
-    await waitFor(() => store.getState().table.b, '新侧流照常活着（顺证切侧没把新流弄坏）');
+    await waitFor(() => store.getState().table.b, 'the new side\'s stream is still alive as usual (also proving the switch did not break the new stream)');
   } finally {
     console.warn = originalWarn;
     store.stop();
