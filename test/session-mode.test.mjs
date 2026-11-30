@@ -303,9 +303,9 @@ test('a plan proposal suspends as a plan approval that prints the plan; approve 
   // follow leaves with 5 and prints the plan; list names the approval at the end of its line
   const follow = runBin(env.env, ['follow', env.entry.id]);
   assert.equal(follow.status, 5, `stdout: ${follow.stdout} stderr: ${follow.stderr}`);
-  assert.match(follow.stdout, new RegExp(`挂起·plan approval —— approve ${env.entry.id} `));
+  assert.match(follow.stdout, new RegExp(`pending plan approval — approve ${env.entry.id} `));
   assert.ok(follow.stdout.includes(PLAN), follow.stdout);
-  assert.match(runBin(env.env, ['list']).stdout, new RegExp(`\\[pending\\] .* mode=plan .* 挂起: plan approval$`, 'm'));
+  assert.match(runBin(env.env, ['list']).stdout, new RegExp(`\\[pending\\] .* mode=plan .* pending: plan approval$`, 'm'));
 
   // approve
   const approve = runBin(env.env, ['approve', env.entry.id, '--json']);

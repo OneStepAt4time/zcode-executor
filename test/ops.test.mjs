@@ -146,7 +146,7 @@ test('follow：剧本 hang + --timeout 1 → 3，且 mock 记录里没有 sessio
   const follow = runBin(env.env, ['follow', env.entry.id, '--timeout', '1']);
   assert.equal(follow.status, 3, `stderr: ${follow.stderr}`);
   assert.ok(Date.now() - started >= 900); // 真的等了 1 秒
-  assert.match(follow.stdout, /没有取消任何东西/);
+  assert.match(follow.stdout, /nothing was cancelled/);
   assert.equal(readRecord(env.recordPath).some((m) => m.method === 'session/stop'), false);
   trackRunnerPids(env.runsDir);
 });
