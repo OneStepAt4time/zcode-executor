@@ -1,30 +1,31 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>zcode 任务 · DSH 右侧栏观察面板样板</title>
+<title>zcode tasks · DSH right-sidebar watch pane mockup</title>
 <!--
-  dsh-zcode-executor 观察面板样板（自包含 HTML，浏览器直接打开）。
-  数据是手工摆的样例，覆盖：挂起审批、执行中（含回复/工具）、闲时排队、刚结束卡片、已结束行、断连横幅。
-  面板宽 348px，按 DSH 官方右侧栏密度画。
+  dsh-zcode-executor watch pane mockup (self-contained HTML, opens directly in a browser).
+  The data is hand-arranged samples covering: a pending approval, running (with reply/tools), off-peak queueing,
+  a just-finished card, finished lines, and the disconnection banner.
+  The pane is 348px wide, drawn to the DSH official right sidebar's density.
 
-  与真实实现的对应关系（落成 React 组件时照此搬运）：
-  · 主题：变量名用官方 --dsw-alias-* 令牌 + body[data-ds-dark-theme] 深浅钩子；
-    真实插件里这些令牌由宿主提供，只需 var() 引用（样板里为了独立打开才自带取值）。
-  · 样式注入：真实实现照 zen-remote 的做法，TS 模板字符串 CSS + <style data-plugin="dsh-zcode-executor">。
-  · 图标：一套 20×20、1.6px 圆角描边的 SVG 家族（本文件 <symbol> 部分）；
-    执行中（脉冲）与闲时排队（转弧）是动态图标，内联 SVG + CSS 关键帧——对应 CC mod pane.mjs 的图片模式动画，
-    在这里是真 DOM 动画。静态图标将来优先取宿主 Icon*Regular 同风格替换。
-  · 信息架构与文案：与 zcode-executor hooks/view.mjs 对齐（三段、结果文案表、10 分钟内成卡片）。
-  · 面板只看不应答：没有任何 approve/deny/answer 控件（AGENTS.md 硬约束）。
+  Correspondence with the real implementation (follow this when landing the React components):
+  · Theming: variable names use the official --dsw-alias-* tokens + the body[data-ds-dark-theme] light/dark hook;
+    in the real plugin these tokens are provided by the host and only referenced via var() (the mockup carries its own values only so it opens standalone).
+  · Style injection: the real implementation follows zen-remote's approach — a TS template-string CSS + <style data-plugin="dsh-zcode-executor">.
+  · Icons: one family of 20×20, 1.6px round-capped stroked SVGs (this file's <symbol> section);
+    running (pulse) and off-peak queueing (spinning arc) are dynamic icons, inline SVG + CSS keyframes — matching the CC mod pane.mjs's image-mode animation;
+    here they are real DOM animations. Static icons will later prefer same-style host Icon*Regular replacements.
+  · Information architecture and copy: aligned with zcode-executor hooks/view.mjs (three sections, the result-copy table, cardify within 10 minutes).
+  · The pane watches only, never answers: no approve/deny/answer controls at all (an AGENTS.md hard constraint).
 -->
 <style>
-  /* ---- 主题令牌：真实插件由宿主提供，这里自带近似取值以便独立预览 ---- */
+  /* ---- Theme tokens: the real plugin gets these from the host; approximate values carried here for standalone preview ---- */
   :root {
-    --dsw-alias-bg-base: #f4f5f7;            /* 应用底 */
-    --dsw-alias-bg-layer-1: #ffffff;         /* 面板/卡片面 */
-    --dsw-alias-bg-layer-2: #eef0f3;         /* 次级面（代码块、分段控件槽） */
+    --dsw-alias-bg-base: #f4f5f7;            /* app base */
+    --dsw-alias-bg-layer-1: #ffffff;         /* pane/card surface */
+    --dsw-alias-bg-layer-2: #eef0f3;         /* secondary surface (code blocks, segmented control track) */
     --dsw-alias-bg-layer-3: #e4e7ec;
     --dsw-alias-border-l1: #e6e8ec;
     --dsw-alias-border-l2: #d6dae1;
@@ -40,7 +41,7 @@
     --dsw-alias-state-idle-primary: #6e7681;
     --dsw-alias-state-business-primary: #4f6ef7;
     --dsw-focus-ring-color: #4176e6;
-    /* 插件自有派生色（同风格状态色，深浅各配） */
+    /* the plugin's own derived colors (same-style status colors, light and dark each configured) */
     --zxe-ok: var(--dsw-alias-state-success-primary);
     --zxe-warn: var(--dsw-alias-state-warn-primary);
     --zxe-err: var(--dsw-alias-state-error-primary);
@@ -79,21 +80,21 @@
   }
   code, pre, .mono { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 11.5px; }
 
-  /* ---- 舞台：模拟桌面 App，右侧栏贴右 ---- */
+  /* ---- Stage: simulates the desktop App, sidebar flush right ---- */
   .stage { display: flex; justify-content: flex-end; height: 100vh; }
   .stage-note {
     position: fixed; left: 16px; bottom: 14px; color: var(--dsw-alias-label-dimmed);
     font-size: 11px; user-select: none;
   }
 
-  /* ---- 右侧栏面板（官方 chrome 由宿主画，这里只摆标题行示意） ---- */
+  /* ---- Right sidebar pane (official chrome drawn by the host; only a sample title row here) ---- */
   .sidebar {
     width: 348px; height: 100%;
     background: var(--dsw-alias-bg-layer-1);
     border-left: 1px solid var(--dsw-alias-border-l2);
     display: flex; flex-direction: column;
   }
-  .tabbar { /* 宿主提供的 tab 标题行，仅示意 */
+  .tabbar { /* the host-provided tab title row, for illustration only */
     display: flex; align-items: center; gap: 8px;
     height: 38px; padding: 0 12px; flex: none;
     border-bottom: 1px solid var(--dsw-alias-border-l1);
@@ -110,7 +111,7 @@
   .pane::-webkit-scrollbar { width: 8px; }
   .pane::-webkit-scrollbar-thumb { background: var(--dsw-alias-border-l2); border-radius: 4px; }
 
-  /* ---- 摘要行 ---- */
+  /* ---- Summary row ---- */
   .summary {
     position: sticky; top: 0; z-index: 3;
     display: flex; align-items: center; gap: 6px;
@@ -138,7 +139,7 @@
   .live .mono { letter-spacing: .2px; }
   .live[data-link="down"] { color: var(--zxe-err); }
 
-  /* ---- 范围切换（SegmentedControl 风格） ---- */
+  /* ---- Scope switch (SegmentedControl style) ---- */
   .scopebar {
     display: flex; gap: 8px; align-items: center;
     padding: 8px 12px 0;
@@ -157,7 +158,7 @@
   }
   .scope-note { font-size: 11px; color: var(--dsw-alias-label-dimmed); }
 
-  /* ---- 断连横幅 ---- */
+  /* ---- Disconnection banner ---- */
   .banner {
     display: none; margin: 8px 12px 0; padding: 6px 10px;
     border-radius: 8px; font-size: 11.5px;
@@ -166,7 +167,7 @@
   }
   .sidebar[data-link="down"] .banner { display: block; }
 
-  /* ---- 分段标题（吸顶） ---- */
+  /* ---- Section headers (sticky) ---- */
   .sechead {
     position: sticky; top: 0; z-index: 2;
     display: flex; align-items: baseline; gap: 8px;
@@ -179,7 +180,7 @@
   .sechead .n { color: var(--dsw-alias-label-dimmed); font-weight: 400; }
   .sechead { scroll-margin-top: 40px; }
 
-  /* ---- 卡片 ---- */
+  /* ---- Cards ---- */
   .cards { padding: 8px 12px 4px; display: flex; flex-direction: column; gap: 8px; }
   .card {
     --c: var(--zxe-dim);
@@ -221,7 +222,7 @@
   .repotag { display: none; }
   body[data-scope="all"] .repotag { display: inline; }
 
-  /* 挂起正文：命令/参数代码块 */
+  /* Pending body: command/arguments code block */
   .pend-body { margin-top: 7px; }
   .pend-body pre {
     margin: 0; padding: 7px 9px; border-radius: 7px;
@@ -232,7 +233,7 @@
   .reason::before { content: ""; }
   .hint { margin-top: 6px; font-size: 11px; color: var(--dsw-alias-label-dimmed); }
 
-  /* 回复区（Markdown）：默认收起两行，点开全文 */
+  /* Reply area (Markdown): collapsed to two lines by default, click for the full text */
   .reply { margin-top: 8px; border-left: 2px solid color-mix(in srgb, var(--zxe-ok) 45%, transparent); padding-left: 9px; }
   .reply .peek, .reply .full { color: var(--dsw-alias-label-secondary); font-size: 12px; }
   .reply .peek p { margin: 0 0 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -259,7 +260,7 @@
   .fold:hover { color: var(--dsw-alias-label-primary); text-decoration: underline; }
   .fold:focus-visible { outline: 2px solid var(--dsw-focus-ring-color); outline-offset: 1px; border-radius: 4px; }
 
-  /* 工具行 */
+  /* Tool rows */
   .tools { margin-top: 7px; display: flex; flex-direction: column; gap: 2px; }
   .tool { display: flex; gap: 7px; align-items: baseline; min-width: 0; font-size: 11.5px; }
   .tool .g { flex: none; width: 14px; text-align: center; font-weight: 700; }
@@ -271,7 +272,7 @@
   .tool.bad .g, .tool.bad .tn { color: var(--zxe-err); }
   .tool.active .ts { color: var(--dsw-alias-label-secondary); }
 
-  /* 已结束：一行一条 */
+  /* Finished: one row per entry */
   .rows { padding: 4px 12px 14px; display: flex; flex-direction: column; }
   .row {
     display: flex; align-items: center; gap: 8px;
@@ -292,16 +293,16 @@
   .row.r-idle .sticon, .row.r-idle .rl,
   .row.r-exited .sticon, .row.r-exited .rl { color: var(--zxe-dim); }
 
-  /* ---- 图标族 ---- */
+  /* ---- Icon family ---- */
   .icon { display: block; }
   .icon use { pointer-events: none; }
 
-  /* 动态图标：执行中脉冲（呼吸点 + 扩散环） */
+  /* Dynamic icon: running pulse (breathing dot + expanding ring) */
   .apulse .p-dot { animation: zxe-breathe 1.6s ease-in-out infinite; }
   .apulse .p-ring { transform-origin: 10px 10px; animation: zxe-ring 1.6s ease-out infinite; }
   @keyframes zxe-breathe { 0%, 100% { opacity: 1; } 50% { opacity: .6; } }
   @keyframes zxe-ring { 0% { transform: scale(1); opacity: .5; } 75%, 100% { transform: scale(2.05); opacity: 0; } }
-  /* 动态图标：闲时排队（匀速转弧） */
+  /* Dynamic icon: off-peak queueing (constant-speed spinning arc) */
   .aqueue .q-arc { transform-origin: 10px 10px; animation: zxe-spin 1.4s linear infinite; }
   @keyframes zxe-spin { to { transform: rotate(360deg); } }
   .apulse .p-dot, .apulse .p-ring { fill: none; stroke: var(--zxe-ok); stroke-width: 1.6; }
@@ -313,7 +314,7 @@
     .apulse .p-dot, .apulse .p-ring, .aqueue .q-arc { animation: none; }
   }
 
-  /* ---- 样板专用：面板外的演示控件与图标一览（不进正式面板） ---- */
+  /* ---- Mockup-only: demo controls and the icon legend outside the pane (not part of the real pane) ---- */
   .controls {
     position: fixed; left: 16px; top: 16px; width: 250px;
     background: var(--dsw-alias-bg-layer-1); border: 1px solid var(--dsw-alias-border-l2);
@@ -346,7 +347,7 @@
 </head>
 <body data-scope="proj" data-ds-dark-theme="">
 
-<!-- 静态图标族：20×20 / 1.6px 圆头描边，风格与宿主 Icon*Regular 对齐 -->
+<!-- Static icon family: 20×20 / 1.6px round-cap stroke, styled to match the host's Icon*Regular -->
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
   <defs>
     <symbol id="i-pause" viewBox="0 0 20 20"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="7.2"/><path d="M8 7.7v4.6M12 7.7v4.6"/></g></symbol>
@@ -365,89 +366,89 @@
 <div class="stage">
 
   <aside class="sidebar" id="sidebar" data-link="live">
-    <!-- 宿主画的 tab 标题行（示意） -->
+    <!-- The host-drawn tab title row (illustrative) -->
     <div class="tabbar">
       <span class="t-ico"><svg class="icon" width="16" height="16"><use href="#i-tab"/></svg></span>
-      <span class="t-title">zcode 任务</span>
+      <span class="t-title">zcode tasks</span>
       <span class="t-sp"></span>
       <span class="t-btn"><svg class="icon" width="14" height="14"><use href="#i-idle"/></svg></span>
       <span class="t-btn"><svg class="icon" width="14" height="14"><use href="#i-cancel"/></svg></span>
     </div>
 
     <div class="pane">
-      <!-- 摘要行：三段计数 + 实时指示（动态脉冲点） -->
+      <!-- Summary row: the three section counts + live indicator (dynamic pulse dot) -->
       <div class="summary">
-        <a class="count c-todo" href="#sec-todo"><span class="dot"></span>待处理 <b>1</b></a>
-        <a class="count c-doing" href="#sec-doing"><span class="dot"></span>执行中 <b>2</b></a>
-        <a class="count c-done" href="#sec-done"><span class="dot"></span>已结束 <b>6</b></a>
+        <a class="count c-todo" href="#sec-todo"><span class="dot"></span>Pending <b>1</b></a>
+        <a class="count c-doing" href="#sec-doing"><span class="dot"></span>Running <b>2</b></a>
+        <a class="count c-done" href="#sec-done"><span class="dot"></span>Finished <b>6</b></a>
         <span class="live" id="live" data-link="live">
           <svg class="apulse" width="12" height="12" viewBox="0 0 20 20" aria-hidden="true"><circle class="p-ring" cx="10" cy="10" r="4.4"/><circle class="p-dot" cx="10" cy="10" r="4"/></svg>
           <span class="mono" id="clock">14:32:08</span>
         </span>
       </div>
 
-      <!-- 范围切换：默认本项目，可切全部 -->
+      <!-- Scope switch: this project by default, all switchable -->
       <div class="scopebar">
-        <span class="seg" role="group" aria-label="显示范围">
-          <button type="button" data-scope-btn="proj" aria-pressed="true">本项目</button>
-          <button type="button" data-scope-btn="all" aria-pressed="false">全部项目</button>
+        <span class="seg" role="group" aria-label="Show scope">
+          <button type="button" data-scope-btn="proj" aria-pressed="true">This project</button>
+          <button type="button" data-scope-btn="all" aria-pressed="false">All projects</button>
         </span>
         <span class="scope-note" id="scopeNote">zcode-executor</span>
       </div>
 
-      <!-- 断连横幅（watch 意外退出，5 秒后重连） -->
-      <div class="banner" id="banner">实时连接中断（watch 已退出），5 秒后重连。重连完成前的变化不补提示。</div>
+      <!-- Disconnection banner (watch exited unexpectedly, reconnecting in 5 seconds) -->
+      <div class="banner" id="banner">Live connection interrupted (watch exited), reconnecting in 5 seconds. Changes made before reconnection completes are not backfilled.</div>
 
-      <!-- 待处理 -->
-      <div class="sechead" id="sec-todo">待处理 <span class="n">1</span></div>
+      <!-- Pending -->
+      <div class="sechead" id="sec-todo">Pending <span class="n">1</span></div>
       <div class="cards">
         <article class="card k-pend" data-project="zcode-executor">
           <div class="chead">
             <span class="sticon"><svg class="icon" width="16" height="16"><use href="#i-pause"/></svg></span>
-            <span class="clabel">挂起：审批请求（Bash）</span>
-            <span class="corner elapsed" data-min="3">已等待 3 分钟</span>
+            <span class="clabel">Pending: approval request (Bash)</span>
+            <span class="corner elapsed" data-min="3">Waited 3 min</span>
           </div>
           <div class="meta">x_9f31c2a0 · tasks/T4-board.md</div>
           <div class="pend-body">
             <pre class="mono">rm -rf node_modules && npm ci</pre>
-            <div class="reason">原因：含删除操作，慢判转人工——任何越出执行副本的写入或删除一律转人工。</div>
-            <div class="hint">由派单智能体在对话中处理</div>
+            <div class="reason">Reason: contains a delete operation; the slow review escalated to a human — any write or delete reaching outside the worktree escalates to a human.</div>
+            <div class="hint">Handled by the dispatch agent in the conversation</div>
           </div>
         </article>
       </div>
 
-      <!-- 执行中 -->
-      <div class="sechead" id="sec-doing">执行中 <span class="n">2</span></div>
+      <!-- Running -->
+      <div class="sechead" id="sec-doing">Running <span class="n">2</span></div>
       <div class="cards">
         <article class="card k-run" data-project="zcode-executor">
           <div class="chead">
             <span class="sticon"><svg class="apulse" width="16" height="16" viewBox="0 0 20 20" aria-hidden="true"><circle class="p-ring" cx="10" cy="10" r="4.4"/><circle class="p-dot" cx="10" cy="10" r="4"/></svg></span>
-            <span class="clabel">执行中</span>
+            <span class="clabel">Running</span>
             <span class="ctitle">T2-auth-flow</span>
-            <span class="corner elapsed" data-min="6">已运行 6 分钟</span>
+            <span class="corner elapsed" data-min="6">Running 6 min</span>
           </div>
           <div class="meta">x_a1b2c3d4 · tasks/T2-auth.md</div>
           <div class="reply" data-reply>
             <div class="peek">
-              <p>会话过期的问题定位到了：<code>refresh()</code> 在 401 后没有重试，token 就断了。</p>
-              <p>修法是给 client 加一层重试队列，过期时先续 token 再重放原请求。</p>
+              <p>Found the session-expiry problem: <code>refresh()</code> doesn't retry after a 401, so the token just breaks.</p>
+              <p>The fix is a retry queue on the client — on expiry renew the token first, then replay the original request.</p>
             </div>
             <div class="full">
-              <p>会话过期的问题定位到了：<code>refresh()</code> 在 401 后没有重试，token 就断了。</p>
-              <p>修法是给 client 加一层重试队列，过期时先续 token 再重放原请求。要点：</p>
+              <p>Found the session-expiry problem: <code>refresh()</code> doesn't retry after a 401, so the token just breaks.</p>
+              <p>The fix is a retry queue on the client — on expiry renew the token first, then replay the original request. Key points:</p>
               <ul>
-                <li><code>authFetch()</code> 包一层，401 时挂进队列等续期；</li>
-                <li>并发请求只触发一次 <code>refresh()</code>，其余共享同一个 Promise；</li>
-                <li>续期失败统一抛 <code>SessionExpired</code>，路由层跳登录。</li>
+                <li>wrap <code>authFetch()</code> so a 401 enqueues the request to await renewal;</li>
+                <li>concurrent requests trigger <code>refresh()</code> only once, the rest sharing the same Promise;</li>
+                <li>a failed renewal throws <code>SessionExpired</code> uniformly, and the routing layer jumps to login.</li>
               </ul>
               <pre class="mono">const r = await fetch(url, init);
 if (r.status === 401 &amp;&amp; !init.__retried) {
   await refreshOnce();
   return authFetch(url, { ...init, __retried: true });
 }</pre>
-              <p>改完跑 <code>npm test</code>，两处旧用例要跟着改 mock。</p>
+              <p>After the change run <code>npm test</code>; two old cases need their mocks updated to match.</p>
             </div>
-            <button class="fold" type="button" data-fold>展开回复</button>
+            <button class="fold" type="button" data-fold>Expand reply</button>
           </div>
           <div class="tools">
             <div class="tool active"><span class="g">▸</span><span class="tn">Bash</span><span class="ts mono">npm test -- --runInBand</span></div>
@@ -460,61 +461,61 @@ if (r.status === 401 &amp;&amp; !init.__retried) {
         <article class="card k-queue" data-project="zcode-executor">
           <div class="chead">
             <span class="sticon"><svg class="aqueue" width="16" height="16" viewBox="0 0 20 20" aria-hidden="true"><circle class="q-track" cx="10" cy="10" r="6.6"/><circle class="q-arc" cx="10" cy="10" r="6.6" stroke-dasharray="10.4 31"/></svg></span>
-            <span class="clabel">闲时排队中，第 2 位</span>
-            <span class="corner elapsed" data-min="12">已排 12 分钟</span>
+            <span class="clabel">Off-peak queueing, position 2</span>
+            <span class="corner elapsed" data-min="12">Queued 12 min</span>
           </div>
-          <div class="meta">x_77aa01ff · tasks/T5-rename.md · 等服务器放出闲时算力</div>
+          <div class="meta">x_77aa01ff · tasks/T5-rename.md · waiting for the server to release off-peak capacity</div>
         </article>
       </div>
 
-      <!-- 已结束：10 分钟内成卡片，之后一行一条（上限 20 条，超出滚动） -->
-      <div class="sechead" id="sec-done">已结束 <span class="n">最近 6 条</span></div>
+      <!-- Finished: cardified within 10 minutes, one line per entry after (cap 20 entries, scroll beyond) -->
+      <div class="sechead" id="sec-done">Finished <span class="n">latest 6</span></div>
       <div class="cards">
         <article class="card k-recent" data-outcome="done" data-project="zcode-executor">
           <div class="chead">
             <span class="sticon"><svg class="icon" width="16" height="16"><use href="#i-done"/></svg></span>
-            <span class="clabel">已完成</span>
+            <span class="clabel">Completed</span>
             <span class="ctitle">T1-api-client</span>
             <span class="corner">14:26</span>
           </div>
           <div class="meta">x_4e0b19cc · tasks/T1-api.md<span class="repotag"> · zcode-executor</span></div>
           <div class="reply" data-reply>
             <div class="peek">
-              <p>client 封装完成，四个端点都有测试覆盖，<code>npm test</code> 41 个用例全绿。</p>
-              <p>分页游标按你说的放到了响应头 <code>X-Next</code>，没动响应体结构。</p>
+              <p>Client wrapper done; all four endpoints have test coverage, <code>npm test</code> 41 cases all green.</p>
+              <p>The pagination cursor went into the response header <code>X-Next</code> as you asked; the response body structure is untouched.</p>
             </div>
             <div class="full">
-              <p>client 封装完成，四个端点都有测试覆盖，<code>npm test</code> 41 个用例全绿。</p>
-              <p>分页游标按你说的放到了响应头 <code>X-Next</code>，没动响应体结构。改动集中在 <code>src/client/index.ts</code>，公开面只有 <code>createClient()</code> 一个入口。</p>
+              <p>Client wrapper done; all four endpoints have test coverage, <code>npm test</code> 41 cases all green.</p>
+              <p>The pagination cursor went into the response header <code>X-Next</code> as you asked; the response body structure is untouched. The changes are concentrated in <code>src/client/index.ts</code>, with <code>createClient()</code> as the single public entry.</p>
             </div>
-            <button class="fold" type="button" data-fold>展开回复</button>
+            <button class="fold" type="button" data-fold>Expand reply</button>
           </div>
         </article>
       </div>
       <div class="rows">
         <div class="row r-timeout" data-project="zcode-executor">
           <svg class="icon sticon-i" width="15" height="15" style="color:var(--zxe-warn)"><use href="#i-timeout"/></svg>
-          <span class="rl">已超时</span><span class="rt">T0-probe · 基线探针</span>
+          <span class="rl">Timed out</span><span class="rt">T0-probe · baseline probe</span>
           <span class="rrepo">zcode-executor</span><span class="rat mono">14:02</span>
         </div>
         <div class="row r-failed" data-project="zcode-executor">
           <svg class="icon" width="15" height="15" style="color:var(--zxe-err)"><use href="#i-fail"/></svg>
-          <span class="rl">执行失败</span><span class="rt">T3-flaky-test</span>
+          <span class="rl">Failed</span><span class="rt">T3-flaky-test</span>
           <span class="rrepo">zcode-executor</span><span class="rat mono">13:44</span>
         </div>
         <div class="row r-cancel foreign" data-project="zeta-base">
           <svg class="icon" width="15" height="15" style="color:var(--zxe-dim)"><use href="#i-cancel"/></svg>
-          <span class="rl">已取消</span><span class="rt">T6-bench</span>
+          <span class="rl">Cancelled</span><span class="rt">T6-bench</span>
           <span class="rrepo">zeta-base</span><span class="rat mono">12:51</span>
         </div>
         <div class="row r-idle" data-project="zcode-executor">
           <svg class="icon" width="15" height="15" style="color:var(--zxe-dim)"><use href="#i-idle"/></svg>
-          <span class="rl">空闲</span><span class="rt">T9-scratch · 草稿会话</span>
+          <span class="rl">Idle</span><span class="rt">T9-scratch · scratch session</span>
           <span class="rrepo">zcode-executor</span><span class="rat mono">11:20</span>
         </div>
         <div class="row r-exited" data-project="zcode-executor">
           <svg class="icon" width="15" height="15" style="color:var(--zxe-dim)"><use href="#i-exited"/></svg>
-          <span class="rl">已退出</span><span class="rt">x_5f0d21ab</span>
+          <span class="rl">Exited</span><span class="rt">x_5f0d21ab</span>
           <span class="rrepo">zcode-executor</span><span class="rat mono">09:03</span>
         </div>
       </div>
@@ -522,78 +523,78 @@ if (r.status === 401 &amp;&amp; !init.__retried) {
   </aside>
 </div>
 
-<!-- ======== 样板控件（不进正式面板） ======== -->
+<!-- ======== Mockup controls (not part of the real pane) ======== -->
 <div class="controls">
-  <h3>样板控件 · 不属于面板</h3>
+  <h3>Mockup controls · not part of the pane</h3>
   <div class="btns">
-    <button type="button" id="btnTheme">切换 浅色 / 深色</button>
-    <button type="button" id="btnLink">模拟断连（5 秒恢复）</button>
+    <button type="button" id="btnTheme">Switch light / dark</button>
+    <button type="button" id="btnLink">Simulate disconnect (recovers in 5 s)</button>
   </div>
-  <div class="cap">范围切换用面板顶部「本项目 / 全部项目」；「全部」会多出一条 zeta-base 的会话并显示仓库名。摘要行的计数可点跳分段。</div>
+  <div class="cap">Use the pane-top "This project / All projects" for the scope switch; "All" adds a zeta-base session and shows repo names. The summary row's counts click-jump to sections.</div>
 </div>
 
 <div class="iconlab">
-  <h3>状态图标族 · 20/1.6px 圆头描边</h3>
+  <h3>Status icon family · 20/1.6px round-cap stroke</h3>
   <div class="grid">
-    <span class="it dy"><svg class="apulse" width="18" height="18" viewBox="0 0 20 20"><circle class="p-ring" cx="10" cy="10" r="4.4"/><circle class="p-dot" cx="10" cy="10" r="4"/></svg>执行中*</span>
-    <span class="it dyq"><svg class="aqueue" width="18" height="18" viewBox="0 0 20 20"><circle class="q-track" cx="10" cy="10" r="6.6"/><circle class="q-arc" cx="10" cy="10" r="6.6" stroke-dasharray="10.4 31"/></svg>排队*</span>
-    <span class="it"><svg class="icon" width="18" height="18"><use href="#i-pause"/></svg>挂起审批</span>
-    <span class="it"><svg class="icon" width="18" height="18"><use href="#i-question"/></svg>挂起提问</span>
-    <span class="it"><svg class="icon" width="18" height="18"><use href="#i-warn"/></svg>中断</span>
-    <span class="it"><svg class="icon" width="18" height="18"><use href="#i-done"/></svg>已完成</span>
-    <span class="it"><svg class="icon" width="18" height="18"><use href="#i-timeout"/></svg>已超时</span>
-    <span class="it"><svg class="icon" width="18" height="18"><use href="#i-fail"/></svg>执行失败</span>
-    <span class="it"><svg class="icon" width="18" height="18"><use href="#i-cancel"/></svg>已取消</span>
-    <span class="it"><svg class="icon" width="18" height="18"><use href="#i-idle"/></svg>空闲</span>
-    <span class="it"><svg class="icon" width="18" height="18"><use href="#i-exited"/></svg>已退出</span>
-    <span class="it dy"><svg class="apulse" width="18" height="18" viewBox="0 0 20 20"><circle class="p-ring" cx="10" cy="10" r="4.4"/><circle class="p-dot" cx="10" cy="10" r="4"/></svg>实时*</span>
+    <span class="it dy"><svg class="apulse" width="18" height="18" viewBox="0 0 20 20"><circle class="p-ring" cx="10" cy="10" r="4.4"/><circle class="p-dot" cx="10" cy="10" r="4"/></svg>Running*</span>
+    <span class="it dyq"><svg class="aqueue" width="18" height="18" viewBox="0 0 20 20"><circle class="q-track" cx="10" cy="10" r="6.6"/><circle class="q-arc" cx="10" cy="10" r="6.6" stroke-dasharray="10.4 31"/></svg>Queued*</span>
+    <span class="it"><svg class="icon" width="18" height="18"><use href="#i-pause"/></svg>Pending approval</span>
+    <span class="it"><svg class="icon" width="18" height="18"><use href="#i-question"/></svg>Pending question</span>
+    <span class="it"><svg class="icon" width="18" height="18"><use href="#i-warn"/></svg>Interrupted</span>
+    <span class="it"><svg class="icon" width="18" height="18"><use href="#i-done"/></svg>Completed</span>
+    <span class="it"><svg class="icon" width="18" height="18"><use href="#i-timeout"/></svg>Timed out</span>
+    <span class="it"><svg class="icon" width="18" height="18"><use href="#i-fail"/></svg>Failed</span>
+    <span class="it"><svg class="icon" width="18" height="18"><use href="#i-cancel"/></svg>Cancelled</span>
+    <span class="it"><svg class="icon" width="18" height="18"><use href="#i-idle"/></svg>Idle</span>
+    <span class="it"><svg class="icon" width="18" height="18"><use href="#i-exited"/></svg>Exited</span>
+    <span class="it dy"><svg class="apulse" width="18" height="18" viewBox="0 0 20 20"><circle class="p-ring" cx="10" cy="10" r="4.4"/><circle class="p-dot" cx="10" cy="10" r="4"/></svg>Live*</span>
   </div>
-  <div class="cap">带 * 的两个是动态图标（CSS 关键帧）；真实实现里优先换成宿主同风格 Icon*Regular，动态图标保留自绘。</div>
+  <div class="cap">The two marked * are dynamic icons (CSS keyframes); in the real implementation, prefer same-style host Icon*Regular replacements for static ones, keeping the dynamic icons self-drawn.</div>
 </div>
 
 <script>
-  // 样板交互：主题、范围、断连恢复、回复折叠、时钟与时长走字。
-  // 真实实现里这些状态来自 zcode-executor watch --json 的快照流（view.mjs 的 applyLine 同款纯函数）。
+  // Mockup interactions: theme, scope, disconnect/recover, reply folding, the clock and elapsed tickers.
+  // In the real implementation these states come from the zcode-executor watch --json snapshot stream (the same pure functions as view.mjs's applyLine).
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 
-  // 主题：真实实现里宿主已经切好 body[data-ds-dark-theme]，插件只需用令牌，这里手动切。
+  // Theme: in the real implementation the host has already toggled body[data-ds-dark-theme] and the plugin only uses tokens; toggled manually here.
   $('#btnTheme').addEventListener('click', () => {
     const dark = document.body.toggleAttribute('data-ds-dark-theme');
-    $('#btnTheme').textContent = dark ? '当前深色 · 点切浅色' : '切换 浅色 / 深色';
+    $('#btnTheme').textContent = dark ? 'Dark now · click for light' : 'Switch light / dark';
   });
 
-  // 范围：本项目过滤掉其他仓库的会话；全部项目显示并标注仓库名。
+  // Scope: this project hides other repos' sessions; all projects shows them labeled with repo names.
   $$('[data-scope-btn]').forEach((btn) => btn.addEventListener('click', () => {
     document.body.dataset.scope = btn.dataset.scopeBtn;
     $$('[data-scope-btn]').forEach((b) => b.setAttribute('aria-pressed', String(b === btn)));
-    $('#scopeNote').textContent = btn.dataset.scopeBtn === 'all' ? '显示全部项目' : 'zcode-executor';
+    $('#scopeNote').textContent = btn.dataset.scopeBtn === 'all' ? 'Showing all projects' : 'zcode-executor';
   }));
-  // 默认隐藏其他仓库（.foreign），切「全部」时显示
+  // Hide other repos (.foreign) by default; show them when switching to "all"
   const style = document.createElement('style');
   style.textContent = 'body:not([data-scope="all"]) .foreign { display: none; }';
   document.head.appendChild(style);
 
-  // 断连：横幅 + 实时指示变红，5 秒后自动恢复（对应服务端重起 watch）
+  // Disconnect: banner + live indicator turns red, auto-recovery after 5 seconds (matching the server restarting watch)
   $('#btnLink').addEventListener('click', () => {
     const sb = $('#sidebar');
     sb.dataset.link = 'down';
     $('#live').dataset.link = 'down';
-    $('#banner').textContent = '实时连接中断（watch 已退出），5 秒后重连。重连完成前的变化不补提示。';
+    $('#banner').textContent = 'Live connection interrupted (watch exited), reconnecting in 5 seconds. Changes made before reconnection completes are not backfilled.';
     setTimeout(() => {
       sb.dataset.link = 'live';
       $('#live').dataset.link = 'live';
     }, 5000);
   });
 
-  // 回复折叠：真实实现里判定用 view.mjs 的 replyFold（有内容的行超过 2 行才折叠）
+  // Reply folding: the real implementation decides with view.mjs's replyFold (fold only when content lines exceed 2)
   $$('[data-fold]').forEach((btn) => btn.addEventListener('click', () => {
     const reply = btn.closest('[data-reply]');
     const open = reply.classList.toggle('open');
-    btn.textContent = open ? '收起' : '展开回复';
+    btn.textContent = open ? 'Collapse' : 'Expand reply';
   }));
 
-  // 实时时钟 + 「已运行 N 分钟」每分钟走字
+  // Live clock + "Running N min" ticking every minute
   const two = (n) => String(n).padStart(2, '0');
   const clock = $('#clock');
   const tickClock = () => {
@@ -606,8 +607,8 @@ if (r.status === 401 &amp;&amp; !init.__retried) {
     $$('.elapsed').forEach((el) => {
       const m = Number(el.dataset.min || 0) + 1;
       el.dataset.min = m;
-      const kind = el.textContent.startsWith('已等待') ? '已等待' : el.textContent.startsWith('已排') ? '已排' : '已运行';
-      el.textContent = `${kind} ${m} 分钟`;
+      const kind = el.textContent.startsWith('Waited') ? 'Waited' : el.textContent.startsWith('Queued') ? 'Queued' : 'Running';
+      el.textContent = `${kind} ${m} min`;
     });
   }, 60000);
 </script>
