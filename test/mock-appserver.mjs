@@ -69,7 +69,8 @@
 //                                                         schema {interaction:"plan_approval"} + input.plan and no questions
 //     questions:  [same as question, …]                   several requestUserInput requests in one turn (for example feedback,
 //                                                         then the revised plan), sent in order; turn.question is the one-item form
-//     completeDelayMs: 800                                    how many milliseconds to sleep between the answer and completed (T2.8)
+//     setModeError: "text"                                    session/setMode fails with this message (the runner must then fail a plan session's turn instead of sending it)
+//     completeDelayMs: 800                                   how many milliseconds to sleep between the answer and completed (T2.8)
 //     hang:       true                                    push no further events
 //     fail:       {code, message}                         push turn.failed (payload.error). For an invalid off-peak ticket use
 //                                                         {code:'3104', message:…} (invalid ticket) or {code:'3102',
@@ -787,6 +788,19 @@ function handleRequest(msg) {
       // Stopgap: the response shape of resume is unverified (the protocol doc only records the request); tests only need it to
       // succeed and echo sessionId
       respond(id, { session: { sessionId: params.sessionId } });
+      break;
+    }
+    case 'session/setMode': {
+      // Protocol doc "session/setMode": params {sessionId, mode}. The response shape is unverified on a real machine
+      // (the doc records only the request), so it answers {} and a test reads the record file for the call.
+      // script.setModeError makes it fail, to show what the runner does with a mode it could not set
+      if (script.setModeError) {
+        respondError(id, -32603, script.setModeError);
+        break;
+      }
+      const session = state.sessions.find((s) => s.sessionId === params.sessionId); // a resumed session was never created here
+      if (session) session.mode = params.mode;
+      respond(id, {});
       break;
     }
     case 'session/stop': {
