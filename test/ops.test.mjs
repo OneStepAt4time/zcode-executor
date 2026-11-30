@@ -146,7 +146,7 @@ test('follow：剧本 hang + --timeout 1 → 3，且 mock 记录里没有 sessio
   const follow = runBin(env.env, ['follow', env.entry.id, '--timeout', '1']);
   assert.equal(follow.status, 3, `stderr: ${follow.stderr}`);
   assert.ok(Date.now() - started >= 900); // 真的等了 1 秒
-  assert.match(follow.stdout, /nothing was cancelled/);
+  assert.match(follow.stdout, /Nothing was cancelled/);
   assert.equal(readRecord(env.recordPath).some((m) => m.method === 'session/stop'), false);
   trackRunnerPids(env.runsDir);
 });
@@ -312,7 +312,7 @@ test('cancel：回合进行中 cancel → mock 收到 session/stop，last 结算
   await waitFor(async () => (readEvents(env.runsDir).some((e) => e.type === 'executor.send') ? true : undefined));
   const cancel = runBin(env.env, ['cancel', env.entry.id]);
   assert.equal(cancel.status, 0, cancel.stderr);
-  assert.match(cancel.stdout, /已通知 runner/);
+  assert.match(cancel.stdout, /notified the runner/);
   // runner 的回合内轮询 500ms 一次，见到 cancel 文件才发 session/stop：轮询等它出现
   await waitFor(async () => {
     const stop = readRecord(env.recordPath).some((m) => m.method === 'session/stop');
@@ -550,7 +550,7 @@ test('cancel：runner 死了但 pending 还在 → 清理 pending 与 answer（�
   assert.equal(existsSync(path.join(env.runsDir, 'pending.json')), true); // 死前挂起还在
   const cancel = runBin(env.env, ['cancel', env.entry.id]);
   assert.equal(cancel.status, 0, cancel.stderr);
-  assert.match(cancel.stdout, /runner 已不在/);
+  assert.match(cancel.stdout, /the runner is gone/);
   assert.equal(existsSync(path.join(env.runsDir, 'pending.json')), false); // 清理掉了
   assert.equal(existsSync(path.join(env.runsDir, 'answer.json')), false);
 });
@@ -780,7 +780,7 @@ test('结束摘要：闸门计数与文件/Bash 统计进人读输出（T2.8 第
   // allow = 快筛 1 + 慢判 1；ask = 真实 review-disabled 1 + 红线 1 + 慢判 1
   assert.match(follow.stdout, /gate: allowed 2 \(hard-rule suspensions 1, fast review 1, slow review 2, escalated to human 3\)/);
   // a.ts 由 Write/Edit 共用去重、b.ts 来自 inputOmitted 的兜底；Bash t4 两次是同一次调用
-  assert.match(follow.stdout, /changes: a\.ts, b\.ts; Bash 2 call\(s\)/);
+  assert.match(follow.stdout, /changes: a\.ts, b\.ts; 2 Bash call\(s\)/);
 });
 
 test('结束摘要 --json：文件去重且最多 10 个（T2.8 第 1 条）', async (t) => {
