@@ -18,6 +18,9 @@ test.after(async () => {
 
 const T = (n) => `2026-10-02T00:0${n}:00Z`;
 const DEAD_PID = 999999999; // same stale recipe as run.test.mjs: a pid that definitely does not exist
+// A task path or a summary inside cwd comes back from path.relative in the host platform's separator ("/" on POSIX,
+// "\" on Windows): the expectations are assembled with path.join instead of being written as literals
+const rel = (...parts) => path.join(...parts);
 const mkEntry = (id, cwd, extra = {}) => ({ id, sessionId: null, title: 't', cwd, ...extra });
 const telemetry = (n) => ({ type: 'v4/telemetry/event', seq: n, payload: { name: 'tick' } });
 const SEND = { type: 'executor.send', at: T(0), text: '干活', task: null };
@@ -264,16 +267,13 @@ test('snapshotOf: running gives reply/activeTool/recentTools/task, since takes c
   });
   assert.equal(snap.phase, 'running');
   assert.equal(snap.repo, '/repo');
-  assert.equal(snap.task, 'docs/tasks/t.md'); // absolute task path made relative to cwd
+  assert.equal(snap.task, rel('docs', 'tasks', 't.md')); // absolute task path made relative to cwd
   assert.deepEqual(snap.reply, ['第一行', '第二行']);
   assert.deepEqual(snap.activeTool, { toolName: 'Bash', summary: 'npm test' }); // the last still-running call
-  assert.deepEqual(snap.recentTools, [
-    { toolName: 'Read', summary: 'docs/r1.md', ok: true },
-    { toolName: 'Read', summary: 'docs/r2.md', ok: true },
-    { toolName: 'Read', summary: 'docs/r3.md', ok: true },
-    { toolName: 'Read', summary: 'docs/r4.md', ok: true },
-    { toolName: 'Read', summary: 'docs/r5.md', ok: true },
-  ]); // of 6 completed only the last 5 stay (Write c1 is dropped), newest last
+  assert.deepEqual(
+    snap.recentTools,
+    [1, 2, 3, 4, 5].map((n) => ({ toolName: 'Read', summary: rel('docs', `r${n}.md`), ok: true })),
+  ); // of 6 completed only the last 5 stay (Write c1 is dropped), newest last
   assert.equal(snap.since, T(1)); // current.startedAt wins over state.startedAt
   assert.equal(snap.lastEndedAt, null);
   assert.equal(snap.lastEndOutcome, null); // no last.json yet: end result is null
@@ -301,7 +301,7 @@ test('snapshotOf: a pending approval gives pendingDetail and since=pending.at, t
   const snap = snapshotOf({ home, entry: mkEntry('x_00000002', home), repo: null, turnEvents: null });
   assert.equal(snap.phase, 'pending');
   assert.equal(snap.since, T(3));
-  assert.deepEqual(snap.pendingDetail, { kind: 'permission', toolName: 'Write', summary: 'src/b.mjs', reason: '副作用' });
+  assert.deepEqual(snap.pendingDetail, { kind: 'permission', toolName: 'Write', summary: rel('src', 'b.mjs'), reason: '副作用' });
 });
 
 test('snapshotOf: a pending question takes the question field of each item as questionTexts', async (t) => {
@@ -371,7 +371,7 @@ test('snapshotOf: for exited/idle, since falls back last.endedAt → state.updat
   assert.equal(done.lastEndedAt, T(1));
   assert.equal(done.lastEndOutcome, 'done'); // new row in the SPEC snapshot table: end result follows last.json
   assert.equal(done.lastOutcome, 'done');
-  assert.equal(done.task, 'docs/from-last.md'); // without current, take last.task
+  assert.equal(done.task, rel('docs', 'from-last.md')); // without current, take last.task
 
   // endedAt earlier than startedAt (settling of the previous turn): use state.updatedAt instead
   await makeSession(home, 'x_00000006', {
@@ -522,7 +522,7 @@ test('snapshotOf: with a current delivery, task only recognizes current.task (nu
     last: { outcome: 'done', lastText: null, startedAt: T(1), endedAt: T(2), task: 'docs/old-turn.md' },
   });
   const fromLast = snapshotOf({ home, entry: mkEntry('x_00000010', home), repo: null, turnEvents: null });
-  assert.equal(fromLast.task, 'docs/old-turn.md'); // last.task only without a current delivery
+  assert.equal(fromLast.task, rel('docs', 'old-turn.md')); // last.task only without a current delivery
 });
 
 test('snapshotOf: reading state/last before events in the watch order means a runner finishing the turn in between still avoids "already ended + old reply"', async (t) => {
