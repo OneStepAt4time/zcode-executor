@@ -66,7 +66,7 @@ test('send --offpeak --resume：runner 还活着 → 退出码 2，说明原因�
   await writeFile(path.join(s.runsDir, 'lock'), JSON.stringify({ pid: process.pid })); // 本测试进程当作活着的 runner
   const r = await runBin(s.env, ['send', s.entry.id, '--offpeak', '--resume']);
   assert.equal(r.status, 2, r.stderr);
-  assert.match(r.stderr, /^send: .*runner 还活着/m);
+  assert.match(r.stderr, /^send: .*runner is still alive/m);
   assert.equal((await queueFiles(s)).length, 1);
   assert.equal(takeRequests(s).length, 1);
   await assertNoSecrets(s, [r.stdout, r.stderr]);
@@ -79,7 +79,7 @@ test('send --offpeak --resume：队列头不是这次闲时投递的项 → 退�
   await lay(s, { offpeak: offPeakJson(offPeakId, ticket.ticket_id, { phase: 'running' }), queue: [{ text: '普通的活' }] });
   const r = await runBin(s.env, ['send', s.entry.id, '--offpeak', '--resume']);
   assert.equal(r.status, 2, r.stderr);
-  assert.match(r.stderr, /^send: .*队列头不是/m);
+  assert.match(r.stderr, /^send: .*queue head is not/m);
   assert.equal(existsSync(path.join(s.runsDir, 'lock')), false);
   await assertNoSecrets(s, [r.stdout, r.stderr]);
 });

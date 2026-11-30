@@ -31,7 +31,7 @@ test('send --offpeak：runner 活着 → 退出码 2，说要等会话空闲，�
   await writeFile(path.join(s.runsDir, 'lock'), JSON.stringify({ pid: process.pid })); // 本测试进程当作活着的 runner
   const r = await runBin(s.env, ['send', s.entry.id, '活', '--offpeak']);
   assert.equal(r.status, 2, r.stderr);
-  assert.match(r.stderr, /^send: .*空闲/m);
+  assert.match(r.stderr, /^send: .*idle/m);
   assert.equal(s.server.requests.length, 0);
 });
 
@@ -41,7 +41,7 @@ test('send --offpeak：队列非空 → 退出码 2，不取号', async (t) => {
   await writeFile(path.join(s.runsDir, 'queue', '2026-01-01T00-00-00.000Z-1-aaaa.json'), JSON.stringify({ text: '排着的', steer: false }));
   const r = await runBin(s.env, ['send', s.entry.id, '活', '--offpeak']);
   assert.equal(r.status, 2, r.stderr);
-  assert.match(r.stderr, /空闲/);
+  assert.match(r.stderr, /idle/);
   assert.equal(s.server.requests.length, 0);
 });
 
@@ -51,7 +51,7 @@ test('send --offpeak：会话模型不在闲时模型表 → 退出码 2，报�
   const r = await runBin(s.env, ['send', s.entry.id, '活', '--offpeak']);
   assert.equal(r.status, 2, r.stderr);
   assert.match(r.stderr, /GLM-4\.6/);
-  assert.match(r.stderr, /闲时模型/);
+  assert.match(r.stderr, /off-peak model table/);
   assert.equal(s.server.requests.length, 0);
 });
 
@@ -96,7 +96,7 @@ test('send --offpeak：会话的 provider 已不在 provider 表里 → 退出�
   await writeFile(s.zcodeConfigPath, JSON.stringify({ provider: rest }));
   const r = await runBin(s.env, ['send', s.entry.id, '活', '--offpeak']);
   assert.equal(r.status, 2, r.stderr);
-  assert.match(r.stderr, /builtin:bigmodel-coding-plan.*不在 provider 表里/);
+  assert.match(r.stderr, /builtin:bigmodel-coding-plan.*no longer in the provider table/);
   assert.equal(s.server.requests.length, 0);
   assert.equal(existsSync(path.join(s.runsDir, 'offpeak.json')), false);
 });
@@ -248,7 +248,7 @@ test('闲时投递期间：排号时普通 send 与 --steer 都拒（2）；运�
 
   const plain = await runBin(s.env, ['send', s.entry.id, '插队的活']);
   assert.equal(plain.status, 2, plain.stderr);
-  assert.match(plain.stderr, /这条会话有闲时投递在排号或运行，先 cancel 或另开会话/);
+  assert.match(plain.stderr, /has an off-peak dispatch queued or running/);
   const steerQueued = await runBin(s.env, ['send', s.entry.id, '插话', '--steer']);
   assert.equal(steerQueued.status, 2, steerQueued.stderr);
 

@@ -103,7 +103,7 @@ test('runner 已死时 cancel、结算失败：只请求一次，号记进 unset
   trackPids(s.runsDir);
   const cancel = await runBin(s.env, ['cancel', s.entry.id]);
   assert.equal(cancel.status, 0, cancel.stderr);
-  assert.equal([...cancel.stderr.matchAll(/^cancel: 闲时号 mock-ticket-1 结算失败/gm)].length, 1, cancel.stderr);
+  assert.equal([...cancel.stderr.matchAll(/^cancel: off-peak ticket mock-ticket-1 settle failed/gm)].length, 1, cancel.stderr);
   assert.match(cancel.stdout, /结算失败/);
   assert.equal(settleRequests(s).length, 1, '不退避重试');
   const op = offpeakJson(s);
@@ -163,7 +163,7 @@ test('孤儿号结算失败：stderr 一行，照样取新号开跑', async (t) 
   const r = await runBin(s.env, ['send', s.entry.id, '新的活', '--offpeak', '--wait', '--json']);
   trackPids(s.runsDir);
   assert.equal(r.status, 0, r.stderr);
-  assert.equal([...r.stderr.matchAll(new RegExp(`^send: 闲时号 ${ticket.ticket_id} 结算失败`, 'gm'))].length, 1, r.stderr);
+  assert.equal([...r.stderr.matchAll(new RegExp(`^send: off-peak ticket ${ticket.ticket_id} settle failed`, 'gm'))].length, 1, r.stderr);
   await waitRunnerGone(s.runsDir);
   assert.equal(takeRequests(s).length, 2);
   await assertNoSecrets(s, [r.stdout, r.stderr]);
