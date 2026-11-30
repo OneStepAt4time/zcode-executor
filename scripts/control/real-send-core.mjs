@@ -189,15 +189,15 @@ async function main() {
     const session = await attachSession({ client, sessionId, cwd, eventsPath, handlers: gate.handlers });
     emit({ step: 'attach', ok: true, result: { sessionId, eventsPath } });
 
-    // Default dispatch body — a prompt sent to the zcode app (app-bound payload, kept as-is)
-    const text = args.text ?? '在当前目录新建 hello.txt，内容一行 hello，然后结束';
+    // Default dispatch body — a prompt sent to the zcode app
+    const text = args.text ?? 'Create hello.txt in the current directory, content one line: hello, then finish';
     // Timed actions for the checkpoints: interject (v4 sendText guide) and stop (session/stop request); errors only log one line and do not interrupt send
     const timers = [];
     if (args.steerAfter !== undefined) {
       timers.push(setTimeout(async () => {
         try {
-          // Steer text — a prompt sent to the zcode app (app-bound payload, kept as-is)
-          const ack = await session.steer(args.steerText ?? '补充：文件末尾再加一行 steered');
+          // Steer text — a prompt sent to the zcode app
+          const ack = await session.steer(args.steerText ?? 'Addition: append one more line at the end of the file: steered');
           emit({ step: 'steer', ok: true, ...ack });
         } catch (err) {
           emit({ step: 'steer', ok: false, error: scrubValues(String(err?.message ?? err), secrets), details: err?.details ?? null });

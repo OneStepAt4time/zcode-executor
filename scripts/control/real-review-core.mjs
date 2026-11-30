@@ -79,8 +79,8 @@ try {
     workspaceRoot: cwd,
   };
   const ctx = {
-    // App-bound prompt payload sent to the review model (not a user-facing message; kept as-is)
-    intent: [{ source: 'task', text: '任务单：在执行副本里新建 hello.txt，内容一行 hello。这是模型审批的试运行，只写这一个文件' }],
+    // App-bound prompt payload sent to the review model (not a user-facing message)
+    intent: [{ source: 'task', text: 'Task slip: create hello.txt in the execution copy, content one line: hello. This is a dry run of model approval; write only this one file' }],
     priorActions: [],
     environment: config.environment,
     sensitive: config.sensitive,
