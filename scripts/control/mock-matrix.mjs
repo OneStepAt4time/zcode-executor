@@ -7,38 +7,38 @@
 // 1 test" — an empty match caused by name drift counts as a failure instead of passing silently.
 import { runNodeTest } from './lib.mjs';
 
-// Scenario mapping: the regexes anchor on concrete test-name keywords (kept in Chinese — they match the test/
+// Scenario mapping: the regexes anchor on concrete test-name keywords (kept in English — they match the test/
 // suite's names) to avoid accidentally hitting too many unrelated cases (but not so precise that a small rewording breaks them)
 export const MATRIX = [
   {
     scenario: 'normal-round',
     label: 'normal round',
     files: ['test/run.test.mjs'],
-    pattern: 'completed 全链路',
+    pattern: 'completed path end to end',
   },
   {
     scenario: 'approve-release',
     label: 'approval release',
     files: ['test/run.test.mjs'],
-    pattern: '审批挂起.*answer.*继续到 done',
+    pattern: 'pending approval.*answer.*continues to done',
   },
   {
     scenario: 'approve-blocked',
     label: 'approval hold',
     files: ['test/run.test.mjs'],
-    pattern: '已挂起的会话',
+    pattern: 'already-pending session',
   },
   {
     scenario: 'steer-injection',
     label: 'steer injection',
     files: ['test/run.test.mjs'],
-    pattern: '回合中 steer 成功',
+    pattern: 'mid-turn steer succeeds',
   },
   {
     scenario: 'cancel-fast',
     label: 'cancel fast-stop',
     files: ['test/run.test.mjs'],
-    pattern: 'cancel 收场后个人 provider 文件目录已删',
+    pattern: 'cancel teardown',
   },
   {
     scenario: 'credential-decrypt',
