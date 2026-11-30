@@ -122,7 +122,7 @@ test('tolerance: lines without session/id or with an unknown type return as-is; 
     { type: 'session', session: null },
     { type: 'removed' }, // no id
     { type: 'removed', id: '' },
-    { type: '没见过' }, // "never seen": an unknown type token fed as data
+    { type: 'never-seen' }, // an unknown type token fed as data
     null,
   ]) {
     assert.deepEqual(applyEvent(before, bad), before, JSON.stringify(bad));
@@ -159,9 +159,9 @@ test('mockup sample spot-check: the line stream through the reducer sections, ti
   const repo = '/Volumes/MacData/projects/zcode-executor';
   const pending = { id: 'x_9f31c2a0', title: 'T4-board', task: 'tasks/T4-board.md', phase: 'pending', since: ago(3), repo,
     pendingDetail: { kind: 'permission', toolName: 'Bash', summary: 'rm -rf node_modules && npm ci',
-      reason: '含删除操作，慢判转人工——任何越出执行副本的写入或删除一律转人工。' } };
+      reason: 'Contains a delete, so the slow review escalates to a human: any write or delete outside the execution worktree always goes to a human.' } };
   const running = { id: 'x_a1b2c3d4', title: 'T2-auth-flow', task: 'tasks/T2-auth.md', phase: 'running', since: ago(6), repo,
-    replyMarkdown: '会话过期的问题定位到了：\n\n`refresh()` 在 401 后没有重试，token 就断了。',
+    replyMarkdown: 'Found the session-expiry problem:\n\n`refresh()` does not retry after a 401, so the token is cut off.',
     activeTool: { toolName: 'Edit', summary: 'src/auth/session.ts' },
     recentTools: [
       { toolName: 'Bash', summary: 'npm test -- --runInBand', ok: true },
@@ -172,7 +172,7 @@ test('mockup sample spot-check: the line stream through the reducer sections, ti
   const queued = { id: 'x_77aa01ff', title: 'T5-rename', task: 'tasks/T5-rename.md', phase: 'running', since: ago(12), repo,
     offpeakQueue: { phase: 'queued', position: 2 } };
   const doneCard = { id: 'x_4e0b19cc', title: 'T1-api-client', task: 'tasks/T1-api.md', phase: 'exited', lastOutcome: 'done', since: ago(2), repo,
-    reply: ['client 封装完成，四个端点都有测试覆盖，npm test 41 个用例全绿。'] };
+    reply: ['The client wrapper is done, all four endpoints have test coverage, npm test 41 cases all green.'] };
   // The five ended rows follow mockup/pane.html:494-520 (pane clock 14:32:08, each row's time
   // converted to minutes relative to NOW): Timed out T0-probe 14:02 / Failed T3-flaky-test 13:44 /
   // Cancelled T6-bench (repo zeta-base) 12:51 / Idle T9-scratch 11:20 / Exited (no title, the row
