@@ -495,7 +495,8 @@ export function runBoundaryChecks(root = defaultRoot) {
       const src = readFileSync(file, 'utf8');
       if (!TEMP_TRIGGERS.test(src)) continue;
       if (file.endsWith('check-boundaries.mjs')) continue;
-      if (file.endsWith('lib/providers.mjs')) continue;
+      // The reference implementation this check points at; compared as the joined path, since a suffix with a slash misses it on Windows
+      if (file === join(root, 'lib', 'providers.mjs')) continue;
       const hasFinally = /\bfinally\s*\{/.test(src);
       const hasDispose = /\.dispose\s*\(\s*\)/.test(src);
       const hasCleanupCall = /\brm(Sync)?\s*\(|\bunlink(Sync)?\s*\(/.test(src);

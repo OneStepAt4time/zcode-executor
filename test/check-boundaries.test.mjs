@@ -9,6 +9,8 @@ import { extractComments, scanExcuseComments } from '../scripts/check-boundaries
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SCRIPT = path.join(ROOT, 'scripts/check-boundaries.mjs');
+// The CLI reports each violating file as relative(root, file), in the platform's separator; the expected spellings below are written with "/"
+const reported = (stderr) => String(stderr ?? '').replaceAll(path.sep, '/');
 
 test('check-boundaries: running against the real repository exits 0 and includes the excuse-comment check', () => {
   const out = execFileSync(process.execPath, [SCRIPT], { cwd: ROOT, encoding: 'utf8' });
@@ -68,7 +70,7 @@ test('check-boundaries CLI: a temp repo with an excuse comment exits 1 and gives
     () => execFileSync(process.execPath, [SCRIPT, '--root', tmp], { encoding: 'utf8', stdio: 'pipe' }),
     (err) => {
       assert.equal(err.status, 1);
-      const stderr = String(err.stderr ?? '');
+      const stderr = reported(err.stderr);
       assert.match(stderr, /\[no excuse comments\] lib\/bad\.mjs:1/);
       assert.match(stderr, /docs\/decisions\.md/);
       return true;
@@ -124,7 +126,7 @@ test('check-boundaries CLI: JSX exit codes for the positive and negative cases â
     () => execFileSync(process.execPath, [SCRIPT, '--root', violation], { encoding: 'utf8', stdio: 'pipe' }),
     (err) => {
       assert.equal(err.status, 1);
-      assert.match(String(err.stderr ?? ''), /\[no excuse comments\] dsh-plugin\/src\/view\.tsx:1/);
+      assert.match(reported(err.stderr), /\[no excuse comments\] dsh-plugin\/src\/view\.tsx:1/);
       return true;
     },
   );
