@@ -286,8 +286,141 @@ test('buildPersonalProviderConfig: a registry provider → the personal-file JSO
           },
         ],
       },
+      modelConfigRules: {
+        providerModelRules: [
+          {
+            providerId: 'zcode-executor',
+            modelId: 'GLM-5.3',
+            config: {
+              properties: { contextWindow: 200000 },
+              optionSpecs: {
+                maxOutputTokens: { max: 32000 },
+                reasoningLevel: { values: ['low', 'high', 'max'] },
+              },
+            },
+          },
+        ],
+        manualProviderModelRules: [],
+      },
+    },
+  });
+});
+
+test('buildPersonalProviderConfig: a model with contextWindow / maxOutputTokens / reasoning levels → exactly one rule in the app\'s strict element shape; a bare model gets none', () => {
+  const provider = {
+    providerId: 'builtin:vllm-plan',
+    apiFormat: 'anthropic-messages',
+    baseURL: 'https://vllm.example.test',
+    apiKey: { source: 'inline', value: 'sk-vllm' },
+    models: [
+      {
+        modelId: 'vllm-qwen',
+        contextWindow: 262144,
+        maxOutputTokens: 32768,
+        reasoning: {
+          enabled: true,
+          levels: [{ value: 'low', label: 'low' }, { value: 'high', label: 'high' }],
+          defaultLevel: 'high',
+        },
+      },
+      { modelId: 'vllm-bare' },
+    ],
+  };
+  assert.deepEqual(
+    buildPersonalProviderConfig(provider).config.modelConfigRules.providerModelRules,
+    [
+      {
+        providerId: 'zcode-executor',
+        modelId: 'vllm-qwen',
+        config: {
+          properties: { contextWindow: 262144 },
+          optionSpecs: {
+            maxOutputTokens: { max: 32768 },
+            reasoningLevel: { values: ['low', 'high'] },
+          },
+        },
+      },
+    ],
+  );
+});
+
+test('buildPersonalProviderConfig: a model with only contextWindow → properties only, no optionSpecs', () => {
+  const provider = {
+    providerId: 'builtin:ctx-plan',
+    apiFormat: 'anthropic-messages',
+    apiKey: { source: 'inline', value: 'sk-ctx' },
+    models: [{ modelId: 'ctx-only', contextWindow: 128000 }],
+  };
+  assert.deepEqual(
+    buildPersonalProviderConfig(provider).config.modelConfigRules.providerModelRules,
+    [{
+      providerId: 'zcode-executor',
+      modelId: 'ctx-only',
+      config: { properties: { contextWindow: 128000 } },
+    }],
+  );
+});
+
+test('buildPersonalProviderConfig: models without any of the three fields → empty providerModelRules, the rest of the file unchanged', () => {
+  const provider = {
+    providerId: 'builtin:plain-plan',
+    apiFormat: 'anthropic-messages',
+    baseURL: 'https://plain.example.test',
+    apiKey: { source: 'inline', value: 'sk-plain' },
+    models: [{ modelId: 'plain-1' }, { modelId: 'plain-2' }],
+  };
+  assert.deepEqual(buildPersonalProviderConfig(provider), {
+    schemaVersion: 1,
+    config: {
+      providerConfigRules: {
+        providerRules: [
+          {
+            providerId: 'zcode-executor',
+            providerName: 'zcode-executor',
+            config: {
+              group: 'standard-personal',
+              access: { type: 'api-key', apiKey: 'sk-plain' },
+              api: { type: 'anthropic-messages', baseUrl: 'https://plain.example.test' },
+              personalModelIds: ['plain-1', 'plain-2'],
+              modelOrder: ['plain-1', 'plain-2'],
+            },
+          },
+        ],
+      },
       modelConfigRules: { providerModelRules: [], manualProviderModelRules: [] },
     },
+  });
+});
+
+function deepFreeze(value) {
+  if (value !== null && typeof value === 'object' && !Object.isFrozen(value)) {
+    Object.freeze(value);
+    for (const child of Object.values(value)) deepFreeze(child);
+  }
+  return value;
+}
+
+test('buildPersonalProviderConfig: a deep-frozen provider is not mutated', () => {
+  const provider = deepFreeze({
+    providerId: 'builtin:frozen-plan',
+    apiFormat: 'anthropic-messages',
+    apiKey: { source: 'inline', value: 'sk-frozen' },
+    models: [
+      {
+        modelId: 'frozen-1',
+        contextWindow: 262144,
+        maxOutputTokens: 32768,
+        reasoning: { enabled: true, levels: [{ value: 'low', label: 'low' }, { value: 'high', label: 'high' }] },
+      },
+      { modelId: 'frozen-2' },
+    ],
+  });
+  assert.doesNotThrow(() => buildPersonalProviderConfig(provider));
+  assert.deepEqual(provider.models[0], {
+    modelId: 'frozen-1',
+    contextWindow: 262144,
+    maxOutputTokens: 32768,
+    reasoning: { enabled: true, levels: [{ value: 'low', label: 'low' }, { value: 'high', label: 'high' }] },
   });
 });
 
