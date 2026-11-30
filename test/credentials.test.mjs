@@ -126,10 +126,10 @@ test('credentials：env 未 trim 的密钥也能解 enc:v1（App 3.18 的候选�
 
 test('credentials：其它 enc:<版本> 前缀不当明文 → 抛「不认得」（issue #6 误报的根因）', () => {
   for (const v of ['enc:v3:whatever', 'enc:garbage', 'enc:v2malformed']) {
-    assert.throws(() => decryptCredentialValue(v, KEY), /不认得/);
+    assert.throws(() => decryptCredentialValue(v, KEY), /Unrecognized/);
   }
   // v2 结构对但调用方没给凭据上下文：也明确报错，不再静默当明文
-  assert.throws(() => decryptCredentialValue('enc:v2:os:0123456789abcdef01234567:AAAA.BBBB.CCCC', KEY), /凭据文件上下文/);
+  assert.throws(() => decryptCredentialValue('enc:v2:os:0123456789abcdef01234567:AAAA.BBBB.CCCC', KEY), /credentials file context/);
 });
 
 // ---------- enc:v2（App 3.18 起；issue #6） ----------
@@ -155,7 +155,7 @@ test('credentials：enc:v2 密钥指纹对不上 → 存储不可用（照 App �
   const ctx = { credentialsFile: '/nonexistent/credentials.json', osSecret: randomBytes(32).toString('base64url'), env: {} };
   assert.throws(
     () => decryptCredentialValue(sealed, ctx),
-    (e) => /指纹/.test(e.message) && e.code === 'CREDENTIAL_SECURE_STORAGE_UNAVAILABLE',
+    (e) => /fingerprint/.test(e.message) && e.code === 'CREDENTIAL_SECURE_STORAGE_UNAVAILABLE',
   );
 });
 
@@ -167,14 +167,14 @@ test('credentials：enc:v2 结构不对 / 源不认得 → 格式错误', () => 
     'enc:v2:os:0123456789abcdef01234567', // 缺段
     'enc:v2::0123456789abcdef01234567:AAAA.BBBB.CCCC', // 空源
   ]) {
-    assert.throws(() => decryptCredentialValue(v, ctx), /格式不对/);
+    assert.throws(() => decryptCredentialValue(v, ctx), /Malformed/);
   }
 });
 
 test('credentials：enc:v2:os 的密钥形状不对 → 存储不可用（unavailable）', () => {
   const sealed = encryptV2('x', { source: 'os', key: randomBytes(32) });
   const ctx = { credentialsFile: '/nonexistent/credentials.json', osSecret: 'too-short', env: {} };
-  assert.throws(() => decryptCredentialValue(sealed, ctx), /形状不对/);
+  assert.throws(() => decryptCredentialValue(sealed, ctx), /shape/);
 });
 
 test('credentials：enc:v2:env 的 managed secret 找不到 → 存储不可用（unavailable）', async () => {
@@ -185,7 +185,7 @@ test('credentials：enc:v2:env 的 managed secret 找不到 → 存储不可用�
   await writeFile(file, JSON.stringify({ 'oauth:active_provider': sealed }));
   const out = readCodingPlanKeys({ credentialsPath: file, env: {} });
   assert.equal(out?.kind, 'unavailable');
-  assert.match(out.error, /受管密钥/);
+  assert.match(out.error, /managed secret/i);
 });
 
 test('credentials：credential-source 钉了非 os 的值 → 整份凭据按不可用处理（照 App 口径）', async () => {
@@ -333,7 +333,7 @@ test('credentials：解不开（密钥不对）返回 {error}，error 里没有�
     env: { ZCODE_CREDENTIAL_SECRET: 'wrong-secret-entirely' },
   });
   assert.ok(out?.error, '应返回 error');
-  assert.match(out.error, /解不开|解密/);
+  assert.match(out.error, /decryption/);
 });
 
 test('credentials：缺 oauth:active_provider 返回 {error}', async () => {
@@ -371,7 +371,7 @@ test('credentials：zai user_info 里 id 与 user_id 都缺 → 仍报没有账�
   const file = await writeCredentials(entries);
   const out = readCodingPlanKeys({ credentialsPath: file, env: { ZCODE_CREDENTIAL_SECRET: SECRET } });
   assert.ok(out?.error);
-  assert.match(out.error, /账号 id/);
+  assert.match(out.error, /account id/);
 });
 
 test('credentials：bigmodel user_info 缺 id 时不看 user_id（兜底只给 zai）', async () => {
@@ -380,7 +380,7 @@ test('credentials：bigmodel user_info 缺 id 时不看 user_id（兜底只给 z
   const file = await writeCredentials(entries);
   const out = readCodingPlanKeys({ credentialsPath: file, env: { ZCODE_CREDENTIAL_SECRET: SECRET } });
   assert.ok(out?.error);
-  assert.match(out.error, /账号 id/);
+  assert.match(out.error, /account id/);
 });
 
 test('credentials：四个键齐全 → family/accountId/plans 两把 key 都在，别的键不碰', async () => {
@@ -431,7 +431,7 @@ test('credentials：active_provider 解出别的值 → error 不带解出来的
   const file = await writeCredentials({ 'oauth:active_provider': odd });
   const out = readCodingPlanKeys({ credentialsPath: file, env: { ZCODE_CREDENTIAL_SECRET: SECRET } });
   assert.ok(out?.error);
-  assert.match(out.error, /不是 zai 或 bigmodel/);
+  assert.match(out.error, /not zai or bigmodel/);
   assert.equal(out.error.includes(odd), false); // 解出来的值一律不进面向人的文案
 });
 
@@ -488,7 +488,7 @@ test('闲时凭据：凭据文件不存在 → not-applicable，说没用账号�
   const file = path.join(os.tmpdir(), `zcode-cred-none-${Date.now()}.json`);
   const out = readOffPeakAuth({ credentialsPath: file, env: { ZCODE_CREDENTIAL_SECRET: SECRET } });
   assert.equal(out.kind, 'not-applicable');
-  assert.match(out.error, /登录/);
+  assert.match(out.error, /logged in/);
 });
 
 test('闲时凭据：没有 zcodejwttoken → not-applicable，说没用账号登录', async () => {
@@ -497,7 +497,7 @@ test('闲时凭据：没有 zcodejwttoken → not-applicable，说没用账号�
   const file = await writeCredentials(entries);
   const out = readOffPeakAuth({ credentialsPath: file, env: { ZCODE_CREDENTIAL_SECRET: SECRET } });
   assert.equal(out.kind, 'not-applicable');
-  assert.match(out.error, /登录/);
+  assert.match(out.error, /logged in/);
 });
 
 test('闲时凭据：没有账号信息（active_provider）→ not-applicable', async () => {
@@ -506,14 +506,14 @@ test('闲时凭据：没有账号信息（active_provider）→ not-applicable',
   const file = await writeCredentials(entries);
   const out = readOffPeakAuth({ credentialsPath: file, env: { ZCODE_CREDENTIAL_SECRET: SECRET } });
   assert.equal(out.kind, 'not-applicable');
-  assert.match(out.error, /登录/);
+  assert.match(out.error, /logged in/);
 });
 
 test('闲时凭据：只有团队版 key → not-applicable「团队版暂不支持闲时投递」', async () => {
   const file = await writeCredentials(offPeakEntries({ individual: false }));
   const out = readOffPeakAuth({ credentialsPath: file, env: { ZCODE_CREDENTIAL_SECRET: SECRET } });
   assert.equal(out.kind, 'not-applicable');
-  assert.match(out.error, /团队版暂不支持闲时投递/);
+  assert.match(out.error, /team plans/);
 });
 
 test('闲时凭据：两把 key 都没有 → not-applicable', async () => {
@@ -579,7 +579,7 @@ test('start plan 凭据：凭据文件不存在 → not-applicable，说没用�
   const file = path.join(os.tmpdir(), `zcode-cred-none-${Date.now()}.json`);
   const out = readStartPlanAuth({ credentialsPath: file, env: { ZCODE_CREDENTIAL_SECRET: SECRET } });
   assert.equal(out.kind, 'not-applicable');
-  assert.match(out.error, /登录/);
+  assert.match(out.error, /logged in/);
 });
 
 test('start plan 凭据：没有 active_provider → not-applicable', async () => {
