@@ -1,4 +1,4 @@
-// 观察面板的纯计算（hooks/view.mjs）：过滤、分段、文案、提示判定、状态栏。快照形状同 watch --json（PRD 第 4 节）。
+// Pure computation for the watch pane (hooks/view.mjs): filtering, sections, labels, toast decisions, status bar. Snapshot shape same as watch --json (PRD section 4).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -38,15 +38,15 @@ const snap = (over) => ({
   ...over,
 });
 
-test('只留同一所属仓库的会话，所属仓库为空的隐藏；不在 git 仓库里时全留', () => {
+test('keeps only sessions of the same owning repo, hides those with no owning repo; keeps all when not in a git repository', () => {
   const list = [snap({ id: 'a', repo: '/repo/app' }), snap({ id: 'b', repo: '/repo/other' }), snap({ id: 'c', repo: null })];
   assert.deepEqual(filterByRepo(list, '/repo/app').map((s) => s.id), ['a']);
   assert.deepEqual(filterByRepo(list, null).map((s) => s.id), ['a', 'b', 'c']);
-  assert.equal(scopeNote(null), '未在 git 仓库中，显示全部项目');
+  assert.equal(scopeNote(null), 'Not in a git repository; showing all projects');
   assert.equal(scopeNote('/repo/app'), null);
 });
 
-test('三段归类：挂起与中断进待处理，执行中含闲时排队，已结束按时间新的在前、只留 5 条', () => {
+test('three sections: pending and interrupted go to todo, running includes off-peak queued, ended sort newest-first and keep only 5', () => {
   const list = [
     snap({ id: 'p', phase: 'pending', since: ago(3) }),
     snap({ id: 's', phase: 'stale', since: ago(30) }),
@@ -62,80 +62,82 @@ test('三段归类：挂起与中断进待处理，执行中含闲时排队，�
   const s = sectionsOf(list, NOW);
   assert.deepEqual(s.todo.map((x) => x.id), ['p', 's']);
   assert.deepEqual(s.doing.map((x) => x.id), ['r', 'q']);
-  assert.deepEqual(s.recent.map((x) => x.id), ['e1']); // 10 分钟内的成卡片
-  assert.deepEqual(s.rows.map((x) => x.id), ['e2', 'e4', 'e5', 'e6']); // 没有 since 的 e3 排最后，被 5 条上限挤掉
+  assert.deepEqual(s.recent.map((x) => x.id), ['e1']); // ended within 10 minutes become cards
+  assert.deepEqual(s.rows.map((x) => x.id), ['e2', 'e4', 'e5', 'e6']); // e3 without since sorts last and is pushed out by the 5-item cap
   assert.deepEqual(s.counts, { todo: 2, doing: 2, done: 6 });
 });
 
-test('刚结束的卡片过了 10 分钟缩成一行', () => {
+test('a just-ended card shrinks to one line after 10 minutes', () => {
   const ended = snap({ id: 'e', phase: 'exited', lastOutcome: 'done', since: ago(10) });
   assert.equal(sectionsOf([ended], NOW).recent.length, 1);
   assert.equal(sectionsOf([ended], NOW + 60000).rows.length, 1);
 });
 
-test('卡片标题文案：审批请求、提问、中断、执行中、闲时排队与就绪', () => {
-  assert.deepEqual(headOf(snap({ phase: 'pending', pendingDetail: { kind: 'permission', toolName: 'Bash', summary: 'rm -rf x', reason: '越界' } })),
-    { kind: 'glyph', glyph: '⏸', label: '挂起：审批请求（Bash）', color: 'warning' });
-  assert.equal(headOf(snap({ phase: 'pending', pendingDetail: { kind: 'question', questionTexts: ['a', 'b'] } })).label, '挂起：提问 2 条');
-  assert.equal(headOf(snap({ phase: 'stale' })).label, '执行进程已中断');
-  assert.deepEqual(headOf(snap({ phase: 'running' })), { kind: 'pulse', label: '执行中', color: 'success' });
-  assert.equal(headOf(snap({ phase: 'running', offpeakQueue: { phase: 'queued', position: 3 } })).label, '闲时排队中，第 3 位');
-  assert.equal(headOf(snap({ phase: 'running', offpeakQueue: { phase: 'ready', position: null } })).label, '闲时已就绪，等待开始');
+test('card head labels: approval request, question, interrupted, running, off-peak queued and ready', () => {
+  assert.deepEqual(headOf(snap({ phase: 'pending', pendingDetail: { kind: 'permission', toolName: 'Bash', summary: 'rm -rf x', reason: 'out of bounds' } })),
+    { kind: 'glyph', glyph: '⏸', label: 'Pending: approval request (Bash)', color: 'warning' });
+  assert.equal(headOf(snap({ phase: 'pending', pendingDetail: { kind: 'question', questionTexts: ['a', 'b'] } })).label, 'Pending: 2 question(s)');
+  assert.equal(headOf(snap({ phase: 'stale' })).label, 'Process interrupted');
+  assert.deepEqual(headOf(snap({ phase: 'running' })), { kind: 'pulse', label: 'Running', color: 'success' });
+  assert.equal(headOf(snap({ phase: 'running', offpeakQueue: { phase: 'queued', position: 3 } })).label, 'In off-peak queue, position 3');
+  assert.equal(headOf(snap({ phase: 'running', offpeakQueue: { phase: 'ready', position: null } })).label, 'Off-peak ready, waiting to start');
 });
 
-test('已结束的结果文案：各结果、空闲、没有结果记录的已退出', () => {
-  assert.equal(outcomeOf(snap({ phase: 'exited', lastOutcome: 'done' })).label, '已完成');
-  assert.equal(outcomeOf(snap({ phase: 'exited', lastOutcome: 'timeout' })).label, '已超时');
-  assert.equal(outcomeOf(snap({ phase: 'exited', lastOutcome: 'failed' })).label, '执行失败');
-  assert.equal(outcomeOf(snap({ phase: 'exited', lastOutcome: 'exited' })).label, '执行失败');
-  assert.equal(outcomeOf(snap({ phase: 'exited', lastOutcome: 'cancelled' })).label, '已取消');
-  assert.equal(outcomeOf(snap({ phase: 'idle', lastOutcome: null })).label, '空闲');
-  assert.equal(outcomeOf(snap({ phase: 'exited', lastOutcome: null })).label, '已退出');
+test('outcome labels for ended cards: each outcome, idle, and exited with no outcome record', () => {
+  assert.equal(outcomeOf(snap({ phase: 'exited', lastOutcome: 'done' })).label, 'Completed');
+  assert.equal(outcomeOf(snap({ phase: 'exited', lastOutcome: 'timeout' })).label, 'Timed out');
+  assert.equal(outcomeOf(snap({ phase: 'exited', lastOutcome: 'failed' })).label, 'Failed');
+  assert.equal(outcomeOf(snap({ phase: 'exited', lastOutcome: 'exited' })).label, 'Failed');
+  assert.equal(outcomeOf(snap({ phase: 'exited', lastOutcome: 'cancelled' })).label, 'Cancelled');
+  assert.equal(outcomeOf(snap({ phase: 'idle', lastOutcome: null })).label, 'Idle');
+  assert.equal(outcomeOf(snap({ phase: 'exited', lastOutcome: null })).label, 'Exited');
 });
 
-test('卡片右上角时长：执行中、挂起、排队、中断各自的说法，没有 since 不显示', () => {
-  assert.equal(cornerOf(snap({ phase: 'running', since: ago(12) }), NOW), '已运行 12 分钟');
-  assert.equal(cornerOf(snap({ phase: 'pending', since: ago(3) }), NOW), '已等待 3 分钟');
-  assert.equal(cornerOf(snap({ phase: 'running', since: ago(75), offpeakQueue: { phase: 'queued', position: 1 } }), NOW), '已排 1 小时 15 分');
-  assert.equal(cornerOf(snap({ phase: 'stale', since: ago(0) }), NOW), '不到 1 分钟');
+test('card corner durations: the wording for running, pending, queued and interrupted; nothing shown without since', () => {
+  assert.equal(cornerOf(snap({ phase: 'running', since: ago(12) }), NOW), 'Ran 12 min');
+  assert.equal(cornerOf(snap({ phase: 'pending', since: ago(3) }), NOW), 'Waited 3 min');
+  assert.equal(cornerOf(snap({ phase: 'running', since: ago(75), offpeakQueue: { phase: 'queued', position: 1 } }), NOW), 'Queued 1 hr 15 min');
+  assert.equal(cornerOf(snap({ phase: 'stale', since: ago(0) }), NOW), 'under a minute');
   assert.equal(cornerOf(snap({ phase: 'running', since: null }), NOW), null);
-  assert.equal(elapsed('不是时间', NOW), null);
+  assert.equal(elapsed('not a time', NOW), null);
 });
 
-test('状态栏：执行中不含闲时排队，只有一项时只写一项，都没有时清掉', () => {
+test('status bar: running count excludes off-peak queued, a single item renders alone, both zero clears it', () => {
   const running = snap({ phase: 'running' });
   const queued = snap({ phase: 'running', offpeakQueue: { phase: 'queued', position: 2 } });
   const pending = snap({ phase: 'pending' });
-  assert.equal(statusLine([running, running, pending]), 'zcode：2 个回合执行中，1 个挂起');
-  assert.equal(statusLine([pending]), 'zcode：1 个挂起');
-  assert.equal(statusLine([running, queued]), 'zcode：1 个回合执行中');
+  assert.equal(statusLine([running, running, pending]), 'zcode: 2 turn(s) running, 1 pending');
+  assert.equal(statusLine([pending]), 'zcode: 1 pending');
+  assert.equal(statusLine([running, queued]), 'zcode: 1 turn(s) running');
   assert.equal(statusLine([queued, snap({ phase: 'exited' })]), undefined);
 });
 
-test('提示：基线里没有的不弹；进入挂起、进入中断、回合结束各弹一条', () => {
+test('toasts: nothing fires for sessions missing from the baseline; entering pending, entering interrupted, and turn end each fire one', () => {
   const running = snap({ phase: 'running', title: 'W1' });
   assert.deepEqual(toastsFor(undefined, snap({ phase: 'pending' })), []);
   assert.deepEqual(toastsFor(running, { ...running, phase: 'pending', pendingDetail: { kind: 'permission', toolName: 'Bash' } }),
-    ['zcode W1 挂起：审批请求（Bash）']);
-  assert.deepEqual(toastsFor(running, { ...running, phase: 'stale' }), ['zcode W1 执行进程已中断']);
-  assert.deepEqual(toastsFor(running, { ...running, phase: 'idle', lastOutcome: 'done', lastEndedAt: ago(0) }), ['zcode W1 回合结束：已完成']);
-  // 队列里连投：阶段一直是 running，只有 lastEndedAt 变了，照样算一回合结束
-  assert.deepEqual(toastsFor({ ...running, lastEndedAt: ago(5) }, { ...running, lastOutcome: 'done', lastEndedAt: ago(0) }), ['zcode W1 回合结束：已完成']);
-  // 登记簿的 lastOutcome 还没跟上（runner 先写 last.json）：提示按 lastEndOutcome
-  assert.deepEqual(toastsFor(running, { ...running, phase: 'idle', lastOutcome: null, lastEndOutcome: 'failed', lastEndedAt: ago(0) }), ['zcode W1 回合结束：执行失败']);
-  // 挂起期间快照再变（比如工具列表）不重复弹
+    ['zcode W1 Pending: approval request (Bash)']);
+  assert.deepEqual(toastsFor(running, { ...running, phase: 'stale' }), ['zcode W1 process interrupted']);
+  assert.deepEqual(toastsFor(running, { ...running, phase: 'idle', lastOutcome: 'done', lastEndedAt: ago(0) }), ['zcode W1 turn ended: Completed']);
+  // back-to-back queue dispatches: the phase stays running the whole time, only lastEndedAt changes, still counts as a turn ended
+  assert.deepEqual(toastsFor({ ...running, lastEndedAt: ago(5) }, { ...running, lastOutcome: 'done', lastEndedAt: ago(0) }), ['zcode W1 turn ended: Completed']);
+  // the registry's lastOutcome has not caught up yet (the runner writes last.json first): the toast goes by lastEndOutcome
+  assert.deepEqual(toastsFor(running, { ...running, phase: 'idle', lastOutcome: null, lastEndOutcome: 'failed', lastEndedAt: ago(0) }), ['zcode W1 turn ended: Failed']);
+  // the snapshot changing again while pending (say the tool list) fires no duplicate toast
   const pending = { ...running, phase: 'pending', pendingDetail: { kind: 'question', questionTexts: ['a'] } };
   assert.deepEqual(toastsFor(pending, { ...pending, recentTools: [{ toolName: 'Read', summary: 'a', ok: true }] }), []);
 });
 
-test('仓库名取所属仓库最后一段，没有所属仓库时退到 cwd', () => {
+test('repo name takes the last segment of the owning repo, falling back to cwd when there is none', () => {
   assert.equal(repoName(snap({ repo: '/Volumes/x/projects/graph-rig' })), 'graph-rig');
   assert.equal(repoName(snap({ repo: null, cwd: '/wt/zcode-executor-op6' })), 'zcode-executor-op6');
 });
 
-// pane.mjs 用全局 h 构造元素（mod 运行环境给的）；这里装一个桩，把树收成普通对象，查文案在不在。
-test('布局：样稿数据在桌面与终端两种元素表下都能画出，关键文案都在树里', async () => {
-  // 桩 h 按引擎类型声明（BoxProps、TextProps、SvgProps、CodeProps）核对属性名与取值：多一个不认的属性，引擎会整树拒画
+// pane.mjs builds elements with the global h (provided by the mod runtime); install a stub here that collapses the tree
+// into plain objects so the test can check which texts are present.
+test('layout: sample data renders under both the desktop and terminal element tables, with the key texts present in the tree', async () => {
+  // The stub h checks property names and values against the per-engine type declarations (BoxProps, TextProps, SvgProps,
+  // CodeProps): one unrecognized property and the engine refuses to draw the whole tree
   const ALLOWED = {
     Box: new Set(['key', 'flexDirection', 'flexGrow', 'flexShrink', 'alignItems', 'justifyContent', 'gap', 'width', 'height',
       'minWidth', 'margin', 'marginX', 'marginY', 'marginTop', 'marginBottom', 'marginLeft', 'marginRight', 'padding', 'paddingX', 'paddingY',
@@ -148,13 +150,13 @@ test('布局：样稿数据在桌面与终端两种元素表下都能画出，�
   };
   globalThis.h = (type, props, ...kids) => {
     for (const [k, v] of Object.entries(props ?? {})) {
-      assert.ok(ALLOWED[type]?.has(k), `${type} 不认属性 ${k}`);
+      assert.ok(ALLOWED[type]?.has(k), `${type} does not recognize property ${k}`);
       if (k === 'onPress') assert.equal(typeof v, 'function');
-      else assert.ok(['string', 'number', 'boolean'].includes(typeof v), `${type}.${k} 不是简单值`);
+      else assert.ok(['string', 'number', 'boolean'].includes(typeof v), `${type}.${k} is not a primitive value`);
     }
-    if (type === 'Markdown') assert.ok(!/[\x00-\x08\x0b-\x1f\x7f-\x9f]/.test(props.text) && props.text.length <= 10000, 'Markdown 内容有不许的控制字符或过长');
-    if (type === 'Code') assert.ok(!/[\x00-\x08\x0b-\x1f\x7f-\x9f]/.test(props.source) && props.source.length <= 10000, 'Code 内容有不许的控制字符或过长');
-    assert.equal(props?.isInteractive, undefined, 'Svg 不开交互框（桌面版会闪）');
+    if (type === 'Markdown') assert.ok(!/[\x00-\x08\x0b-\x1f\x7f-\x9f]/.test(props.text) && props.text.length <= 10000, 'Markdown content has forbidden control characters or is too long');
+    if (type === 'Code') assert.ok(!/[\x00-\x08\x0b-\x1f\x7f-\x9f]/.test(props.source) && props.source.length <= 10000, 'Code content has forbidden control characters or is too long');
+    assert.equal(props?.isInteractive, undefined, 'Svg must not enable interaction (it flickers on desktop)');
     return { type, props: props ?? {}, kids: kids.flat() };
   };
   const { drawPane, SPINNER } = await import('../hooks/pane.mjs');
@@ -166,14 +168,14 @@ test('布局：样稿数据在桌面与终端两种元素表下都能画出，�
   };
   const types = (node) => (node && typeof node === 'object' ? [node.type, ...node.kids.flatMap(types)] : []);
   const sessions = [
-    snap({ id: 'p', title: 'T5', phase: 'pending', since: ago(3), pendingDetail: { kind: 'permission', toolName: 'Bash', summary: 'rm -rf ../dist\r\necho \x1b[31mdone', reason: '任务单没有授权' } }),
-    snap({ id: 'q1', title: 'T2', phase: 'pending', since: ago(1), pendingDetail: { kind: 'question', questionTexts: ['保留兼容吗？'] } }),
+    snap({ id: 'p', title: 'T5', phase: 'pending', since: ago(3), pendingDetail: { kind: 'permission', toolName: 'Bash', summary: 'rm -rf ../dist\r\necho \x1b[31mdone', reason: 'task brief not authorized' } }),
+    snap({ id: 'q1', title: 'T2', phase: 'pending', since: ago(1), pendingDetail: { kind: 'question', questionTexts: ['Keep backward compat?'] } }),
     snap({ id: 's', title: 'T7', phase: 'stale', since: ago(26) }),
-    snap({ id: 'r', title: 'T4', phase: 'running', since: ago(12), task: 'docs/tasks/T4.md', reply: ['画板读取投影的部分已经改完。'],
+    snap({ id: 'r', title: 'T4', phase: 'running', since: ago(12), task: 'docs/tasks/T4.md', reply: ['Finished reworking the projection-reading part of the board.'],
       activeTool: { toolName: 'Edit', summary: 'src/board/CardFlow.tsx' },
       recentTools: [{ toolName: 'Bash', summary: 'npm test', ok: true }, { toolName: 'Bash', summary: 'npx tsc', ok: false }] }),
     snap({ id: 'q', title: 'T8', phase: 'running', since: ago(40), offpeakQueue: { phase: 'queued', position: 3 } }),
-    snap({ id: 'e1', title: 'T3', phase: 'exited', lastOutcome: 'done', since: ago(2), reply: ['已完成，测试全绿。'] }),
+    snap({ id: 'e1', title: 'T3', phase: 'exited', lastOutcome: 'done', since: ago(2), reply: ['Done, all tests green.'] }),
     snap({ id: 'e2', title: 'T1', phase: 'exited', lastOutcome: 'cancelled', since: ago(130) }),
   ];
   const desktop = { Box: 'Box', Text: 'Text', Code: 'Code', Svg: 'Svg' };
@@ -181,20 +183,20 @@ test('布局：样稿数据在桌面与终端两种元素表下都能画出，�
   for (const el of [desktop, terminal]) {
     const tree = drawPane(el, { sessions, repo: '/repo/app', updatedAt: '17:32:44', now: NOW, frame: 3 });
     const all = texts(tree).join('\n');
-    for (const want of ['待处理 3', '执行中 2', '已结束 2', '挂起：审批请求（Bash）', 'rm -rf ../dist', '原因：任务单没有授权',
-      '挂起：提问 1 条', '1. 保留兼容吗？', '执行进程已中断', '画板读取投影的部分已经改完。', '▸ Edit  ', 'src/board/CardFlow.tsx',
-      '✕ Bash  ', '闲时排队中，第 3 位', '已排 40 分钟', '已运行 12 分钟', '已完成，测试全绿。', '已取消', '实时 · 17:32:44']) {
-      assert.ok(all.includes(want), `缺「${want}」`);
+    for (const want of ['Pending 3', 'Running 2', 'Ended 2', 'Pending: approval request (Bash)', 'rm -rf ../dist', 'Reason: task brief not authorized',
+      'Pending: 1 question(s)', '1. Keep backward compat?', 'Process interrupted', 'Finished reworking the projection-reading part of the board.', '▸ Edit  ', 'src/board/CardFlow.tsx',
+      '✕ Bash  ', 'In off-peak queue, position 3', 'Queued 40 min', 'Ran 12 min', 'Done, all tests green.', 'Cancelled', 'Live · 17:32:44']) {
+      assert.ok(all.includes(want), `missing "${want}"`);
     }
-    assert.equal(types(tree).includes('Svg'), el === desktop); // 终端没有 Svg，不能出现
+    assert.equal(types(tree).includes('Svg'), el === desktop); // the terminal element table has no Svg, so it must not appear
     if (el === terminal) assert.ok(all.includes(SPINNER[3]));
   }
-  const down = texts(drawPane(desktop, { sessions: [], repo: null, updatedAt: null, link: 'down', message: '实时连接中断，5 秒后重连', now: NOW })).join('\n');
-  for (const want of ['已断开', '实时连接中断，5 秒后重连', '未在 git 仓库中，显示全部项目', '没有执行中的回合']) assert.ok(down.includes(want), `缺「${want}」`);
+  const down = texts(drawPane(desktop, { sessions: [], repo: null, updatedAt: null, link: 'down', message: 'Live connection lost, reconnecting in 5 s', now: NOW })).join('\n');
+  for (const want of ['Disconnected', 'Live connection lost, reconnecting in 5 s', 'Not in a git repository; showing all projects', 'No running turns']) assert.ok(down.includes(want), `missing "${want}"`);
   delete globalThis.h;
 });
 
-test('逐行处理：hello 开新基线，synced 前的快照不弹提示，synced 后的变化才弹，且只弹本项目的', () => {
+test('line-by-line handling: hello starts a new baseline, snapshots before synced fire no toasts, changes after synced do, and only for this project', () => {
   let panel = { ...EMPTY_PANEL, sessions: { old: snap({ id: 'old' }) } };
   let baseline = {};
   const step = (msg) => {
@@ -206,78 +208,78 @@ test('逐行处理：hello 开新基线，synced 前的快照不弹提示，sync
   step({ type: 'hello', repo: '/repo/app' });
   assert.equal(panel.synced, false);
   const before = step({ type: 'session', session: snap({ id: 'a', phase: 'pending', pendingDetail: { kind: 'question', questionTexts: ['x'] } }) });
-  assert.deepEqual(before.toasts, []); // 重连后的第一轮只是基线
+  assert.deepEqual(before.toasts, []); // the first round after a reconnect only builds the baseline
   assert.equal(before.status, null);
   step({ type: 'session', session: snap({ id: 'b', phase: 'running', repo: '/repo/other' }) });
   step({ type: 'session', session: snap({ id: 'gone', phase: 'running' }) });
-  step({ type: 'removed', id: 'gone' }); // synced 前消失的会话不带进面板
+  step({ type: 'removed', id: 'gone' }); // a session that vanished before synced is not carried into the panel
   const synced = step({ type: 'synced' });
-  assert.deepEqual(Object.keys(panel.sessions).sort(), ['a', 'b']); // 旧的 old 被新基线整体换掉
+  assert.deepEqual(Object.keys(panel.sessions).sort(), ['a', 'b']); // the old entry is replaced wholesale by the new baseline
   assert.equal(panel.link, 'live');
-  assert.equal(synced.status, 'zcode：1 个挂起'); // b 不是本项目的，不算进状态栏
+  assert.equal(synced.status, 'zcode: 1 pending'); // b is not this project's, so it does not count into the status bar
   const other = step({ type: 'session', session: snap({ id: 'b', phase: 'pending', repo: '/repo/other', pendingDetail: { kind: 'question', questionTexts: ['y'] } }) });
-  assert.deepEqual(other.toasts, []); // 别的项目不弹
+  assert.deepEqual(other.toasts, []); // other projects fire nothing
   const mine = step({ type: 'session', session: snap({ id: 'a', phase: 'idle', lastOutcome: 'done', lastEndedAt: ago(0), title: 'W1' }) });
-  assert.deepEqual(mine.toasts, ['zcode W1 回合结束：已完成']);
-  assert.equal(mine.status, undefined); // 都没了，清掉状态栏
+  assert.deepEqual(mine.toasts, ['zcode W1 turn ended: Completed']);
+  assert.equal(mine.status, undefined); // nothing left, so the status bar clears
   const removed = step({ type: 'removed', id: 'a' });
   assert.deepEqual(Object.keys(panel.sessions), ['b']);
-  assert.equal(removed.status, undefined); // 删掉后状态栏照样重算
-  assert.equal(step({ type: '没见过' }).panel, panel); // 不认识的行原样放过
+  assert.equal(removed.status, undefined); // after removal the status bar is recomputed all the same
+  assert.equal(step({ type: 'never-seen' }).panel, panel); // unrecognized lines pass through untouched
 });
 
-test('watch 起不来的说明：看得出找不到 node 才提 nodePath', () => {
-  assert.equal(startFailure('env: node: No such file or directory'), '启动 watch 失败：env: node: No such file or directory。可在插件配置里填写 node 路径（nodePath）');
-  assert.equal(startFailure('zcode-executor: 不认识的命令 watch'), '启动 watch 失败：zcode-executor: 不认识的命令 watch');
-  assert.equal(startFailure(''), '启动 watch 失败：watch 没有输出就退出了');
+test('watch start-failure explanation: nodePath is mentioned only when the text clearly points at a missing node', () => {
+  assert.equal(startFailure('env: node: No such file or directory'), 'Failed to start watch: env: node: No such file or directory. You can set the node path (nodePath) in the plugin settings');
+  assert.equal(startFailure('zcode-executor: unknown command watch'), 'Failed to start watch: zcode-executor: unknown command watch');
+  assert.equal(startFailure(''), 'Failed to start watch: watch exited without any output');
 });
 
-test('布局：快照带 replyMarkdown 时回复按 Markdown 画，没有时退回逐行；终端与桌面一样', async () => {
+test('layout: with replyMarkdown the reply renders as Markdown, without it the line-by-line fallback; terminal same as desktop', async () => {
   globalThis.h = (type, props, ...kids) => ({ type, props: props ?? {}, kids: kids.flat() });
   const { drawPane } = await import('../hooks/pane.mjs');
   const find = (node, type) => (node && typeof node === 'object'
     ? (node.type === type ? [node] : []).concat(node.kids.flatMap((k) => find(k, type))) : []);
-  const md = '## 完成情况\n\n- 改了 `a.mjs`\r\n- 测试 **707** 全过\x1b';
-  const running = snap({ id: 'r', phase: 'running', since: ago(1), reply: ['旧的逐行回复'], replyMarkdown: md });
-  const ended = snap({ id: 'e', phase: 'exited', lastOutcome: 'done', since: ago(2), reply: ['一', '二', '三', '四', '五'] });
+  const md = '## Progress\n\n- changed `a.mjs`\r\n- tests **707** all pass\x1b';
+  const running = snap({ id: 'r', phase: 'running', since: ago(1), reply: ['old line-by-line reply'], replyMarkdown: md });
+  const ended = snap({ id: 'e', phase: 'exited', lastOutcome: 'done', since: ago(2), reply: ['one', 'two', 'three', 'four', 'five'] });
   for (const el of [{ Box: 'Box', Text: 'Text', Code: 'Code', Svg: 'Svg', Markdown: 'Markdown' }, { Box: 'Box', Text: 'Text', Code: 'Code', Markdown: 'Markdown' }]) {
     const tree = drawPane(el, { sessions: [running, ended], repo: '/repo/app', updatedAt: '12:00:00', now: NOW });
     const mds = find(tree, 'Markdown');
-    assert.equal(mds.length, 1); // 只有带 replyMarkdown 的执行中卡片
-    assert.equal(mds[0].props.text, '## 完成情况\n\n- 改了 `a.mjs`\n- 测试 **707** 全过'); // CR 与控制字符清掉
+    assert.equal(mds.length, 1); // only the running card that carries replyMarkdown
+    assert.equal(mds[0].props.text, '## Progress\n\n- changed `a.mjs`\n- tests **707** all pass'); // CR and control characters stripped
     const texts = JSON.stringify(tree);
-    assert.ok(!texts.includes('旧的逐行回复')); // 有 Markdown 就不再画逐行
-    assert.ok(texts.includes('二') && !texts.includes('"一"')); // 刚结束卡片退回逐行，只留最后 4 行
+    assert.ok(!texts.includes('old line-by-line reply')); // with Markdown the line-by-line fallback is not drawn
+    assert.ok(texts.includes('two') && !texts.includes('"one"')); // the just-ended card falls back line-by-line, keeping only the last 4 lines
   }
   delete globalThis.h;
 });
 
-test('收起用的一行文字：只去纯排版记号，内容里的符号不动；纯排版的行为空', () => {
+test('collapsed one-line text: strips only purely typographic markers, symbols inside content stay; purely typographic lines become empty', () => {
   for (const [raw, want] of [
-    ['## 完成情况', '完成情况'], ['**W4 完成**：加了字段', 'W4 完成：加了字段'], ['| 项 | 结果 |', '项 | 结果'],
-    ['改了 `__init__.py` 与 `**kwargs`', '改了 `__init__.py` 与 `**kwargs`'], ['Python 的 __name__ 判断', 'Python 的 __name__ 判断'],
-    ['**加粗** 与 `**代码里**`', '加粗 与 `**代码里**`'], ['1. 先读任务单', '1. 先读任务单'], ['a | b 两种写法', 'a | b 两种写法'],
-    ['#123 已修', '#123 已修'], ['-1 度、->、*重要*、C++', '-1 度、->、*重要*、C++'], ['> 引用的话', '引用的话'], ['- 列表项', '列表项'],
-    ['--- 之后的说明', '--- 之后的说明'],
+    ['## Progress', 'Progress'], ['**W4 done**: added a field', 'W4 done: added a field'], ['| Item | Result |', 'Item | Result'],
+    ['changed `__init__.py` and `**kwargs`', 'changed `__init__.py` and `**kwargs`'], ['the __name__ check in Python', 'the __name__ check in Python'],
+    ['**bold** and `**inside code**`', 'bold and `**inside code**`'], ['1. Read the task brief first', '1. Read the task brief first'], ['a | b both spellings', 'a | b both spellings'],
+    ['#123 fixed', '#123 fixed'], ['-1 degree, ->, *important*, C++', '-1 degree, ->, *important*, C++'], ['> quoted words', 'quoted words'], ['- list item', 'list item'],
+    ['--- notes after the rule', '--- notes after the rule'],
     ['', ''], ['…', ''], ['```js', ''], ['| --- | :-: |', ''], ['---', ''], ['* * *', ''],
   ]) assert.equal(plainLine(raw), want, raw);
 });
 
-test('回复超过两行有内容的行才折叠，收起时给前两行', () => {
-  assert.deepEqual(replyFold('一句话就完'), { fold: false, lines: ['一句话就完'] });
-  assert.deepEqual(replyFold('## 标题\n\n正文一行\n\n---'), { fold: false, lines: ['标题', '正文一行'] }); // 空行与分隔线不算
-  assert.deepEqual(replyFold('…\n\n第一\n第二\n第三'), { fold: true, lines: ['第一', '第二'] });
-  assert.deepEqual(replyFold('```js\nconst a = 1;\nconst b = 2;\n```\n结束'), { fold: true, lines: ['const a = 1;', 'const b = 2;'] });
+test('folding applies only when more than two content-bearing lines; collapsed shows the first two', () => {
+  assert.deepEqual(replyFold('one line and done'), { fold: false, lines: ['one line and done'] });
+  assert.deepEqual(replyFold('## Title\n\none body line\n\n---'), { fold: false, lines: ['Title', 'one body line'] }); // empty lines and rules do not count
+  assert.deepEqual(replyFold('…\n\nFirst\nSecond\nThird'), { fold: true, lines: ['First', 'Second'] });
+  assert.deepEqual(replyFold('```js\nconst a = 1;\nconst b = 2;\n```\nend'), { fold: true, lines: ['const a = 1;', 'const b = 2;'] });
   assert.deepEqual(replyFold(''), { fold: false, lines: [] });
 });
 
-test('回复超过两行默认收起成前两行加「展开回复」，按下后显示全文与「收起」；不超过两行直接显示、没有按钮', async () => {
+test('replies past two lines collapse by default to the first two lines plus "Expand reply"; pressing it shows the full text plus "Collapse"; two lines or fewer render directly with no button', async () => {
   globalThis.h = (type, props, ...kids) => ({ type, props: props ?? {}, kids: kids.flat() });
   const { drawPane } = await import('../hooks/pane.mjs');
   const find = (node, type) => (node && typeof node === 'object'
     ? (node.type === type ? [node] : []).concat(node.kids.flatMap((k) => find(k, type))) : []);
-  const long = snap({ id: 'r', phase: 'running', since: ago(1), replyMarkdown: '## 完成\n\n- 第一条\n- 第二条' });
-  const short = snap({ id: 's', phase: 'running', since: ago(1), replyMarkdown: '**好了**，全部通过。' });
+  const long = snap({ id: 'r', phase: 'running', since: ago(1), replyMarkdown: '## Done\n\n- first item\n- second item' });
+  const short = snap({ id: 's', phase: 'running', since: ago(1), replyMarkdown: '**Done**, everything passes.' });
   const el = { Box: 'Box', Text: 'Text', Code: 'Code', Markdown: 'Markdown', Button: 'Button' };
   const toggled = [];
   const onToggle = (id) => toggled.push(id);
@@ -285,21 +287,21 @@ test('回复超过两行默认收起成前两行加「展开回复」，按下�
   const closed = draw([long]);
   assert.equal(find(closed, 'Markdown').length, 0);
   const all = JSON.stringify(closed);
-  assert.ok(all.includes('"完成"') && all.includes('"第一条 …"') && !all.includes('第二条')); // 前两行，多出来的成省略号
+  assert.ok(all.includes('"Done"') && all.includes('"first item …"') && !all.includes('second item')); // first two lines, extra lines become an ellipsis
   const [open] = find(closed, 'Button');
-  assert.equal(open.props.label, '展开回复');
+  assert.equal(open.props.label, 'Expand reply');
   open.props.onPress();
   assert.deepEqual(toggled, ['r']);
   const opened = draw([long], { r: true });
-  assert.equal(find(opened, 'Markdown')[0].props.text, '## 完成\n\n- 第一条\n- 第二条');
-  assert.equal(find(opened, 'Button')[0].props.label, '收起');
+  assert.equal(find(opened, 'Markdown')[0].props.text, '## Done\n\n- first item\n- second item');
+  assert.equal(find(opened, 'Button')[0].props.label, 'Collapse');
   const plain = draw([short]);
-  assert.equal(find(plain, 'Button').length, 0); // 不超两行不折叠、不出按钮
-  assert.equal(find(plain, 'Markdown')[0].props.text, '**好了**，全部通过。');
+  assert.equal(find(plain, 'Button').length, 0); // two lines or fewer: no folding, no button
+  assert.equal(find(plain, 'Markdown')[0].props.text, '**Done**, everything passes.');
   delete globalThis.h;
 });
 
-test('布局：工具行左边的记号与工具名固定不缩，长命令只在右边截断（不会把 ✓ Bash 挤成两行）', async () => {
+test('layout: the glyph and tool name on the left of a tool row never shrink; long commands truncate only on the right (✓ Bash is not wrapped onto two lines)', async () => {
   globalThis.h = (type, props, ...kids) => ({ type, props: props ?? {}, kids: kids.flat() });
   const { drawPane } = await import('../hooks/pane.mjs');
   const long = 'cd /Volumes/MacData/Users/kyomio/.zcode-executor/worktrees/codex-executor && '.repeat(4);
@@ -313,14 +315,14 @@ test('布局：工具行左边的记号与工具名固定不缩，长命令只�
     n.kids.forEach(walk);
   };
   walk(tree);
-  assert.equal(rows.length, 2); // 当前工具一行、最近工具一行
+  assert.equal(rows.length, 2); // one row for the active tool, one for the recent tool
   for (const row of rows) {
     const [label, rest] = row.kids;
-    assert.equal(label.props.flexShrink, 0, '工具名那一段不许缩');
+    assert.equal(label.props.flexShrink, 0, 'the tool name segment must not shrink');
     assert.match(JSON.stringify(label), /Bash/);
     assert.equal(rest.props.flexShrink, 1);
-    assert.equal(rest.props.minWidth, 0, '不设 minWidth 0 弹性项不会缩到比内容窄，长命令撑破边框');
-    assert.equal(rest.kids[0].props.wrap, 'truncate-end'); // 命令超长截断
+    assert.equal(rest.props.minWidth, 0, 'without minWidth 0 the flex item cannot shrink narrower than its content, and a long command breaks the border');
+    assert.equal(rest.kids[0].props.wrap, 'truncate-end'); // overlong commands truncate
   }
   delete globalThis.h;
 });
