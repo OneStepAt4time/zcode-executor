@@ -160,8 +160,8 @@ export const BUILTIN_PROVIDER_FIXTURE = {
  *   auth, D20)
  * @param {string} [opts.appVersion] when given, puts the mock into a fake App directory layout
  *   (<dir>/ZCode.app/Contents/Resources/glm/zcode.mjs, a symlink to the mock), with the neighboring Contents/Info.plist
- *   carrying this CFBundleShortVersionString; the returned zcodePath points at that link (a copy of the mock where
- *   this process cannot create symlinks, see startMock). Without it, zcodePath is the
+ *   carrying this CFBundleShortVersionString; the returned zcodePath points at that link (at a copy of the mock
+ *   where this process cannot create symlinks). Without it, zcodePath is the
  *   mock itself (no App version can be derived)
  * @returns {Promise<{zcodePath: string, env: object, recordPath: string, dir: string,
  *   personalProviderFile: string, apiKey: string, credentialsPath: string,
@@ -389,7 +389,10 @@ export async function makeUnreadable(file) {
   }
   const acl = (args) => execFileSync('icacls', [file, ...args], { stdio: 'ignore' });
   acl(['/deny', '*S-1-1-0:(R)']);
-  return async () => acl(['/remove:d', '*S-1-1-0']);
+  return async () => {
+    acl(['/remove:d', '*S-1-1-0']);
+    await chmod(file, 0o600); // a file written with mode 000 is read-only here too; clear that, as the POSIX undo does
+  };
 }
 
 /**
