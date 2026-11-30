@@ -1,6 +1,6 @@
 {
   "name": "zcode-executor",
-  "description": "zcode-executor 的 marketplace，本仓库既是插件也是自己的 marketplace",
+  "description": "zcode-executor's marketplace — this repo is both a plugin and its own marketplace",
   "owner": {
     "name": "kyomio"
   },
@@ -8,7 +8,7 @@
     {
       "name": "zcode-executor",
       "source": "./",
-      "description": "把开发任务派给本机 ZCode 执行，worktree 隔离，红线加模型审批，git diff 验收",
+      "description": "Dispatch development tasks to the local ZCode agent: worktree isolation, hard-rule + model-review gating, acceptance via git diff",
       "category": "productivity"
     }
   ]

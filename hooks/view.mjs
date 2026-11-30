@@ -1,77 +1,78 @@
-// hooks/view.mjs —— 观察面板的纯计算（decisions D22）：按所属仓库过滤、分三段、文案、提示判定、状态栏文字。
-// 不负责画（hooks/pane.mjs）也不和引擎打交道（hooks/register.mjs）。输入是 watch --json 的快照，
-// 字段见 SPEC-watch-pane D（本地记录）与 PRD 第 4 节。不 import lib/：mod 运行环境没有 Node。
+// hooks/view.mjs — pure computation for the watch pane (decisions D22): repo filtering, the three sections, labels, toast decisions, status bar text.
+// It draws nothing (hooks/pane.mjs) and never talks to the engine (hooks/register.mjs). Its input is a watch --json snapshot;
+// see SPEC-watch-pane D (local record) and PRD section 4 for the fields. Does not import lib/: the mod runtime has no Node.
 
-const RECENT_MS = 10 * 60 * 1000; // 结束 10 分钟内的会话在「已结束」里以卡片显示
+const RECENT_MS = 10 * 60 * 1000; // sessions that ended within the last 10 minutes show as cards under "ended"
 const DONE_LIMIT = 5;
 
 const OUTCOMES = {
-  done: { glyph: '✓', label: '已完成', color: 'success' },
-  timeout: { glyph: '◷', label: '已超时', color: 'warning' },
-  failed: { glyph: '✕', label: '执行失败', color: 'error' },
-  exited: { glyph: '✕', label: '执行失败', color: 'error' },
-  cancelled: { glyph: '–', label: '已取消', color: 'inactive' },
+  done: { glyph: '✓', label: 'Completed', color: 'success' },
+  timeout: { glyph: '◷', label: 'Timed out', color: 'warning' },
+  failed: { glyph: '✕', label: 'Failed', color: 'error' },
+  exited: { glyph: '✕', label: 'Failed', color: 'error' },
+  cancelled: { glyph: '–', label: 'Cancelled', color: 'inactive' },
 };
 
 const timeOf = (iso) => (iso ? Date.parse(iso) : NaN);
 
-/** 只留所属仓库等于 repo 的会话；repo 为 null（Claude 会话不在 git 仓库里）时全留。repo 为 null 的会话在过滤时隐藏。 */
+/** Keeps only sessions whose owning repo equals repo; when repo is null (Claude session not in a git repo), keeps all. Sessions with a null repo are hidden by the filter. */
 export function filterByRepo(sessions, repo) {
   if (repo === null || repo === undefined) return [...sessions];
   return sessions.filter((s) => s.repo === repo);
 }
 
-/** 已结束会话的结果文案：exited 没有结果记录时是「已退出」，idle 没有结果是「空闲」。 */
+/** Outcome label for ended sessions: exited with no outcome record shows "Exited"; idle with none shows "Idle". */
 export function outcomeOf(session) {
   const known = OUTCOMES[session.lastOutcome];
   if (known) return known;
-  if (session.phase === 'idle') return { glyph: '○', label: '空闲', color: 'inactive' };
-  if (session.lastOutcome === null || session.lastOutcome === undefined) return { glyph: '–', label: '已退出', color: 'inactive' };
+  if (session.phase === 'idle') return { glyph: '○', label: 'Idle', color: 'inactive' };
+  if (session.lastOutcome === null || session.lastOutcome === undefined) return { glyph: '–', label: 'Exited', color: 'inactive' };
   return { glyph: '?', label: String(session.lastOutcome), color: 'inactive' };
 }
 
-/** 卡片标题的状态文案与配色；kind 告诉布局用哪种图标（pulse 脉冲、wait 转圈、其余用 glyph）。 */
+/** Status label and color for a card head; kind tells the layout which icon to use (pulse, wait spinner, glyph for the rest). */
 export function headOf(session) {
-  if (session.phase === 'stale') return { kind: 'glyph', glyph: '⚠', label: '执行进程已中断', color: 'error' };
+  if (session.phase === 'stale') return { kind: 'glyph', glyph: '⚠', label: 'Process interrupted', color: 'error' };
   if (session.phase === 'pending') {
     const p = session.pendingDetail;
     const label = p?.kind === 'question'
-      ? `挂起：提问 ${p.questionTexts?.length ?? 0} 条`
-      : `挂起：审批请求（${p?.toolName ?? '未知工具'}）`;
+      ? `Pending: ${p.questionTexts?.length ?? 0} question(s)`
+      : `Pending: approval request (${p?.toolName ?? 'unknown tool'})`;
     return { kind: 'glyph', glyph: '⏸', label, color: 'warning' };
   }
   const q = session.offpeakQueue;
   if (session.phase === 'running' && q?.phase === 'queued') {
-    return { kind: 'wait', label: q.position === null || q.position === undefined ? '闲时排队中' : `闲时排队中，第 ${q.position} 位`, color: 'suggestion' };
+    return { kind: 'wait', label: q.position === null || q.position === undefined ? 'In off-peak queue' : `In off-peak queue, position ${q.position}`, color: 'suggestion' };
   }
-  if (session.phase === 'running' && q?.phase === 'ready') return { kind: 'wait', label: '闲时已就绪，等待开始', color: 'suggestion' };
-  return { kind: 'pulse', label: '执行中', color: 'success' };
+  if (session.phase === 'running' && q?.phase === 'ready') return { kind: 'wait', label: 'Off-peak ready, waiting to start', color: 'suggestion' };
+  return { kind: 'pulse', label: 'Running', color: 'success' };
 }
 
-/** 「N 分钟」「N 小时 M 分」；since 为空或解析不了给 null（卡片右上角就不显示）。 */
+/** "N min", "N hr M min"; returns null when since is missing or unparseable (the card corner then shows nothing). */
 export function elapsed(since, now) {
   const t = timeOf(since);
   if (Number.isNaN(t)) return null;
   const m = Math.max(0, Math.floor((now - t) / 60000));
-  if (m < 1) return '不到 1 分钟';
-  if (m < 60) return `${m} 分钟`;
-  return `${Math.floor(m / 60)} 小时 ${m % 60} 分`;
+  if (m < 1) return 'under a minute';
+  if (m < 60) return `${m} min`;
+  return `${Math.floor(m / 60)} hr ${m % 60} min`;
 }
 
-/** 卡片右上角：执行中「已运行」、挂起「已等待」、排队「已排」、中断只写时长。 */
+/** Card corner, top right: running shows "Ran", pending "Waited", queued "Queued"; interrupted shows just the duration. */
 export function cornerOf(session, now) {
   const span = elapsed(session.since, now);
   if (span === null) return null;
   if (session.phase === 'stale') return span;
-  if (session.phase === 'pending') return `已等待 ${span}`;
-  if (headOf(session).kind === 'wait') return `已排 ${span}`;
-  return `已运行 ${span}`;
+  if (session.phase === 'pending') return `Waited ${span}`;
+  if (headOf(session).kind === 'wait') return `Queued ${span}`;
+  return `Ran ${span}`;
 }
 
 /**
- * 分三段：待处理（挂起、中断）、执行中（含闲时排队）、已结束（exited、idle）。
- * 已结束按 since 新的在前、没有 since 的排最后，只留前 5 条；其中结束 10 分钟内的进 recent（卡片），其余进 rows（一行）。
- * counts.done 是已结束的总数，不受 5 条限制。
+ * Three sections: todo (pending, interrupted), running (including off-peak queued), and ended (exited, idle).
+ * Ended sessions sort newest-first by since with missing-since ones last, keeping only the first 5; of those, sessions
+ * that ended within 10 minutes go into recent (cards) and the rest into rows (one line each).
+ * counts.done is the total number of ended sessions, not capped at 5.
  */
 export function sectionsOf(sessions, now) {
   const newestFirst = (a, b) => {
@@ -99,52 +100,54 @@ export function sectionsOf(sessions, now) {
   };
 }
 
-/** 状态栏文字：只算执行中（不含闲时排队）与挂起；两项都为零返回 undefined（清掉状态栏）。 */
+/** Status bar text: counts only running turns (excluding off-peak queued) and pending ones; returns undefined when both are zero (clearing the status bar). */
 export function statusLine(sessions) {
   const running = sessions.filter((s) => s.phase === 'running' && headOf(s).kind === 'pulse').length;
   const pending = sessions.filter((s) => s.phase === 'pending').length;
   const parts = [];
-  if (running > 0) parts.push(`${running} 个回合执行中`);
-  if (pending > 0) parts.push(`${pending} 个挂起`);
-  return parts.length === 0 ? undefined : `zcode：${parts.join('，')}`;
+  if (running > 0) parts.push(`${running} turn(s) running`);
+  if (pending > 0) parts.push(`${pending} pending`);
+  return parts.length === 0 ? undefined : `zcode: ${parts.join(', ')}`;
 }
 
 /**
- * 同一会话前后两份快照之间该弹的提示。prev 为空（基线里没有它）不弹。
- * 进入挂起、进入中断各一条；lastEndedAt 变了是一回合结束（不看阶段：队列里连投时 idle 可能一闪而过）。
+ * Toasts to fire between two snapshots of the same session. Fires nothing when prev is missing (not in the baseline).
+ * One toast each for entering pending and entering interrupted; a changed lastEndedAt means a turn ended
+ * (phase is not checked: with back-to-back queue dispatches, idle may flash past in between).
  */
 export function toastsFor(prev, next) {
   if (!prev) return [];
   const name = next.title || next.id;
   const out = [];
   if (next.phase === 'pending' && prev.phase !== 'pending') out.push(`zcode ${name} ${headOf(next).label}`);
-  if (next.phase === 'stale' && prev.phase !== 'stale') out.push(`zcode ${name} 执行进程已中断`);
+  if (next.phase === 'stale' && prev.phase !== 'stale') out.push(`zcode ${name} process interrupted`);
   if (next.lastEndedAt && next.lastEndedAt !== prev.lastEndedAt) {
-    // 结果取 last.json 的 lastEndOutcome：runner 先写 last.json 后改登记簿，取样落在两次写之间时 lastOutcome 还是旧的
-    out.push(`zcode ${name} 回合结束：${outcomeOf({ ...next, lastOutcome: next.lastEndOutcome ?? next.lastOutcome }).label}`);
+    // the outcome comes from lastEndOutcome in last.json: the runner writes last.json before updating the registry, so a sample taken between the two writes still sees the old lastOutcome
+    out.push(`zcode ${name} turn ended: ${outcomeOf({ ...next, lastOutcome: next.lastEndOutcome ?? next.lastOutcome }).label}`);
   }
   return out;
 }
 
-/** 面板顶部的范围说明：不在 git 仓库里时注明显示的是全部项目。 */
+/** Scope note at the top of the pane: notes that all projects are shown when not inside a git repository. */
 export function scopeNote(repo) {
-  return repo === null || repo === undefined ? '未在 git 仓库中，显示全部项目' : null;
+  return repo === null || repo === undefined ? 'Not in a git repository; showing all projects' : null;
 }
 
-/** 仓库根目录的最后一段，用在一行一条的已结束列表里。 */
+/** Last path segment of the repo root, used in the one-line-per-session ended list. */
 export function repoName(session) {
   const p = session.repo ?? session.cwd ?? '';
   return p.split('/').filter(Boolean).pop() ?? '';
 }
 
-/** 面板数据的初始值（同 types/index.d.ts 的 ZcodeExecutorPanel）。 */
+/** Initial value for the panel data (same shape as ZcodeExecutorPanel in types/index.d.ts). */
 export const EMPTY_PANEL = { sessions: {}, repo: null, synced: false, updatedAt: null, link: 'starting', message: null };
 
 /**
- * 处理 watch --json 的一行（PRD 第 4 节）。纯函数：输入面板数据、基线、这一行和当前时间文字，
- * 返回新面板数据、新基线、该弹的提示、状态栏文字（status 为 null 表示这一行不动状态栏）。
- * hello 开始一轮新基线；synced 之前的快照只进基线、不弹提示（重连后不补弹）；synced 时基线整体换上。
- * 提示只对本项目的会话（与面板、状态栏同一套过滤）。
+ * Handles one line of watch --json output (PRD section 4). Pure function: takes the panel data, the baseline, this line,
+ * and the current clock text, and returns the new panel data, new baseline, toasts to fire, and status bar text
+ * (a null status means this line leaves the status bar untouched). hello starts a new baseline; snapshots before synced
+ * only enter the baseline and fire no toasts (no catch-up toasts after a reconnect); on synced the baseline is swapped in wholesale.
+ * Toasts apply only to this project's sessions (the same filter as the panel and status bar).
  */
 export function applyLine(panel, baseline, msg, clockText) {
   const statusOf = (p) => statusLine(filterByRepo(Object.values(p.sessions), p.repo));
@@ -175,32 +178,35 @@ export function applyLine(panel, baseline, msg, clockText) {
   return keep;
 }
 
-/** watch 起不来时面板上的说明：只有看得出是找不到 node 时才提 nodePath 配置项。 */
+/** Explanation shown in the pane when watch fails to start: only mentions the nodePath setting when the text clearly points at a missing node. */
 export function startFailure(reason) {
-  const text = String(reason ?? '').trim() || 'watch 没有输出就退出了';
+  const text = String(reason ?? '').trim() || 'watch exited without any output';
   const noNode = /env: .?node|ENOENT|No such file|not found/i.test(text);
-  return `启动 watch 失败：${text}${noNode ? '。可在插件配置里填写 node 路径（nodePath）' : ''}`;
+  return `Failed to start watch: ${text}${noNode ? '. You can set the node path (nodePath) in the plugin settings' : ''}`;
 }
 
 /**
- * 回复的一行文字（收起时用）：只去掉纯排版的 Markdown 记号，内容里的符号一个不动。
- * 行首的标题 `# `、无序列表 `- ` `* ` `+ `、引用 `> `（记号后面必须跟空格才算）；表格行（以 `|` 开头）首尾的竖线；
- * 反引号代码以外成对的 `**加粗**` 记号。有序列表的编号保留（表示步骤顺序）；`__` 一律不动（常是 `__init__` 这类内容）。
- * 纯排版的行返回 ''：空行、`…`、代码块围栏、表格分隔行、整行分隔线（`---` `***` `___`）。
+ * One line of a reply as plain text (used while collapsed): strips only purely typographic Markdown markers and leaves
+ * every symbol inside content untouched. Headings at line start (`# `), unordered list markers `- ` `* ` `+ `, quotes `> `
+ * (the marker must be followed by a space to count); leading and trailing pipes of table rows (lines starting with `|`);
+ * and paired `**bold**` markers outside backtick code. Ordered-list numbers are kept (they carry step order); `__` is
+ * always left alone (usually content like `__init__`).
+ * Purely typographic lines return '': empty lines, `…`, code fences, table separator rows, and full-line rules (`---` `***` `___`).
  */
 export function plainLine(raw) {
   const line = String(raw ?? '').trim();
   if (!line || line === '…' || /^(```|~~~)/.test(line)) return '';
-  if (line.startsWith('|') && /^[\s|:-]+$/.test(line)) return ''; // 表格分隔行 | --- | :-: |
-  if (/^([-*_])(\s*\1){2,}\s*$/.test(line)) return ''; // 分隔线
+  if (line.startsWith('|') && /^[\s|:-]+$/.test(line)) return ''; // table separator row | --- | :-: |
+  if (/^([-*_])(\s*\1){2,}\s*$/.test(line)) return ''; // horizontal rule
   let text = line.replace(/^(#{1,6}|[-*+]|>)\s+/, '');
   if (line.startsWith('|')) text = text.replace(/^\|/, '').replace(/\|$/, '');
   return text.split(/(`[^`]*`)/).map((part, i) => (i % 2 === 1 ? part : part.replace(/\*\*(?=\S)(.+?)(?<=\S)\*\*/g, '$1'))).join('').trim();
 }
 
 /**
- * 回复要不要折叠：按原文里有内容的行（plainLine 非空）数，超过 limit 行才折叠。
- * 返回 { fold, lines }：fold 为 false 时整段按 Markdown 显示、不出按钮；为 true 时 lines 是收起时显示的前 limit 行。
+ * Whether to fold a reply: counts content-bearing lines of the raw text (plainLine non-empty) and folds only past limit lines.
+ * Returns { fold, lines }: when fold is false the whole text renders as Markdown with no button; when true, lines holds
+ * the first limit lines shown while collapsed.
  */
 export function replyFold(markdown, limit = 2) {
   const lines = String(markdown ?? '').split('\n').map(plainLine).filter(Boolean);

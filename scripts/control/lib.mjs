@@ -1,7 +1,7 @@
-// scripts/control/lib.mjs —— control-executor 各子命令的公共件（ZCE-4）。
-// 负责：参数解析（值旗标/布尔旗标/未知旗标拒绝）、--json 输出形、指路式报错
-// （fail() 的 message 里必须带「下一步该做什么」——Agent 友好 CLI 的第一原则）、
-// 子进程执行器（node --test / 脚本调用的统一捕获）。不含任何子命令的业务逻辑。
+// scripts/control/lib.mjs — shared building blocks for the control-executor subcommands (ZCE-4).
+// Responsible for: argument parsing (value flags/boolean flags/unknown-flag rejection), the --json output shape,
+// wayfinding errors (fail()'s message must carry "what to do next" — the first principle of an agent-friendly CLI),
+// and a subprocess runner (uniform capture for node --test / script invocations). Contains no subcommand business logic.
 import { spawn } from 'node:child_process';
 import process from 'node:process';
 
@@ -13,8 +13,8 @@ export class UsageError extends Error {
 }
 
 /**
- * 解析 argv：values 里的旗标收值，booleans 里的旗标只记录存在。
- * 未知 --xxx 直接 UsageError 并列出可用旗标（报错即修复方案）。
+ * Parses argv: flags listed in values collect values, flags in booleans only record presence.
+ * Unknown --xxx raises UsageError directly and lists the available flags (the error is the fix).
  */
 export function parseArgs(argv, { values = [], booleans = [] } = {}) {
   const out = { flags: {}, positionals: [] };
@@ -33,21 +33,22 @@ export function parseArgs(argv, { values = [], booleans = [] } = {}) {
         out.flags[name] = argv[i + 1];
         i += 1;
       } else {
-        throw new UsageError(`--${name} 需要一个值。用法：--${name} <值>`);
+        throw new UsageError(`--${name} requires a value. Usage: --${name} <value>`);
       }
     } else if (booleans.includes(name)) {
-      if (eq >= 0) throw new UsageError(`--${name} 是开关旗标不带值。直接写 --${name} 即可`);
+      if (eq >= 0) throw new UsageError(`--${name} is a switch flag and takes no value. Just write --${name}`);
       out.flags[name] = true;
     } else {
-      throw new UsageError(`不认识的旗标 --${name}。本子命令可用：${[...values, ...booleans].map((f) => `--${f}`).join(' ') || '（无）'}`);
+      throw new UsageError(`Unknown flag --${name}. Available for this subcommand: ${[...values, ...booleans].map((f) => `--${f}`).join(' ') || '(none)'}`);
     }
   }
   return out;
 }
 
 /**
- * 子命令的统一出口包装：ok 时按 --json/人读两种形态输出；失败时 message 必须
- * 自带下一步指引（指路式报错——调用方保证，这里只在缺失时补一句兜底指向）。
+ * Uniform exit wrapper for subcommands: on ok, outputs in either --json or human-readable form; on failure the
+ * message must carry its own next-step guidance (wayfinding error — guaranteed by callers; this only adds a fallback
+ * pointer when it is missing).
  */
 export function emitResult({ json, result }) {
   if (json) {
@@ -64,11 +65,11 @@ export function fail(step, err, next) {
     step,
     ok: false,
     error: message,
-    next: next ?? `先跑 node scripts/control-executor.mjs doctor --json 定位环境，再重试 ${step}`,
+    next: next ?? `Run node scripts/control-executor.mjs doctor --json first to diagnose the environment, then retry ${step}`,
   };
 }
 
-/** 跑一个子进程并捕获 stdout/stderr/退出码（不 shell，参数数组原样传）。 */
+/** Runs a subprocess and captures stdout/stderr/exit code (no shell; the args array is passed through as-is). */
 export function runProcess(cmd, args, { cwd, env, timeoutMs = 120_000 } = {}) {
   return new Promise((resolve) => {
     const child = spawn(cmd, args, { cwd, env: env ?? process.env, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -92,19 +93,20 @@ export function runProcess(cmd, args, { cwd, env, timeoutMs = 120_000 } = {}) {
   });
 }
 
-/** node --test 跑指定文件（可带 --test-name-pattern），返回解析后的计数。 */
+/** Runs node --test on the given files (optionally with --test-name-pattern), returning parsed counters. */
 export async function runNodeTest(files, { namePattern, timeoutMs = 300_000, concurrency = 1 } = {}) {
   const args = ['--test', `--test-concurrency=${concurrency}`];
   if (namePattern) args.push(`--test-name-pattern=${namePattern}`);
   args.push(...files);
   const r = await runProcess(process.execPath, args, { timeoutMs });
-  // spec 报告摘要行形如 "ℹ pass 12"（Node ≥20 默认）；TAP 兼容 "# pass 12"
+  // The spec reporter's summary lines look like "ℹ pass 12" (Node >=20 default); TAP-compatible is "# pass 12"
   const count = (label) => {
     const m = r.stdout.match(new RegExp(`^(?:ℹ|#) ${label} (\\d+)`, 'm'));
     return m ? Number(m[1]) : null;
   };
-  // 命名用例证据（R1-7）：文件级通过不算命名用例——Node 会把零匹配的测试文件本身计成 1 pass，
-  // 光看计数会假绿。stdout 非 TTY 时 Node 用 TAP 报告（ok N - <名字>），TTY 用 spec（✔ <名字>），两种都认
+  // Named-test-case evidence (R1-7): a file-level pass does not prove named cases ran — Node counts a test file
+  // with zero matching cases itself as 1 pass, so counters alone can look falsely green. On a non-TTY stdout Node
+  // reports TAP ("ok N - <name>"), on a TTY it reports spec ("✔ <name>"); accept both
   const namedPasses = [];
   for (const l of r.stdout.split('\n')) {
     let name = null;

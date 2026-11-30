@@ -1,27 +1,32 @@
-// hooks/register.mjs —— 观察面板 mod 的引擎一侧（decisions D22）：起 watch 子进程读快照、注册 /zcode、画面板、
-// 状态栏、弹出提示、Claude 投递时自动打开。只有这个文件依赖 Claude Code 引擎；逐行处理、分段与文案在 view.mjs，布局在 pane.mjs。
-// 运行环境没有 Node，不 import lib/：数据只从 `zcode-executor watch --json` 来（PRD 第 4 节）。
-// 面板只看不应答：挂起由 Claude 用 AskUserQuestion 转交（AGENTS.md 硬约束），这里不放任何应答控件。
-// 引擎的静态检查要求接收 $ 的函数声明在文件顶层，所以下面的函数不写进 register 里。
+// hooks/register.mjs — the engine side of the observation panel mod (decisions D22): spawns the watch child process to
+// read snapshots, registers /zcode, draws the panel, status bar, and toasts, and auto-opens the panel when Claude
+// sends. Only this file depends on the Claude Code engine; per-line handling, grouping, and copy live in view.mjs,
+// layout in pane.mjs.
+// The runtime has no Node, so lib/ is not imported: data comes only from `zcode-executor watch --json` (PRD section 4).
+// The panel is view-only: suspends are handed over by Claude via AskUserQuestion (hard constraint in AGENTS.md), so no
+// answer controls here.
+// The engine's static checks require functions taking $ to be declared at file top level, so the functions below are
+// kept out of register.
 import { atom, read, update } from 'claude-code';
 import { drawPane } from './pane.mjs';
 import { EMPTY_PANEL, applyLine, filterByRepo, startFailure } from './view.mjs';
 
 const PANE = 'zcode';
-const TITLE = 'zcode 任务';
-const RESTART_MS = 5000; // watch 跑起来之后意外退出，多久重起
-const REDRAW_MS = 30000; // 让「已运行 N 分钟」走起来、让刚结束的卡片按时缩成一行
-const FRAME_MS = 250; // 终端转圈字符换帧
-const SEND_RE = /\bzcode-executor['"]?\s+send\b/; // 绝对路径带引号时是 "…/zcode-executor" send
+const TITLE = 'zcode tasks';
+const RESTART_MS = 5000; // how long to wait before restarting watch after an unexpected exit
+const REDRAW_MS = 30000; // keeps the "running for N minutes" text ticking and collapses freshly finished cards to one line on time
+const FRAME_MS = 250; // frame interval for the terminal spinner characters
+const SEND_RE = /\bzcode-executor['"]?\s+send\b/; // matches a quoted absolute path, i.e. "…/zcode-executor" send
 
 const panel = atom({ plugin: 'zcode-executor', key: 'panel' }, EMPTY_PANEL);
 const frame = atom({ plugin: 'zcode-executor', key: 'frame' }, 0);
-const expanded = atom({ plugin: 'zcode-executor', key: 'expanded' }, {}); // 展开了回复的会话 id → true
+const expanded = atom({ plugin: 'zcode-executor', key: 'expanded' }, {}); // session ids whose replies are expanded → true
 
 const clock = () => new Date().toTimeString().slice(0, 8);
 
-// 模块重载时这些从头来（重载会重起 watch，从 hello 开始一轮新基线）；面板数据在 $.state 里，重载不丢。
-// 面板开没开不记在这里：问引擎的 $.ui.panes()，重载后它仍记得。
+// These start over on module reload (a reload restarts watch and begins a new baseline from hello); panel data lives
+// in $.state and survives reloads.
+// Whether the panel is open is not tracked here: ask the engine's $.ui.panes(), which still remembers after a reload.
 let nodePath = '';
 let baseline = {};
 let frameTimer = null;
@@ -37,8 +42,9 @@ async function onLine($, msg) {
   if (result.status !== null) $.ui.status(result.status);
 }
 
-// 起一次 watch，读到它结束。收到 synced 之前就结束算「起不来」（找不到 node、登记簿读不出等，重试也一样），
-// 收到 synced 之后才结束算「跑过后断了」。spawn 的循环拿不到退出码，所以用 synced 作分界。
+// Run watch once and read until it exits. Exiting before synced counts as "failed to start" (node not found, registry
+// unreadable, etc.; a retry would fail the same way), while exiting after synced counts as "ran, then dropped".
+// The spawn loop cannot get an exit code, so synced serves as the dividing line.
 async function runWatch($, cwd) {
   const bin = `${$.plugin.root}/bin/zcode-executor`;
   const argv = nodePath ? [nodePath, bin, 'watch', '--json'] : [bin, 'watch', '--json'];
@@ -61,7 +67,7 @@ async function runWatch($, cwd) {
         try {
           msg = JSON.parse(line);
         } catch {
-          $.ui.log(`zcode-executor: watch 输出一行不是 JSON，跳过：${line.slice(0, 120)}`, { to: 'debug' });
+          $.ui.log(`zcode-executor: watch emitted a non-JSON line, skipping: ${line.slice(0, 120)}`, { to: 'debug' });
           continue;
         }
         if (msg.type === 'synced') synced = true;
@@ -80,8 +86,8 @@ async function keepWatching($, cwd) {
     await update($, panel, (p) => ({ ...p, link: 'failed', message: startFailure(stderr) }));
     return;
   }
-  const why = stderr ? `（${stderr.split('\n').pop()}）` : '';
-  await update($, panel, (p) => ({ ...p, link: 'down', synced: false, message: `实时连接中断${why}，${RESTART_MS / 1000} 秒后重连` }));
+  const why = stderr ? ` (${stderr.split('\n').pop()})` : '';
+  await update($, panel, (p) => ({ ...p, link: 'down', synced: false, message: `Live connection lost${why}; reconnecting in ${RESTART_MS / 1000} seconds` }));
   $.clock.after(RESTART_MS, () => void keepWatching($, cwd));
 }
 
@@ -89,7 +95,8 @@ async function paneIsUp($) {
   return (await $.ui.panes()).some((p) => p.id === PANE);
 }
 
-// 终端换帧：面板没开或没有执行中会话就停掉，下次画面板时再起；桌面版不起这个定时器（有 Svg 动画）
+// Terminal frame ticking: stop it when the panel is closed or no session is running, restart on the next panel draw;
+// the desktop build does not start this timer (it has Svg animation)
 async function nextFrame($) {
   const p = await read($, panel);
   const running = filterByRepo(Object.values(p.sessions), p.repo).some((s) => s.phase === 'running');
@@ -106,23 +113,24 @@ export const register = (on, options) => {
   nodePath = options?.nodePath ?? '';
 
   on('session.start', async ($, e, next) => {
-    await $.command.register({ name: 'zcode', description: '打开 zcode 任务观察面板（实时刷新本项目的会话进展）' });
+    await $.command.register({ name: 'zcode', description: 'Open the zcode task observation panel (live view of session progress in this project)' });
     await update($, panel, (p) => ({ ...p, synced: false, link: 'starting', message: null }));
     void keepWatching($, e.cwd);
-    // 只让已画出的实例重画，面板没开时什么也不做
+    // Only instances already drawn get redrawn; does nothing when the panel is closed
     $.clock.every(REDRAW_MS, () => $.ui.invalidate('ui.render'));
     return next(e);
   });
 
   on('command.run', { command: 'zcode' }, async ($) => {
     await $.ui.open({ id: PANE, title: TITLE });
-    return { text: 'zcode 观察面板已打开。' };
+    return { text: 'zcode observation panel is now open.' };
   });
 
-  // Claude 投递时自动打开：不等面板、不改不拦，命令照常往下走
+  // Auto-open when Claude sends: does not wait for the panel, does not modify or block; the command proceeds as usual
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
     if (typeof e.command === 'string' && SEND_RE.test(e.command)) {
-      // 打不开不用处理：窄窗口时引擎让面板排队等宽度，人也随时能 /zcode 手动打开
+      // No need to handle a failed open: with a narrow window the engine queues the panel until there is width, and
+      // the user can always open it manually with /zcode
       $.ui.open({ id: PANE, title: TITLE }).catch(() => {});
     }
     return next(e);

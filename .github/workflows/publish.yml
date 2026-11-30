@@ -1,6 +1,6 @@
-# tag 推送（v*）→ 全量测试 + 版本号一致性 + 发布 npm + 建 GitHub Release。
-# 认证走 npm Trusted Publishing（OIDC，无令牌）：npmjs.com 包设置里登记可信发布者
-# kyomio/zcode-executor + 本文件名 publish.yml，此外零配置。
+# Tag push (v*) → full tests + version consistency + publish to npm + create a GitHub Release.
+# Auth goes through npm Trusted Publishing (OIDC, no token): register the trusted publisher
+# kyomio/zcode-executor + this file name publish.yml in the npmjs.com package settings; zero config beyond that.
 name: publish
 
 on:
@@ -11,24 +11,25 @@ jobs:
   publish:
     runs-on: ubuntu-latest
     permissions:
-      contents: write # 最后一步用 GITHUB_TOKEN 建 Release
-      id-token: write # OIDC：Trusted Publishing 认证 + provenance 签名
+      contents: write # the last step uses GITHUB_TOKEN to create the Release
+      id-token: write # OIDC: Trusted Publishing auth + provenance signing
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-node@v4
         with:
-          # engines 是 >=22；发布用 24 是因为 Trusted Publishing 要 npm >= 11.5，Node 24 自带。
+          # engines is >=22; publishing uses 24 because Trusted Publishing needs npm >= 11.5, which Node 24 ships.
           node-version: 24
           registry-url: https://registry.npmjs.org
 
-      # 运行时零依赖；typescript/@types/node 是 devDependencies（test:ci 末尾的 npm run verify 用），
-      # npm ci --ignore-scripts 只装开发依赖，不进发布包。test:ci 同时包含 sync-doc-version --check
-      # 与 check-boundaries：文档版本号或边界门禁落后于 package.json 就在这里挂掉。
+      # The runtime has zero dependencies; typescript/@types/node are devDependencies (used by npm run verify
+      # at the end of test:ci), and npm ci --ignore-scripts installs only dev dependencies, which never enter
+      # the published package. test:ci also runs sync-doc-version --check and check-boundaries: if the doc
+      # version numbers or the boundary gate lag behind package.json, it fails here.
       - run: npm ci --ignore-scripts
       - run: npm run test:ci
 
-      # tag 名与 package.json 版本一致（v0.1.0 ↔ "version": "0.1.0"）。
+      # The tag name must match the package.json version (v0.1.0 ↔ "version": "0.1.0").
       - run: |
           pkg="v$(node -p "require('./package.json').version")"
           if [ "$pkg" != "$GITHUB_REF_NAME" ]; then
@@ -38,15 +39,16 @@ jobs:
 
       - run: npm publish
 
-      # Release 排在 npm 之后：它宣告的是「这个版本已经发出去了」，npm 失败就不该留下 Release。
-      # --generate-notes 按上一个 tag 以来的提交自动写说明，提交信息就是 changelog。
-      # 先 view 再 create：重跑失败的 workflow 时 Release 可能已存在，查到就跳过。
+      # The Release comes after npm: it announces "this version has been published", so if npm fails
+      # no Release should be left behind.
+      # --generate-notes writes the notes automatically from the commits since the previous tag; commit messages are the changelog.
+      # view before create: when re-running a failed workflow the Release may already exist; if found, skip.
       - name: GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            echo "release $GITHUB_REF_NAME 已存在，跳过"
+            echo "release $GITHUB_REF_NAME already exists, skipping"
           else
             gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --generate-notes
           fi

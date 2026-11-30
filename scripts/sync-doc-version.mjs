@@ -1,10 +1,13 @@
-// 本文件负责：把 package.json 的版本号同步到所有带版本号的地方——两份 README 的版本徽章、
-// 各代理的插件清单（.claude-plugin、.codex-plugin、.github/plugin、.grok-plugin 的 plugin.json、
-// gemini-extension.json、plugin.yaml）的 version 字段。
-// 挂在 npm 的 version 生命周期脚本上：`npm version patch` 改完 package.json 之后、建提交之前跑，
-// 改好的文件被同一个发版提交带走。`--check` 只报漂移不写文件，挂在 npm test 里给 CI 用。
-// 每个标记都是必需的：找不到就非零退出，不默默通过——静默无操作正是这个脚本要防的事。
-// 不负责：改版本号本身（那是 npm version 的事）、打 tag、发布。
+// This file: syncs the version from package.json to every place that carries a version —
+// the version badges in the two READMEs, and the version fields of the per-agent plugin manifests
+// (plugin.json in .claude-plugin, .codex-plugin, .github/plugin, .grok-plugin,
+// plus gemini-extension.json and plugin.yaml).
+// Hooked into npm's version lifecycle: runs after `npm version patch` has updated package.json and before the
+// commit is created, so the updated files are swept into the same release commit. `--check` only reports drift
+// without writing files; wired into npm test for CI.
+// Every marker is required: a missing marker exits non-zero instead of passing silently — a silent no-op is
+// exactly what this script guards against.
+// Not responsible for: changing the version itself (that is npm version's job), tagging, or publishing.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,13 +18,13 @@ const checkOnly = process.argv.includes('--check');
 
 const targets = [
   ...['README.md', 'README.zh-CN.md'].flatMap((file) => [
-    { file, label: '版本徽章', pattern: /badge\/version-v\d+\.\d+\.\d+[^"'\s]*-/, replace: `badge/version-v${version}-` },
-    { file, label: '徽章 alt', pattern: /alt="v\d+\.\d+\.\d+[^"]*"/, replace: `alt="v${version}"` },
+    { file, label: 'version badge', pattern: /badge\/version-v\d+\.\d+\.\d+[^"'\s]*-/, replace: `badge/version-v${version}-` },
+    { file, label: 'badge alt', pattern: /alt="v\d+\.\d+\.\d+[^"]*"/, replace: `alt="v${version}"` },
   ]),
   ...['.claude-plugin/plugin.json', '.codex-plugin/plugin.json', '.github/plugin/plugin.json', '.grok-plugin/plugin.json', '.antigravity-plugin/plugin.json', 'gemini-extension.json'].map((file) => ({
-    file, label: 'version 字段', pattern: /"version": "[^"]+"/, replace: `"version": "${version}"`,
+    file, label: 'version field', pattern: /"version": "[^"]+"/, replace: `"version": "${version}"`,
   })),
-  { file: 'plugin.yaml', label: 'version 字段', pattern: /^version: .+$/m, replace: `version: ${version}` },
+  { file: 'plugin.yaml', label: 'version field', pattern: /^version: .+$/m, replace: `version: ${version}` },
 ];
 
 const edits = new Map();
@@ -36,13 +39,13 @@ for (const t of targets) {
 }
 
 if (missing.length) {
-  console.error(`sync-doc-version: 找不到标记，文档挪了位置就要改这个脚本：\n  ${missing.join('\n  ')}`);
+  console.error(`sync-doc-version: marker not found — if the docs moved, this script must be updated:\n  ${missing.join('\n  ')}`);
   process.exit(1);
 }
 if (checkOnly) {
-  if (!drifted.length) { console.log(`sync-doc-version: 文档已是 ${version}`); process.exit(0); }
-  console.error(`sync-doc-version: 文档版本号落后于 package.json（${version}）：\n  ${drifted.join('\n  ')}`);
+  if (!drifted.length) { console.log(`sync-doc-version: docs already at ${version}`); process.exit(0); }
+  console.error(`sync-doc-version: doc versions lag behind package.json (${version}):\n  ${drifted.join('\n  ')}`);
   process.exit(1);
 }
 for (const [file, content] of edits) writeFileSync(join(root, file), content);
-console.log(drifted.length ? `sync-doc-version: 已同步到 ${version}\n  ${drifted.join('\n  ')}` : `sync-doc-version: 文档已是 ${version}`);
+console.log(drifted.length ? `sync-doc-version: synced to ${version}\n  ${drifted.join('\n  ')}` : `sync-doc-version: docs already at ${version}`);

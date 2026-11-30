@@ -1,22 +1,24 @@
-// scripts/control/zero-token.mjs —— zero-token 子命令实现（ZCE-4，R1-7 加固）。
-// 零额度协议路径：握手 + create(deferred + immediate) + list 契约 + close。
-// 复用 probe-core 的逐行 JSON 协议——子进程跑它、逐行解析、汇总判定。
-// probe-core 本身不发 session/send（RULES：探针零 token），所以这里也零额度。
+// scripts/control/zero-token.mjs — the zero-token subcommand implementation (ZCE-4, hardened in R1-7).
+// Zero-credit protocol path: handshake + create(deferred + immediate) + list contract + close.
+// Reuses probe-core's line-by-line JSON protocol — runs it as a subprocess, parses line by line, and aggregates a verdict.
+// probe-core itself never sends session/send (RULES: probes are zero-token), so this is zero-credit too.
 //
-// R1-7 加固（御史判决）：① 子进程退出码非 0 即失败（此前忽略，探针中途死掉也报绿）；
-// ② 规格要求的 deferred 成功链必须有：create-deferred ok + 列表不含它 + close 成功；
-// ③ immediate 链的列表契约单独断言：list-contains-created 必须 ok——光 list 成功不算数。
+// R1-7 hardening (reviewer's ruling): ① a non-zero subprocess exit code means failure (previously ignored, so a probe
+// dying midway still reported green); ② the spec-required deferred success chain must all be there:
+// create-deferred ok + not present in the list + close succeeded;
+// ③ the immediate chain's list contract is asserted separately: list-contains-created must be ok — a mere successful
+// list does not count.
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runProcess } from './lib.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
-// 探针步骤里哪些必须 ok:true 才算零额度路径走通；dispose 必须 ok（密钥零残留红线）
+// Which probe steps must be ok:true for the zero-credit path to count as working; dispose must be ok (zero key residue red-line)
 const REQUIRED_OK = [
   'pickProvider', 'writePersonalProviderFile', 'spawn',
-  'create-deferred', 'list-excludes-deferred', 'close-deferred', // deferred 规格链（R1-7②）
-  'create', 'list', 'list-contains-created', 'close', 'dispose', // immediate 链 + 列表契约（R1-7③）
+  'create-deferred', 'list-excludes-deferred', 'close-deferred', // the deferred spec chain (R1-7②)
+  'create', 'list', 'list-contains-created', 'close', 'dispose', // the immediate chain + list contract (R1-7③)
 ];
 const EXPECTED_GONE = ['updateProviderRegistry-gone', 'create-runtimeModel-gone'];
 
@@ -31,24 +33,24 @@ export async function zeroToken() {
       steps.push({ step: 'unparsed', raw: line.slice(0, 200), ok: false });
     }
   }
-  // R1-7①：子进程自身退出码非 0 = 探针没走完（崩溃/提前退出），一律失败
+  // R1-7①: a non-zero exit code of the subprocess itself = the probe did not finish (crash/early exit); always a failure
   if (r.code !== 0) {
     return {
       ok: false,
-      human: `zero-token 失败：探针子进程退出码 ${r.code}${r.timedOut ? '（超时强杀）' : ''}`,
+      human: `zero-token failed: the probe subprocess exited with code ${r.code}${r.timedOut ? ' (killed after timeout)' : ''}`,
       steps,
       error: r.stderr.slice(-400),
       exitCode: r.code,
-      next: '先跑 doctor --json 修环境（多半是 zcode.cjs 定位或 provider 表问题），再重试 zero-token',
+      next: 'Run doctor --json first to fix the environment (most likely a zcode.cjs location or provider table problem), then retry zero-token',
     };
   }
   if (steps.length === 0) {
     return {
       ok: false,
-      human: 'zero-token 失败：probe 一行都没输出',
+      human: 'zero-token failed: the probe did not output a single line',
       steps: [],
       error: r.stderr.slice(-400),
-      next: '先跑 doctor --json 修环境（多半是 zcode.cjs 定位或 provider 表问题），再重试 zero-token',
+      next: 'Run doctor --json first to fix the environment (most likely a zcode.cjs location or provider table problem), then retry zero-token',
     };
   }
   const byStep = Object.fromEntries(steps.filter((s) => s.step).map((s) => [s.step, s]));
@@ -56,22 +58,22 @@ export async function zeroToken() {
   for (const name of REQUIRED_OK) {
     const s = byStep[name];
     if (!s || s.ok !== true) {
-      // immediate create 有一次合法重试（toolDenylist 不接受时）：create 失败但 retry 成功也算通
+      // The immediate create gets one legitimate retry (when toolDenylist is not accepted): create failing but the retry succeeding also passes
       if (name === 'create' && byStep['create-retry-without-denylist']?.ok === true) continue;
-      failures.push({ step: name, detail: s ?? '未执行到' });
+      failures.push({ step: name, detail: s ?? 'never executed' });
     }
   }
   for (const name of EXPECTED_GONE) {
     const s = byStep[name];
     if (s && s.ok !== true) {
-      failures.push({ step: name, detail: s, note: '3.12 删掉的方法/字段居然还在——协议可能回滚或环境版本不对' });
+      failures.push({ step: name, detail: s, note: 'a method/field removed in 3.12 is still there — the protocol may have rolled back or the environment version is wrong' });
     }
   }
   const ok = failures.length === 0;
   const human = [
-    `zero-token ${ok ? '通过' : '失败'}（${steps.length} 步探针，含 deferred 规格链）`,
+    `zero-token ${ok ? 'passed' : 'failed'} (${steps.length} probe steps, including the deferred spec chain)`,
     ...steps.map((s) => `  ${s.ok === true ? '✓' : s.ok === false ? '✗' : '·'} ${s.step}`),
-    ...(ok ? [] : ['', '失败明细：', ...failures.map((f) => `  ${f.step}: ${JSON.stringify(f.detail).slice(0, 200)}`)]),
+    ...(ok ? [] : ['', 'Failure details:', ...failures.map((f) => `  ${f.step}: ${JSON.stringify(f.detail).slice(0, 200)}`)]),
   ].join('\n');
   return {
     ok,
@@ -79,7 +81,7 @@ export async function zeroToken() {
     steps,
     failures,
     next: ok
-      ? '零额度协议链路正常（deferred + immediate 双链）——可以跑 mock-matrix --json 核行为剧本，或 orphan-check --json 扫残留'
-      : '零额度链路断了——先跑 doctor --json 对照修环境；若 pickProvider/spawn 失败通常是凭据或 App 版本问题（真错误码在 err.details.code，见 references/features/05）',
+      ? 'The zero-credit protocol chain is healthy (both deferred and immediate chains) — you can run mock-matrix --json to verify behavior playbooks, or orphan-check --json to scan for leftovers'
+      : 'The zero-credit chain is broken — run doctor --json first to fix the environment; if pickProvider/spawn fail it is usually a credentials or app version problem (the real error code is in err.details.code, see references/features/05)',
   };
 }

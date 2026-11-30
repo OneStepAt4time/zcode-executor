@@ -1,7 +1,7 @@
 {
   "name": "zcode-executor",
   "version": "0.7.0",
-  "description": "Claude plans, ZCode codes, git verifies. Hand a development task to the local ZCode (GLM) agent in an isolated git worktree, with a hard-rule + model-review permission gate. 把开发任务派给本机 ZCode 执行，worktree 隔离，红线加模型审批，git diff 验收",
+  "description": "Claude plans, ZCode codes, git verifies. Hand a development task to the local ZCode (GLM) agent in an isolated git worktree, with a hard-rule + model-review permission gate. Dispatch development tasks to the local ZCode agent: worktree isolation, hard-rule + model-review gating, acceptance via git diff",
   "license": "Apache-2.0",
   "author": "kyomio",
   "type": "module",
