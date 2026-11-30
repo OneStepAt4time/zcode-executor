@@ -815,6 +815,7 @@ test('D14: after a SIGTERM teardown the personal provider file directory is dele
 });
 
 test('D14: when create is rejected the runner throws and settles; the personal provider file directory is deleted all the same', async (t) => {
+  // CJK data (B): the app's own error text, fed back by the mock script
   const env = await setupSend(t, { script: { errors: { 'session/create': { code: -32603, message: 'Provider Registry 中不存在 Model: zcode-executor/GLM-5.3' } } } });
   const run = runBin(env.env, ['send', env.entry.id, 'first delivery', '--wait', '--json']);
   assert.equal(run.status, 4, `stderr: ${run.stderr}`);
