@@ -338,7 +338,7 @@ test('闲时项重投次数用完：按 failed 结束，结算号，offpeak.json
   trackPids(s.runsDir);
   const last = readJson(path.join(s.runsDir, 'last.json'));
   assert.equal(last.outcome, 'failed');
-  assert.match(last.reason, /重投/);
+  assert.match(last.reason, /redeliver/);
   assert.deepEqual(settleRequests(s).map((q) => q.path), [`/api/v1/off-peak/ticket/${ticket.ticket_id}/settle`]);
   const op = readJson(path.join(s.runsDir, 'offpeak.json'));
   assert.equal(op.phase, 'done');

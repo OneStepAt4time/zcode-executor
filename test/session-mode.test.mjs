@@ -439,7 +439,7 @@ test('answer without feedback on a plan approval exits 2 and leaves it pending; 
   const out = JSON.parse(deny.stdout);
   assert.equal(out.pendingKind, 'plan');
   assert.equal(out.eventType, 'executor.deny');
-  assert.deepEqual(interactionAnswer(env.recordPath).result, { action: 'decline', reason: '人工拒答' });
+  assert.deepEqual(interactionAnswer(env.recordPath).result, { action: 'decline', reason: 'declined by a human' });
   assert.equal(await modeOf(env, env.entry.id), 'plan');
   assert.equal((await waitLast(env.runsDir, 'done')).outcome, 'done');
 });
@@ -456,7 +456,7 @@ test('cancel while a plan approval is pending declines it for the human and the 
     const answer = interactionAnswer(env.recordPath);
     return answer?.result?.action === 'decline' ? answer : undefined;
   });
-  assert.deepEqual(declined.result, { action: 'decline', reason: '任务已取消' });
+  assert.deepEqual(declined.result, { action: 'decline', reason: 'task cancelled' });
   assert.equal((await waitLast(env.runsDir, 'cancelled')).outcome, 'cancelled');
   assert.equal(await modeOf(env, env.entry.id), 'plan');
 });

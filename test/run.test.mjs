@@ -446,7 +446,7 @@ test('陈年 answer.json：无 requestId 不被答；带正确 requestId 才被�
   await writeFile(path.join(env.runsDir, 'answer.json'), JSON.stringify({ decision: 'allow', requestId: 'req_wrong' }));
   await waitFor(async () => {
     const log = await readFile(path.join(env.runsDir, 'runner.log'), 'utf8').catch(() => '');
-    return /requestId 对不上/.test(log) ? log : undefined;
+    return /does not match the current pending/.test(log) ? log : undefined;
   });
   assert.equal(existsSync(path.join(env.runsDir, 'pending.json')), true); // 还挂着
   const pending = JSON.parse(await readFile(path.join(env.runsDir, 'pending.json'), 'utf8'));
@@ -590,7 +590,7 @@ test('投递重投超过 2 次 → 按 failed 丢弃并清队列（评审 T2.3b 
   assert.equal(third.status, 0, third.stderr); // runner 正常收场
   const last = JSON.parse(await readFile(path.join(env.runsDir, 'last.json'), 'utf8'));
   assert.equal(last.outcome, 'failed');
-  assert.match(last.reason, /重投 2 次/);
+  assert.match(last.reason, /after 2 redeliveries/);
   const left = await readdir(path.join(env.runsDir, 'queue'));
   assert.equal(left.filter((f) => f.endsWith('.json')).length, 0);
   const failedEvents = readEvents(env.runsDir).filter((e) => e.type === 'executor.result' && e.outcome === 'failed');
@@ -626,11 +626,11 @@ test('runner 启动白名单复查：登记簿 cwd 改到白名单外 → _runne
   await writeFile(registryPath, JSON.stringify(registry));
   const run = runBin(env.env, ['_runner', env.entry.id]);
   assert.equal(run.status, 2, `stderr: ${run.stderr}`);
-  assert.match(run.stderr, /不在白名单/);
+  assert.match(run.stderr, /outside the allowlist/);
   assert.equal(existsSync(path.join(env.runsDir, 'lock')), false); // 锁清掉了
   const state = JSON.parse(await readFile(path.join(env.runsDir, 'state.json'), 'utf8'));
   assert.equal(state.phase, 'exited'); // state 写了 exited 带 error（T2.3b 第 14 条）
-  assert.match(state.error, /白名单/);
+  assert.match(state.error, /allowlist/);
 });
 
 test('runner.log 不含明文密钥（评审 T2.3b 第 10 条）', async (t) => {

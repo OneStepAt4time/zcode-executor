@@ -326,7 +326,7 @@ test('cancel：回合进行中 cancel → mock 收到 session/stop，last 结算
   );
   const last = JSON.parse(await readFile(path.join(env.runsDir, 'last.json'), 'utf8'));
   assert.equal(last.outcome, 'cancelled');
-  assert.equal(last.reason, '已被 cancel 叫停');
+  assert.equal(last.reason, 'stopped by cancel');
   const queueLeft = await readdir(path.join(env.runsDir, 'queue'));
   assert.equal(queueLeft.filter((f) => f.endsWith('.json')).length, 0); // 队列清空
   assert.ok(readEvents(env.runsDir).some((e) => e.type === 'executor.cancel')); // events 有 executor.cancel
@@ -717,11 +717,11 @@ test('cancel 在挂起出现前被回合内观察点抢走 → 挂起轮询凭 c
   const decline = readRecord(env.recordPath)
     .filter((m) => m.id !== undefined && m.method === undefined)
     .find((m) => m.result?.action === 'decline');
-  assert.equal(decline.result.reason, '任务已取消');
+  assert.equal(decline.result.reason, 'task cancelled');
   // 事件也带 decline 标记（T2.6b 第 2 条）
   const denyEvent = readEvents(env.runsDir).find((e) => e.type === 'executor.deny' && e.decline === true);
   assert.ok(denyEvent, 'events 里要有带 decline:true 的 executor.deny');
-  assert.equal(denyEvent.reason, '任务已取消');
+  assert.equal(denyEvent.reason, 'task cancelled');
   await waitFor(
     async () => (existsSync(path.join(env.runsDir, 'lock')) ? undefined : true),
     { timeoutMs: 20000 },
