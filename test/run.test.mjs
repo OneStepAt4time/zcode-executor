@@ -1012,7 +1012,7 @@ test('ZCE-9：超时回合 + 工作区断点 → last.json/status 给可复制�
   assert.equal(status.resumeHint, last.resumeHint);
   // 人读输出也有续跑行
   const human = runBin(env.env, ['status', env.entry.id]);
-  assert.match(human.stdout, /续跑:/);
+  assert.match(human.stdout, /resume:/);
   trackRunnerPids(env.runsDir);
 });
 

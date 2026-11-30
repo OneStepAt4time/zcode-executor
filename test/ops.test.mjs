@@ -410,7 +410,7 @@ test('list：两条会话都列出，--project 过滤，phase 用同一套判定
   const human = runBin(env.env, ['list']);
   assert.match(human.stdout, /\[idle\] 第一单/);
   // 人读行带等级与模型（T2.7 第 1 条）
-  assert.match(human.stdout, /第一单 — \S+ strong builtin:bigmodel-coding-plan\/GLM-5\.3 zcode 会话未建/);
+  assert.match(human.stdout, /第一单 — \S+ strong builtin:bigmodel-coding-plan\/GLM-5\.3 zcode session not created/);
 });
 
 // ---------- steer 与 stream ----------
@@ -778,9 +778,9 @@ test('结束摘要：闸门计数与文件/Bash 统计进人读输出（T2.8 第
   const follow = runBin(env.env, ['follow', env.entry.id]);
   assert.equal(follow.status, 0, `stderr: ${follow.stderr}`);
   // allow = 快筛 1 + 慢判 1；ask = 真实 review-disabled 1 + 红线 1 + 慢判 1
-  assert.match(follow.stdout, /闸门：放行 2 次（红线挂起 1、快筛 1、慢判 2、转人工 3）/);
+  assert.match(follow.stdout, /gate: allowed 2 \(hard-rule suspensions 1, fast review 1, slow review 2, escalated to human 3\)/);
   // a.ts 由 Write/Edit 共用去重、b.ts 来自 inputOmitted 的兜底；Bash t4 两次是同一次调用
-  assert.match(follow.stdout, /改动：a\.ts、b\.ts；Bash 2 条/);
+  assert.match(follow.stdout, /changes: a\.ts, b\.ts; Bash 2 call\(s\)/);
 });
 
 test('结束摘要 --json：文件去重且最多 10 个（T2.8 第 1 条）', async (t) => {
@@ -906,7 +906,7 @@ test('list：pending 行末尾带「挂起: 工具名」（T2.8 第 3 条）', a
   await waitFor(async () => (existsSync(path.join(env.runsDir, 'pending.json')) ? true : undefined));
   trackRunnerPids(env.runsDir);
   const human = runBin(env.env, ['list']);
-  assert.match(human.stdout, /\[pending\] .* 挂起: Write$/m);
+  assert.match(human.stdout, /\[pending\] .* pending: Write$/m);
   const listed = runBin(env.env, ['list', '--json']);
   assert.equal(JSON.parse(listed.stdout).sessions[0].phase, 'pending'); // --json 字段不动
   const pending = JSON.parse(await readFile(path.join(env.runsDir, 'pending.json'), 'utf8'));
@@ -925,7 +925,7 @@ test('挂起人读输出带规则原文（T2.9 第 6 条）', async (t) => {
   const run = runBin(env.env, ['send', env.entry.id, '越界的活', '--wait']);
   assert.equal(run.status, 5, run.stderr);
   assert.match(run.stdout, /挂起·审批：Write/);
-  assert.match(run.stdout, /规则 outside-worktree：/); // 规则原文被带出来
+  assert.match(run.stdout, /rule outside-worktree: /); // 规则原文被带出来
   assert.match(run.stdout, /一律转人工/);
   trackRunnerPids(env.runsDir);
   const pending = JSON.parse(await readFile(path.join(env.runsDir, 'pending.json'), 'utf8'));
