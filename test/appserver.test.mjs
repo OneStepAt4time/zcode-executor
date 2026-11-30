@@ -1123,7 +1123,7 @@ test('mock warns on stderr when an answer has the wrong shape', async () => {
     async ({ client, stderrLines }) => {
       await create(client, { model: FLASH });
       await client.request('session/send', { sessionId: 'whatever' }, { timeoutMs: 2000 });
-      await waitFor(() => (stderrLines.some((l) => l.includes('应答形状不对')) ? true : undefined));
+      await waitFor(() => (stderrLines.some((l) => l.includes('unexpected answer shape')) ? true : undefined));
       assert.ok(stderrLines.some((l) => l.includes('interaction/requestPermission')));
     },
   );
