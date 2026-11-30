@@ -1,184 +1,183 @@
-# DSH 插件（dsh-plugin/）
+# DSH plugin (dsh-plugin/)
 
-DSH（DeepSeek Harness）半边：把本机的 [zcode-executor](../)（Claude Code 当工头、
-本机 ZCode（GLM）当执行端的派单执行器）接进 DSH。
-智能体教学 + 观察面板两件事：
+The DSH (DeepSeek Harness) half: it wires the local [zcode-executor](../) (the dispatch executor where
+Claude Code is the foreman and local ZCode (GLM) is the executor) into DSH.
+Two things — agent teaching + a watch pane:
 
-1. **派单教学**——SKILL.md 软链进 `~/.dsh/skills/` 教 DSH 智能体完整走派单流程（写任务单、建执行副本、
-   `new` / `send --task` / 验收、合并），再往 system prompt 挂短公告：原会话返工/复审、非阻塞推进、挂起按授权分流（应答安全条件见 skill）。
-2. **观察面板**——官方右侧栏「zcode 任务」tab，实时显示当前项目的各条 zcode 会话：待处理（挂起/中断）、
-   执行中（最新回复按 Markdown 渲染、正在跑的工具、闲时排队）、已结束三段，约 1 秒内自动刷新、零额度。
-3. **边界不变**——面板只看不应答：没有 approve / deny / answer 控件，挂起由派单智能体按 skill 的授权与应答安全条件分流，需人工决定的才转用户。
+1. **Dispatch teaching** — a SKILL.md symlinked into `~/.dsh/skills/` teaches the DSH agent the full dispatch flow (write the task file, create the worktree,
+   `new` / `send --task` / acceptance, merge), plus a short announcement attached to the system prompt: rework/re-review in the original session, non-blocking progress, and routing pendings per authorization (answer-safety conditions in the skill).
+2. **Watch pane** — an official right-sidebar "zcode tasks" tab showing the current project's zcode sessions live: pending (pendings/interrupts),
+   running (latest reply rendered as Markdown, the tool in flight, off-peak queueing), and finished — three sections, auto-refreshing within about a second, zero quota.
+3. **The boundary doesn't change** — the pane watches only, never answers: no approve / deny / answer controls; pendings are routed by the dispatch agent per the skill's authorization and answer-safety conditions, and only human decisions reach the user.
 
-数据来自服务端常驻的 `zcode-executor watch --json` 子进程，经插件自己的 NDJSON 流路由推给客户端；
-与 zcode-executor 仓库的唯一耦合面是这条行协议（见 [架构](#架构一览)）。
+Data comes from a server-side resident `zcode-executor watch --json` subprocess, pushed to the client through the plugin's own NDJSON stream routing;
+the only coupling surface with the zcode-executor repo is this line protocol (see [Architecture](#architecture-overview)).
 
-> 本文写给拿到这个包、要装它或继续开发它的下一个会话。规格全文在 [SPEC.md](SPEC.md)（含测试决定与边界）。
-> 开发过程记录（任务单与检查点表）按主仓纪律不进仓库，留在已冻结的旧 Gitea 仓 `kyomio/dsh-zcode-executor`。
+> This file is written for the next session that receives this package and needs to install it or keep developing it. The full spec is in [SPEC.md](SPEC.md) (including testing decisions and boundaries).
+> Development-process records (task files and checkpoint tables) stay out of the repo per the main repo's discipline; they live in the frozen old Gitea repo `kyomio/dsh-zcode-executor`.
 
-## 安装
+## Installation
 
-**插件定义在仓库根**：根 `package.json` 的 `dsh` 字段（`cordis.patch.yml` bundle + 右侧栏客户端），
-npm 包 `zcode-executor` 本身就是插件。桌面端插件页按包名 `zcode-executor` 安装即可，
-App 自动登记 bundle——不需要 `link:`、不需要手改 profile 配置。
+**The plugin is defined at the repo root**: the root `package.json`'s `dsh` field (the `cordis.patch.yml` bundle + the right-sidebar client);
+the npm package `zcode-executor` is itself the plugin. On the desktop plugin page, install by the package name `zcode-executor`;
+the App registers the bundle automatically — no `link:`, no manual profile edits.
 
-本地开发（改这个目录的源码）：
+Local development (changing this directory's source):
 
 ```sh
 cd /Volumes/MacData/projects/zcode-executor/dsh-plugin
 pnpm install
-npm run build   # tsc 两套 tsconfig + build-client.mjs 内联打包客户端，产物 lib/ 入库
+npm run build   # tsc with both tsconfigs + build-client.mjs inlines the client bundle; output lib/ is committed
 ```
 
-重启 DSH 桌面端生效（`osascript -e 'quit app "DeepSeek Harness"' && open -a "DeepSeek Harness"`）。
-首次加载会幂等建软链 `~/.dsh/skills/zcode-executor` → 包内 skill 目录
-（npm 装法下 npm 打包跳过软链，此时指向仓库根的 `skills/zcode-executor`，见 src/skill-link.ts；
-被同名异物占着时只 warn 不覆盖，手动移走占名者再重载插件行即可）。
+Restart the DSH desktop app for it to take effect (`osascript -e 'quit app "DeepSeek Harness"' && open -a "DeepSeek Harness"`).
+First load idempotently creates the symlink `~/.dsh/skills/zcode-executor` → the in-package skill directory
+(with the npm install method, npm packaging skips the symlink, in which case it points at the repo root's `skills/zcode-executor`; see src/skill-link.ts;
+if the name is occupied by something else it only warns without overwriting — move the occupant away manually and reload the plugin row).
 
-**子客户端机器的安装**（要在另一台 DSH 桌面端里远程看主服务端任务才需要；见
-[远程会话](#远程会话zen-remote-插件桥)一节）：同样桌面端插件页按包名装 `zcode-executor`，
-版本与主端保持一致（桥才握手成功；如 `zcode-executor@0.4.5`）。子客户端机器**不需要装 `zcode-executor` 命令行**：本机会话里面板会显示 watch
-起不来的失败说明（execPath 排不到可执行文件），远程会话不受影响——数据经插件桥转发自主
-服务端，与本机 CLI 无关。
+**Installing on the child-client machine** (needed only to watch the main server's tasks remotely from another DSH desktop; see the
+[Remote sessions](#remote-sessions-zen-remote-plugin-bridge) section): install `zcode-executor` by package name the same way on the desktop plugin page,
+keeping the version identical to the main side (the bridge only handshakes on a match; e.g. `zcode-executor@0.4.5`). The child-client machine **does not need the `zcode-executor` CLI**: for local sessions the pane will show the failure explaining that watch
+couldn't start (execPath doesn't resolve to an executable); remote sessions are unaffected — their data is forwarded through the plugin bridge from the main
+server and has nothing to do with the local CLI.
 
-**卸载**：从上面两处各删一行 → `pnpm install` → 重启。插件行 dispose 时会摘掉仍指向本包的 skill
-软链（别人的文件/链接一律不碰），不留坏链。
+**Uninstall**: delete the row from both places above → `pnpm install` → restart. On dispose, the plugin row removes skill
+symlinks that still point at this package (never touching other people's files/links), leaving no dangling links.
 
-## 配置
+## Configuration
 
-设置页里本插件三个字段，**改动经行热重载生效，不用重启宿主**（`src/reload.ts` 的指纹守卫：
-监听 `loader/volatile-update` 事件 + 2 秒轮询兜底，解析值变了就 `fiber.restart` 重载插件行，
-watch 进程与路由随之用新配置重建）：
+Three fields for this plugin on the settings page; **changes take effect via hot reload of the plugin row, no host restart** (the fingerprint guard in `src/reload.ts`:
+listening for `loader/volatile-update` events + a 2-second polling backstop; when the parsed value changes it `fiber.restart`s the plugin row,
+and the watch process and routes are rebuilt with the new config):
 
-| 字段 | 默认 | 作用 |
+| Field | Default | Effect |
 | --- | --- | --- |
-| `execPath` | PATH 里的 `zcode-executor` | watch CLI 的可执行路径。配错了不重试，进 `failed` 态（见[故障排查](#故障排查)） |
-| `watchMode` | `always` | `always`：插件行加载即 spawn watch，常驻到行卸载；`on-demand`：按 stream 路由的活跃连接数起停（没人开面板就不跑进程） |
-| `announceToAgent` | 开 | system prompt 派单公告开关。关闭后智能体少一段提示，SKILL.md 教学仍可用（公告与软链同走行重载，不精细到只撤公告） |
+| `execPath` | `zcode-executor` on PATH | The watch CLI's executable path. A misconfiguration doesn't retry; it enters the `failed` state (see [Troubleshooting](#troubleshooting)) |
+| `watchMode` | `always` | `always`: spawn watch as soon as the plugin row loads, resident until the row unloads; `on-demand`: start/stop by the active connection count of stream routes (no process while nobody has the pane open) |
+| `announceToAgent` | on | The system-prompt dispatch announcement switch. Off, the agent loses one prompt paragraph; SKILL.md teaching still works (the announcement reloads with the symlink on the row reload, not granularly) |
 
-## 架构一览
+## Architecture overview
 
 ```
-zcode-executor watch --json（子进程，stdout NDJSON 行协议）
+zcode-executor watch --json (subprocess, stdout NDJSON line protocol)
         │  hello / session / synced / removed
         ▼
-服务端 lib/index.js（Node 半场）
-  WatchProcess：逐行解析进快照表；synced 前退出 = failed 不重试，之后退出 = down、5 秒重起
-  三路由（全部先过 connection.admit，非 GET 一律 405 + Allow: GET）：
-    GET /zcode-executor/stream    NDJSON 推送（连接态行 + watch 原始行；已同步的新客户端先补一轮全量）
-    GET /zcode-executor/snapshot  一次性全量快照（轮询兜底）
-    GET /zcode-executor/repo?cwd=…  按 git 共同数据目录判所属仓库，进程内缓存
-    （0.2.0 起三条路由的请求都可带 ?sessionId=<会话 id>（插件桥凭它改道，见下节）：其中
-     repo 按它解析会话 cwd，与 ?cwd= 同给时以 sessionId 为准，解析不出回 {repo:null}；
-     stream / snapshot 是整机数据，服务端不读该参数）
-        │  fetch（同源带 cookie）
+server lib/index.js (the Node half)
+  WatchProcess: parses lines into the snapshot table; exit before synced = failed, no retry; exit after = down, restart in 5 seconds
+  Three routes (all pass connection.admit first; non-GET always 405 + Allow: GET):
+    GET /zcode-executor/stream    NDJSON push (connection-state lines + raw watch lines; a fresh client that is already synced first gets a full pass)
+    GET /zcode-executor/snapshot  one-shot full snapshot (polling backstop)
+    GET /zcode-executor/repo?cwd=…  resolves the owning repo via git's common data directory, cached in-process
+    (since 0.2.0 all three routes may carry ?sessionId=<session id> (the plugin bridge uses it to reroute; see next section): for
+     repo it resolves the session's cwd; when given together with ?cwd=, sessionId wins, and an unresolvable one returns {repo:null};
+     stream / snapshot are whole-machine data and the server ignores that parameter)
+        │  fetch (same-origin with cookies)
         ▼
-客户端 lib/client.js（浏览器半场，官方右栏 API）
-  store：流式读 stream（首响应 15 秒闹钟），断流退 snapshot 1 秒轮询 + 3 秒重试流
-  当前项目：主会话 cwd（retainedBy.mainView）→ 无会话退工作区路径 → repo 路由换过滤仓库
-  pane：「zcode 任务」tab（sidebarRightTabs.register + sidebar.right.pane.tab 槽位），三段渲染
+client lib/client.js (the browser half, official right-pane API)
+  store: streams the stream (15-second first-response alarm), falls back to snapshot polling every 1 second + a 3-second stream retry on stream break
+  current project: main session cwd (retainedBy.mainView) → workspace path when no session → repo route to swap the filtered repo
+  pane: the "zcode tasks" tab (sidebarRightTabs.register + the sidebar.right.pane.tab slot), rendering the three sections
 ```
 
-**行协议契约**：`zcode-executor watch --json` 的 NDJSON（hello / session / synced / removed，
-快照字段表见 zcode-executor 仓库 PRD 第 4 节）。协议只加字段不改含义，插件对缺字段容错降级
-（如旧 CLI 无 `replyMarkdown` 时回退 `reply` 逐行）。两个仓库各自独立发版，互不锁版本。
+**Line protocol contract**: the NDJSON of `zcode-executor watch --json` (hello / session / synced / removed;
+the snapshot field table is in section 4 of the zcode-executor repo's PRD). The protocol only gains fields, meanings never change, and the plugin degrades tolerantly on missing fields
+(e.g. falling back to `reply` line-by-line when an old CLI lacks `replyMarkdown`). The two repos release independently and don't lock each other's versions.
 
-服务端缺 `webServer` / `connection` 服务的宿主组合（如 Electron 无 web 半场）里，路由与 watch
-经 `ctx.inject` 惰性注入——整块不挂载但插件照常加载；客户端遇老版本 DSH 没有 `sidebarRightTabs`
-服务时同理，只 console 一行说明、tab 不挂载。
+On host combinations lacking the `webServer` / `connection` services (e.g. an Electron without a web half), the routes and watch
+are lazily injected via `ctx.inject` — the whole block isn't mounted but the plugin still loads; likewise, when the client meets an older DSH without the `sidebarRightTabs`
+service, it logs one console line and the tab isn't mounted.
 
-## 远程会话（zen-remote 插件桥）
+## Remote sessions (the zen-remote plugin bridge)
 
-0.2.0 起本插件是 dsh-zen-remote 插件桥的协作插件：装了 zen-remote 2.1+ 的机器上，插件会向它的
-`zenRemote` 服务登记三条路由的转发声明；在 zen-remote 子客户端打开的远程会话里，「zcode 任务」
-面板显示**主服务端**的任务（取数请求带 `?sessionId=<会话 id>`，子客户端的 zen-remote 把带
-`zr~` 虚拟会话 id 的请求经中继改道到主服务端执行），「本项目」按主服务端上该会话的仓库筛选；
-切回本机会话即回到本机任务。
+Since 0.2.0 this plugin is a cooperating plugin of the dsh-zen-remote plugin bridge: on machines with zen-remote 2.1+ installed, the plugin registers forwarding declarations for the three routes with its
+`zenRemote` service; in a remote session opened by a zen-remote child client, the "zcode tasks"
+pane shows the **main server's** tasks (data requests carry `?sessionId=<session id>`, and the child client's zen-remote reroutes requests carrying the
+`zr~` virtual session id through the relay to the main server), with "this project" filtered by that session's repo on the main server;
+switching back to a local session returns to local tasks.
 
-三个前提，缺一都是「未桥接」：
+Three preconditions; missing any one means "unbridged":
 
-1. **两端都装本插件且版本一致**（桥按「插件名 + 版本 + 声明摘要」三方一致握手）；
-2. **主服务端装 dsh-zen-remote 2.1+**（旧版没有 `zenRemote` 服务，登记不发生，纯本机行为）；
-3. **主服务端主人在 zen-remote 设置页「插件桥」里允许本插件转发整机数据**——stream/snapshot
-   是整台机器的全部 zcode 任务，属整机数据，要主人显式同意；repo 是会话级数据，不需要这步。
+1. **Both ends have this plugin installed at the same version** (the bridge handshakes on a three-way match of "plugin name + version + declaration digest");
+2. **The main server has dsh-zen-remote 2.1+** (older versions lack the `zenRemote` service, so registration never happens and it stays purely local);
+3. **The main server's owner has allowed this plugin to forward whole-machine data in zen-remote's settings under "Plugin bridges"** — stream/snapshot
+   cover all zcode tasks on the machine, which is whole-machine data and needs the owner's explicit consent; repo is session-level data and doesn't need this step.
 
-未桥接时面板不退化为本机数据（显示本机任务会张冠李戴），而是顶部横幅给出原因，取数按
-不短于 5 秒的节奏慢速重试，桥恢复后自动接上：
+When unbridged, the pane does not degrade to local data (showing local tasks would mix up machines); instead a banner at the top gives the reason, and fetching retries slowly
+at no shorter than 5-second intervals, reconnecting automatically once the bridge recovers:
 
-| 横幅原因 | 是什么问题 | 处理 |
+| Banner reason | What the problem is | What to do |
 | --- | --- | --- |
-| 主服务端未安装同版本的本插件 | 服务端没装本插件，或装的版本与子客户端不一致 | 两端升到同一版本（安装见上文，子客户端机用 git 地址加版本标签装） |
-| 主服务端未允许转发整机数据 | 主服务端主人没同意 stream/snapshot 的转发 | 主服务端主人在 zen-remote 设置页「插件桥」里允许本插件 |
-| 中继离线 | 子客户端到主服务端的远程链路不通 | 等链路恢复，面板自动重试；持续不去先查两端 zen-remote 的配对与网络 |
-| 主服务端的 zen-remote 版本过旧 | 主服务端的 zen-remote 不认识插件桥握手 | 升级主服务端的 dsh-zen-remote 到 2.1+ |
-| 其他（附原因原文） | 声明不一致、主服务端更换等其余情况 | 照括号里的原因对照；两端各重载一次插件行再试 |
+| The main server doesn't have this plugin at the same version | The server lacks the plugin, or its version differs from the child client's | Bring both ends to the same version (installation above; the child-client machine installs from the git address with a version tag) |
+| The main server hasn't allowed forwarding whole-machine data | The main server's owner hasn't consented to stream/snapshot forwarding | The main server's owner allows this plugin in zen-remote's settings under "Plugin bridges" |
+| The relay is offline | The child client's remote link to the main server is down | Wait for the link to recover; the pane retries automatically; if it persists, check both ends' zen-remote pairing and network |
+| The main server's zen-remote is too old | The main server's zen-remote doesn't understand the plugin-bridge handshake | Upgrade the main server's dsh-zen-remote to 2.1+ |
+| Other (original reason attached) | Declaration mismatches, a changed main server, and other cases | Match against the reason in parentheses; reload the plugin row on both ends once and retry |
 
-横幅之外的细节：本机会话（含没有会话时）的取数不带 `?sessionId=`，行为与 0.1 完全一致；
-远程会话的 `repo` 请求同样转发到主服务端，按该会话在主服务端上的工作目录判所属仓库。
+Details beyond the banner: local sessions (including when there is no session) fetch without `?sessionId=`, behaving exactly like 0.1;
+remote sessions' `repo` requests are likewise forwarded to the main server, resolving the owning repo from that session's working directory there.
 
-## 开发与测试
+## Development and testing
 
 ```sh
-node --test "test/*.test.mjs"   # 111 用例，零额度：纯逻辑层直读 src/*.ts（靠 Node 类型剥离，
-                                # 本机 v22.22.3 实测可用），服务端半场用 fake ctx + 桩 watch
-                                # 脚本（test/fixtures/stub-watch.mjs）
-npm run build                   # 产出 lib/（入库）
-npm run verify                  # 两套 tsconfig --noEmit
+node --test "test/*.test.mjs"   # 111 cases, zero quota: the pure-logic layer reads src/*.ts directly (relying on Node type stripping,
+                                # verified working on local v22.22.3); the server half uses a fake ctx + a stub watch
+                                # script (test/fixtures/stub-watch.mjs)
+npm run build                   # produces lib/ (committed)
+npm run verify                  # both tsconfigs with --noEmit
 ```
 
-测试不建 DSH 会话、不发消息（dsh-plugins 仓库纪律）。测试缝的选取与先例见 SPEC「Testing Decisions」。
+Tests create no DSH sessions and send no messages (dsh-plugins repo discipline). For how the test seams were chosen and precedents, see SPEC "Testing Decisions".
 
-## 验收与检查点索引
+## Acceptance and checkpoint index
 
-真机检查点分三个：**检查点 A**（T1 后，装入冒烟）、**检查点 B**
-（T5 后，真机 C1–C5、C7）、**检查点 C**（T8 后，真机 C1–C10 全量；C9 智能体真实派单是唯一花额度
-步骤，需用户在场）。真机检查点细目（C1–C10）在 SPEC「Testing Decisions」末尾。
+There are three real-device checkpoints: **checkpoint A** (after T1, install smoke), **checkpoint B**
+(after T5, real-device C1–C5, C7), **checkpoint C** (after T8, real-device C1–C10 in full; C9, the agent really dispatching, is the only quota-spending
+step and needs the user present). The real-device checkpoint details (C1–C10) are at the end of SPEC "Testing Decisions".
 
-**当前状态（2026-10-07）**：T1–T5、T7–T9 完成（87 用例全绿、构建与 verify 绿、服务端真跑实测
-首轮 244 行 1.0s 内齐）；T6 机器侧完成（`npm run preview` 真实渲染预览 + mockup 并排比对修掉四处差异，
-深浅主题截图复验过）；**A/B/C 的真机检查点均待验收**（需重启 DSH 桌面端后人工过）。真实使用前请先过检查点 C。
+**Current status (2026-10-07)**: T1–T5, T7–T9 done (87 cases all green, build and verify green, the server really run with the first round's 244 lines complete within 1.0s); T6 done on the machine side
+(`npm run preview` real rendering + side-by-side comparison with the mockup fixed four differences;
+light/dark theme screenshots re-verified); **real-device checkpoints A/B/C all await acceptance** (require restarting the DSH desktop app and a human pass). Pass checkpoint C before real use.
 
-## 故障排查
+## Troubleshooting
 
-| 现象 | 含义与处理 |
+| Symptom | Meaning and what to do |
 | --- | --- |
-| 面板顶部横幅「实时连接中断，正在重试」（down） | watch 进程断了，服务端 5 秒自动重起、起好即恢复；客户端同时退 1 秒轮询兜底，恢复后不补弹断连期间的变化。持续不去：到终端 `pgrep -f "zcode-executor watch"` 看进程是否反复死 |
-| 面板横幅为 failed 态（「起不来」类说明 + 指引） | watch 在首轮同步完成前就退出（多半 `execPath` 配错或 CLI 不在 PATH），**不重试**——重试也一样起不来。修法：设置页把 `execPath` 改对（存盘即热重载，watch 用新路径重起）。GUI 启动的宿主连 node 都不在 PATH，全局安装 + 落回 PATH 救不了——见下节「execPath 与 GUI 宿主的 PATH」 |
-| 横幅「无权访问（admit 拒绝）：本机登录态可能已失效，重新登录 DSH 后自动恢复」（snapshot 回 401/403） | 传输其实是通的，病根在鉴权：重新登录 DSH 即可，下一轮轮询自动恢复，不用动插件配置 |
-| 插件页行为 active 但右栏没有「zcode 任务」tab | 宿主缺 `sidebarRightTabs` 服务（DSH 版本过老），客户端 console 有一行说明；本插件 peer 钉 `^0.1.7-rc.2 \|\| ^0.2.0-rc.1 \|\| ^0.2.1-alpha.1 \|\| ^0.2.2-alpha.0`，升 DSH 后重核 |
-| `~/.dsh/skills/zcode-executor` 没建出来 / 智能体不会派单 | 插件页或宿主日志找 `[dsh-zcode-executor]` 的 warn：建链失败（不致命）或路径被别人占着（foreign，手动移走占名者再重载插件行） |
-| 面板数据停着不动但横幅没报错 | watch 空闲时本来就无行（没有会话在跑）；确认 zcode 侧确有活跃会话，或切「全部项目」看是否过滤仓库判错 |
+| Banner "live connection interrupted, retrying" (down) | The watch process died; the server restarts it in 5 seconds and it recovers when up; the client meanwhile falls back to 1-second polling and doesn't backfill changes missed during the break. If it persists: in a terminal, `pgrep -f "zcode-executor watch"` to see whether the process keeps dying |
+| Banner shows the failed state (a "can't start" explanation + guidance) | watch exited before the first round of syncing finished (most likely a wrong `execPath` or the CLI not on PATH), **no retry** — retrying would fail the same way. Fix: set `execPath` correctly on the settings page (saving hot-reloads, and watch restarts with the new path). A GUI-launched host doesn't even have node on PATH; a global install falling back to PATH won't save it — see "execPath and GUI hosts' PATH" below |
+| Banner "no access (admit denied): the local login may have expired; signing in to DSH again restores it" (snapshot replies 401/403) | The transport is actually fine; the root is auth: sign in to DSH again and the next polling round recovers — no plugin config changes needed |
+| The plugin page shows active but the right pane has no "zcode tasks" tab | The host lacks the `sidebarRightTabs` service (DSH too old); the client console has one line explaining. This plugin pins peers `^0.1.7-rc.2 \|\| ^0.2.0-rc.1 \|\| ^0.2.1-alpha.1 \|\| ^0.2.2-alpha.0`; re-check after upgrading DSH |
+| `~/.dsh/skills/zcode-executor` wasn't created / the agent won't dispatch | Look in the plugin page or host logs for a `[dsh-zcode-executor]` warn: link creation failed (non-fatal) or the path is occupied by something else (foreign — move the occupant away manually and reload the plugin row) |
+| Pane data is frozen but the banner shows no error | watch simply has no lines when idle (no session running); confirm there really is an active session on the zcode side, or switch to "all projects" to check whether the repo filter is wrong |
 
-**execPath 与 GUI 宿主的 PATH**：从 Dock/Finder 启动的 DSH，进程 PATH 通常只有
-`/usr/bin:/bin:/usr/sbin:/sbin`——既找不到全局安装的 `zcode-executor`，CLI shebang
-`#!/usr/bin/env node` 要找的 node 也不在里面（面板报 `spawn zcode-executor ENOENT`
-多半卡在这一层，`npm install -g` 后清空 execPath 救不了）。可靠的修法：做一个不依赖
-PATH 的包装脚本（node 与 CLI 全写绝对路径、`chmod +x`），`execPath` 填它的绝对路径：
+**execPath and GUI hosts' PATH**: a DSH launched from Dock/Finder usually has a process PATH of only
+`/usr/bin:/bin:/usr/sbin:/sbin` — it can't find a globally installed `zcode-executor`, and the node that the CLI shebang
+`#!/usr/bin/env node` needs isn't there either (a pane reporting `spawn zcode-executor ENOENT`
+is usually stuck at this layer; `npm install -g` plus clearing execPath won't save it). The reliable fix: make a wrapper script that doesn't depend on
+PATH (absolute paths for both node and the CLI, `chmod +x`) and put its absolute path in `execPath`:
 
 ```sh
 #!/bin/sh
-exec /绝对路径/node /仓库绝对路径/bin/zcode-executor "$@"
+exec /absolute/path/to/node /absolute/path/to/repo/bin/zcode-executor "$@"
 ```
 
-（本机 2026-10-07 验收时即按此打通，示例在 `~/.local/bin/zcode-executor`，node 用
-`~/.local/bin/node`、CLI 用 `/Volumes/MacData/projects/zcode-executor/bin/zcode-executor`。）
+(This is exactly how the local acceptance on 2026-10-07 was unblocked; the example lives at `~/.local/bin/zcode-executor`, with node at
+`~/.local/bin/node` and the CLI at `/Volumes/MacData/projects/zcode-executor/bin/zcode-executor`.)
 
-## 已知边界
+## Known boundaries
 
-- **面板只看不应答**：挂起的审批请求 / 提问由派单智能体按 skill 分流，面板与插件其他部分
-  都没有任何应答控件。自主应答仍受宿主指令、任务授权与 CLI 请求绑定安全条件约束；插件不修改执行器闸门。
-- **v1 纯中文**：文案写死中文，locale 管线留了接口不填字典。
-- **随主包发 npm**：插件定义在仓库根 `package.json`，`zcode-executor` 按 tag 发版时经根 `files`
-  一起打包（含 `cordis.patch.yml` 与 `dsh-plugin/lib`）；桌面端插件页按包名直装，见[安装](#安装)。
-- **视觉精修（T6）待真机反馈**：信息架构与 CC mod 对齐、mockup/pane.html 是版式基准，但图标映射表、
-  密度与两主题的逐项核对要真机上人工过。
-- 已结束列表至多 20 条：结束 30 分钟内成卡片，更久缩为一行（行可点开成卡片看回复、卡片「收起」收回）；回复折叠复刻 CC mod 语义——有内容的行不超过两行整段 Markdown 直接显示，超过则默认收起前两行、点「展开回复」看全文（2026-10-07 晚修复：当日早先的「一律收一行」规格下，单段无换行的回复与执行中每条新消息的开头会被 CSS 整个藏掉，面板上完全看不到）。面板不弹 toast、不做 tab 角标（官方注册面没有徽标字段）。
-- 面板显示的回复是 watch 快照里的最新一条消息（执行中随回合推进、已结束为最终回复），**不是**完整会话历史；要看全文去派单的对话或 zcode 侧。已结束卡显示「最终回复」依赖 zcode-executor ≥0.4.5 在 last.json 落的 `lastMessageText`（2026-10-07 起本机工作树已带、存量已回填）；旧版 CLI 没这字段时回退整回合拼接文本，插件侧无需改动。
+- **The pane watches only, never answers**: pending approval requests / questions are routed by the dispatch agent per the skill; neither the pane nor any other part of the plugin
+  has answering controls. Autonomous answering remains bound by host instructions, task authorization, and the CLI's request-bound safety conditions; the plugin does not modify the executor's gate.
+- **v1 is Chinese-only**: the copy is hard-coded Chinese, with an interface left in the locale pipeline but no dictionary filled.
+- **Shipped in npm with the main package**: the plugin is defined in the root `package.json`, and when `zcode-executor` releases by tag it is packaged together via the root `files`
+  (including `cordis.patch.yml` and `dsh-plugin/lib`); the desktop plugin page installs directly by package name — see [Installation](#installation).
+- **Visual polish (T6) awaits real-device feedback**: the information architecture aligns with the CC mod and mockup/pane.html is the layout baseline, but the icon mapping table,
+  density, and item-by-item checks across the two themes need a manual pass on a real device.
+- The finished list holds at most 20 entries: within 30 minutes of ending it becomes a card, after that it shrinks to one line (a line expands into a card to see the reply; the card's "collapse" folds it back); reply folding replicates the CC mod semantics — a line with content of at most two lines of block Markdown shows directly, beyond that it collapses the first two lines by default with "expand reply" for the full text (fixed late on 2026-10-07: under the earlier "always collapse to one line" spec, a single-paragraph reply with no line breaks and the beginning of every new message while running were hidden entirely by CSS, invisible on the pane). The pane raises no toasts and no tab badges (the official registration surface has no badge field).
+- The reply the pane shows is the latest message in the watch snapshot (advancing with the turn while running; the final reply once finished), **not** the full session history; for the full text go to the dispatching conversation or the zcode side. The finished card's "final reply" relies on `lastMessageText` that zcode-executor ≥0.4.5 writes into last.json (present in the local working tree since 2026-10-07, with existing data backfilled); when an older CLI lacks the field it falls back to the whole turn's concatenated text, with no plugin-side change needed.
 
-## 发布前 checklist
+## Pre-release checklist
 
-- [ ] SKILL.md（根 `skills/zcode-executor/`）里硬编码的本机 CLI 绝对路径示例改成可推导写法
-      （`command -v` / `npm root -g`），删去本机卷路径——merged skill 合并时保留待办。
-- [ ] 依赖 DSH 版本重核：peer 范围 `^0.1.7-rc.2 || ^0.2.0-rc.1 || ^0.2.1-alpha.1 || ^0.2.2-alpha.0` 在 DSH 0.3 发布时按官方
-      兼容核查方法重跑（SPEC「Further Notes」），必要时 `dsh plugin allow-version` 豁免。
-- [ ] 子客户端（zen-remote 插件桥）两端版本一致：按主仓发版的 npm 版本号对齐。
+- [ ] In SKILL.md (root `skills/zcode-executor/`), replace the hard-coded local CLI absolute-path examples with derivable forms
+      (`command -v` / `npm root -g`) and remove the local volume paths — keep this as a todo when merging the merged skill.
+- [ ] Re-check the DSH version dependency: re-run the official compatibility check for peer range `^0.1.7-rc.2 || ^0.2.0-rc.1 || ^0.2.1-alpha.1 || ^0.2.2-alpha.0` when DSH 0.3 releases (SPEC "Further Notes"), and use `dsh plugin allow-version` to exempt if necessary.
+- [ ] Child client (zen-remote plugin bridge) versions aligned on both ends: match the npm version number released by the main repo.
