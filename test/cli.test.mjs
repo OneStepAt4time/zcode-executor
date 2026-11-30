@@ -127,13 +127,13 @@ test('new：白名单外退出码 2，stderr 列出允许的根目录', async ()
   dirs.push(outside);
   const run = runNew(env, ['--cwd', outside]);
   assert.equal(run.status, 2, `stderr: ${run.stderr}`);
-  assert.match(run.stderr, /不在白名单/);
-  assert.match(run.stderr, /允许的根目录/);
+  assert.match(run.stderr, /not in the whitelist/);
+  assert.match(run.stderr, /Allowed roots/);
   assert.ok(run.stderr.includes(env.workParent));
   // 不存在的 cwd 是退出码 1（T2.2b 第 1 条：先查存在再查白名单）
   const missing = runNew(env, ['--cwd', '/nonexistent/xyz']);
   assert.equal(missing.status, 1, missing.stderr);
-  assert.match(missing.stderr, /cwd 不存在/);
+  assert.match(missing.stderr, /cwd does not exist/);
 });
 
 test('new：白名单内通过，本地 id、sessionId 为 null、--json 与登记簿一致（D13）', async (t) => {
@@ -167,14 +167,14 @@ test('new：非 worktree 只警告不拒；worktree 时 isWorktree:true', async 
   const plain = await setupNew();
   const run = runNew(plain, ['--cwd', plain.cwd, '--json']);
   assert.equal(run.status, 0, `stderr: ${run.stderr}`);
-  assert.match(run.stderr, /new: cwd 不是 worktree，照常建/);
+  assert.match(run.stderr, /new: cwd is not a worktree; creating anyway/);
   assert.equal(JSON.parse(run.stdout).isWorktree, false);
   assert.equal(JSON.parse(run.stdout).repoRoot, null, '非 worktree 不记原仓库：执行端改的就是它');
 
   const wt = await setupNew({ worktree: true });
   const runWt = runNew(wt, ['--cwd', wt.cwd, '--json']);
   assert.equal(runWt.status, 0, `stderr: ${runWt.stderr}`);
-  assert.doesNotMatch(runWt.stderr, /不是 worktree/);
+  assert.doesNotMatch(runWt.stderr, /not a worktree/);
   assert.equal(JSON.parse(runWt.stdout).isWorktree, true);
   assert.equal(JSON.parse(runWt.stdout).repoRoot, realpathSync(path.join(wt.workParent, 'repo')), 'worktree 时记下原仓库根，闸门从这里读项目文档');
 });
@@ -279,7 +279,7 @@ test('new：人读输出一行本地 id 开头（D13）', async () => {
   const env = await setupNew();
   const run = runNew(env, ['--cwd', env.cwd, '--title', 't']);
   assert.equal(run.status, 0, `stderr: ${run.stderr}`);
-  assert.match(run.stdout.trim(), /^new: x_[0-9a-f]{8} \S+\/\S+ 思考 \S+ \S/);
+  assert.match(run.stdout.trim(), /^new: x_[0-9a-f]{8} \S+\/\S+ thinking \S+ \S/);
 });
 
 // ---------- repo（所属仓库，SPEC-watch-pane C）----------
@@ -649,7 +649,7 @@ test('new：兄弟目录不误伤——<parent>/x 在白名单，<parent>/x-evil
   assert.equal(good.status, 0, good.stderr); // <parent>/x 本身放行
   const evil = spawnSync(process.execPath, [BIN, 'new', '--cwd', path.join(parent, 'x-evil'), '--json'], { encoding: 'utf8', env, timeout: 60_000 });
   assert.equal(evil.status, 2, evil.stderr); // 前缀相同但没有分隔符边界：拒
-  assert.match(evil.stderr, /不在白名单/);
+  assert.match(evil.stderr, /not in the whitelist/);
 });
 
 test('new：白名单内的符号链接解析到外部 → 退出码 2（评审 T2.2b 第 2 条）', async () => {
@@ -668,7 +668,7 @@ test('new：白名单内的符号链接解析到外部 → 退出码 2（评审 
   const env = { ...process.env, ZCODE_BIN: mock.zcodePath, ZCODE_EXECUTOR_HOME: home, ZCODE_CONFIG_PATH: await writeZcodeConfig(), ...mock.env };
   const run = spawnSync(process.execPath, [BIN, 'new', '--cwd', path.join(link, 'repo')], { encoding: 'utf8', env, timeout: 60_000 });
   assert.equal(run.status, 2, run.stderr); // realpath 之后指向外部：拒
-  assert.match(run.stderr, /不在白名单/);
+  assert.match(run.stderr, /not in the whitelist/);
 });
 
 test('new：/tmp 与 /private/tmp 两种写法都通（realpath 归一，评审 T2.2b 第 1 条）', { skip: process.platform === 'win32' && '验的是 /tmp 这类符号链接的归一，Windows 没有 /tmp' }, async () => {
@@ -702,7 +702,7 @@ test('new：--tier 非法 → 退出码 2（PRD 表，评审 T2.2b 第 7 条）'
   const env = await setupNew();
   const run = runNew(env, ['--cwd', env.cwd, '--tier', 'turbo']);
   assert.equal(run.status, 2, `stderr: ${run.stderr}`);
-  assert.match(run.stderr, /只能是 fast 或 strong/);
+  assert.match(run.stderr, /must be fast or strong/);
 });
 
 test('new：--provider 给错 → 退出码 2 且不起任何子进程（评审 T2.2b 第 6 条）', async () => {
