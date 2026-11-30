@@ -1,6 +1,6 @@
-// DSH 插件定义守卫：根 package.json 本身就是 DSH 插件（dsh 字段 + cordis.patch.yml），
-// npm 包名直装可用。这里盯的是「定义只能有一份、引用的产物必须存在」，
-// 防止改 dsh-plugin/ 时根定义漂移或漏构建。
+// DSH plugin definition guard: the root package.json is itself the DSH plugin (the dsh field + cordis.patch.yml),
+// installable directly under the npm package name. What is watched here: "the definition exists exactly once and every
+// referenced artifact exists", preventing the root definition from drifting or missing builds while dsh-plugin/ changes.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, mkdtempSync, mkdirSync, copyFileSync, writeFileSync, rmSync } from 'node:fs';
@@ -13,28 +13,28 @@ import { fileURLToPath } from 'node:url';
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
 
-test('根 package.json 带 DSH 插件定义，且 patch 文件在包根', () => {
-  assert.ok(pkg.dsh?.bundle?.patch, '缺少 dsh.bundle.patch');
+test('the root package.json carries the DSH plugin definition and the patch file sits at the package root', () => {
+  assert.ok(pkg.dsh?.bundle?.patch, 'missing dsh.bundle.patch');
   assert.equal(pkg.dsh.client.platform, 'web');
-  assert.ok(existsSync(path.join(root, pkg.dsh.bundle.patch)), 'cordis.patch.yml 必须存在于包根');
-  assert.ok(!existsSync(path.join(root, 'dsh-plugin', 'cordis.patch.yml')), 'dsh-plugin/ 里不应再有第二份 patch（定义只留根这一份）');
+  assert.ok(existsSync(path.join(root, pkg.dsh.bundle.patch)), 'cordis.patch.yml must exist at the package root');
+  assert.ok(!existsSync(path.join(root, 'dsh-plugin', 'cordis.patch.yml')), 'dsh-plugin/ must not carry a second patch (the definition lives only at the root)');
 });
 
-test('patch insert 的 name 是可 import 的 npm 包名（加载器按它 import）', () => {
+test('the patch insert name is an importable npm package name (the loader imports by it)', () => {
   const patch = readFileSync(path.join(root, pkg.dsh.bundle.patch), 'utf8');
   const names = [...patch.matchAll(/^\s*name:\s*(\S+)\s*$/gm)].map(m => m[1]);
-  assert.ok(names.length > 0, 'insert 条目缺少 name');
+  assert.ok(names.length > 0, 'insert entries lack a name');
   for (const name of names) {
-    assert.equal(name, pkg.name, `insert name 必须等于包名 ${pkg.name}（旧包名残留会让插件行加载不到、状态「未运行」）`);
+    assert.equal(name, pkg.name, `the insert name must equal the package name ${pkg.name} (a leftover old package name makes the plugin row fail to load, status "not running")`);
   }
 });
 
-test('bundle 入口与 client 入口指向已构建的产物', () => {
+test('the bundle entry and client entry point at built artifacts', () => {
   assert.equal(pkg.main, 'dsh-plugin/lib/index.js');
   for (const key of ['.', './client']) {
     const target = pkg.exports?.[key]?.default;
-    assert.ok(target, `exports["${key}"] 缺少 default`);
-    assert.ok(existsSync(path.join(root, target)), `${target} 不存在——先 cd dsh-plugin && npm run build`);
+    assert.ok(target, `exports["${key}"] lacks a default`);
+    assert.ok(existsSync(path.join(root, target)), `${target} does not exist — run cd dsh-plugin && npm run build first`);
   }
 });
 
@@ -43,17 +43,17 @@ function clientRegistration(source) {
   runInNewContext(source, {
     window: { __ModuleLoader__: { load: registration => registrations.push(registration) } },
   }, { timeout: 1000 });
-  assert.equal(registrations.length, 1, '客户端必须只注册一个模块工厂');
+  assert.equal(registrations.length, 1, 'the client must register exactly one module factory');
   assert.equal(typeof registrations[0].factory, 'function');
   return registrations[0];
 }
 
-test('发布的客户端工厂以根包名注册，和 patch import 的模块一致', () => {
+test('the published client factory registers under the root package name, matching the module imported by the patch', () => {
   const source = readFileSync(path.join(root, pkg.exports['./client'].default), 'utf8');
   assert.equal(clientRegistration(source).id, pkg.name);
 });
 
-test('客户端构建读取根 package name，不使用子包名或当前工作目录', (t) => {
+test('the client build reads the root package name, not the subpackage name or the current working directory', (t) => {
   const dir = mkdtempSync(path.join(tmpdir(), 'dsh-client-build-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const plugin = path.join(dir, 'dsh-plugin');
@@ -69,29 +69,29 @@ test('客户端构建读取根 package name，不使用子包名或当前工作�
   });
   const registration = clientRegistration(readFileSync(path.join(plugin, 'lib/client.js'), 'utf8'));
   assert.equal(registration.id, name);
-  assert.equal(registration.factory(() => assert.fail('fixture 没有外部依赖')).loaded, true);
+  assert.equal(registration.factory(() => assert.fail('the fixture has no external dependencies')).loaded, true);
 });
 
-test('DSH 需要的产物都进 npm files（npm 包名直装才带得全）', () => {
-  // dsh-plugin/skills 不进 files：npm 打包跳过软链，npm 装法由 skill-link 回退到根 skills/
+test('every artifact DSH needs is in npm files (only then does direct install by package name carry them all)', () => {
+  // dsh-plugin/skills stays out of files: npm packaging skips symlinks, and the npm install path falls back to the root skills/ via skill-link
   for (const entry of ['cordis.patch.yml', 'dsh-plugin/lib', 'skills']) {
-    assert.ok(pkg.files.includes(entry), `files 缺 ${entry}`);
+    assert.ok(pkg.files.includes(entry), `files lacks ${entry}`);
   }
 });
 
-test('peer 依赖全部 optional：CLI 全局安装保持零依赖，DSH 侧由宿主供给', () => {
+test('peer dependencies are all optional: a global CLI install stays dependency-free; the DSH side is supplied by the host', () => {
   for (const name of Object.keys(pkg.peerDependencies ?? {})) {
-    assert.equal(pkg.peerDependenciesMeta?.[name]?.optional, true, `${name} 必须是 optional peer`);
+    assert.equal(pkg.peerDependenciesMeta?.[name]?.optional, true, `${name} must be an optional peer`);
   }
 });
 
-test('dsh-plugin/package.json 不再携带第二份插件定义', () => {
+test('dsh-plugin/package.json no longer carries a second plugin definition', () => {
   const sub = JSON.parse(readFileSync(path.join(root, 'dsh-plugin', 'package.json'), 'utf8'));
-  assert.equal(sub.dsh, undefined, 'dsh 字段只应留在根 package.json');
+  assert.equal(sub.dsh, undefined, 'the dsh field should live only in the root package.json');
   assert.equal(sub.exports?.['./cordis.patch.yml'], undefined);
 });
 
-test('React 19 与 DSH 0.2.3-alpha.3 兼容性声明齐备且双份一致', () => {
+test('the React 19 and DSH 0.2.3-alpha.3 compatibility declarations are complete and identical in both manifests', () => {
   const sub = JSON.parse(readFileSync(path.join(root, 'dsh-plugin', 'package.json'), 'utf8'));
   assert.equal(pkg.peerDependencies.react, sub.peerDependencies.react);
   assert.match(pkg.peerDependencies.react, /\^18\.2\.0/);
@@ -99,8 +99,8 @@ test('React 19 与 DSH 0.2.3-alpha.3 兼容性声明齐备且双份一致', () =
   assert.match(pkg.engines?.dsh ?? '', />=0\.2\.1-alpha\.2 <0\.3\.0-0/);
   for (const [name, range] of Object.entries(pkg.peerDependencies ?? {})) {
     if (name.startsWith('@deepseek-ai/dsh-')) {
-      assert.match(range, /\^0\.2\.3-alpha\.1/, `${name} 的 peerDependencies 应覆盖 0.2.3-alpha.3`);
-      assert.equal(sub.peerDependencies?.[name], range, `dsh-plugin 与根 package.json 的 ${name} 范围应一致`);
+      assert.match(range, /\^0\.2\.3-alpha\.1/, `the peerDependencies of ${name} should cover 0.2.3-alpha.3`);
+      assert.equal(sub.peerDependencies?.[name], range, `the ${name} range should match between dsh-plugin and the root package.json`);
     }
   }
 });

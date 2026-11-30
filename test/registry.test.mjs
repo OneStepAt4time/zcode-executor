@@ -1,4 +1,4 @@
-// lib/registry.mjs 的行为测试：登记簿读写与查询。全部用临时 home，不读真机 ~/.zcode-executor。
+// Behavior tests for lib/registry.mjs: registry read/write and lookup. Everything uses a temporary home; the real ~/.zcode-executor is never read.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
@@ -13,7 +13,7 @@ const tmp = async () => {
   return dir;
 };
 
-// after() 兜底：就算某个用例在 try 之前就炸了，临时目录也在这里清掉（T2.9 第 10 条）
+// after() backstop: even if a case blows up before reaching its try, the temp dirs are cleaned here (T2.9 item 10)
 const dirs = [];
 test.after(async () => {
   for (const dir of dirs) await rm(dir, { recursive: true, force: true });
@@ -33,7 +33,7 @@ const ENTRY = {
   lastOutcome: null,
 };
 
-test('loadRegistry：文件不存在返回空登记簿', async () => {
+test('loadRegistry: a missing file returns an empty registry', async () => {
   const home = await tmp();
   try {
     assert.deepEqual(loadRegistry(home), { sessions: {} });
@@ -42,34 +42,34 @@ test('loadRegistry：文件不存在返回空登记簿', async () => {
   }
 });
 
-test('saveSession：写入形状齐全可读回；两条 session 两条记录', async () => {
+test('saveSession: the written shape is complete and reads back; two sessions, two records', async () => {
   const home = await tmp();
   try {
     saveSession(home, ENTRY);
-    saveSession(home, { ...ENTRY, id: 'x_test2cd', title: '第二单' });
+    saveSession(home, { ...ENTRY, id: 'x_test2cd', title: 'second task' });
     const registry = JSON.parse(await readFile(path.join(home, 'sessions.json'), 'utf8'));
     assert.deepEqual(registry.sessions['x_test1ab'], ENTRY);
-    assert.equal(registry.sessions['x_test2cd'].title, '第二单');
+    assert.equal(registry.sessions['x_test2cd'].title, 'second task');
     assert.equal(Object.keys(registry.sessions).length, 2);
   } finally {
     await rm(home, { recursive: true, force: true });
   }
 });
 
-test('saveSession：同 sessionId 覆盖旧条目', async () => {
+test('saveSession: the same sessionId overwrites the old entry', async () => {
   const home = await tmp();
   try {
     saveSession(home, ENTRY);
-    saveSession(home, { ...ENTRY, title: '改过的标题' });
+    saveSession(home, { ...ENTRY, title: 'changed title' });
     const registry = JSON.parse(await readFile(path.join(home, 'sessions.json'), 'utf8'));
-    assert.equal(registry.sessions['x_test1ab'].title, '改过的标题');
+    assert.equal(registry.sessions['x_test1ab'].title, 'changed title');
     assert.equal(Object.keys(registry.sessions).length, 1);
   } finally {
     await rm(home, { recursive: true, force: true });
   }
 });
 
-test('getSession：存在的返回条目，不存在的抛 ExecutorError(2) 并提示用 list', async () => {
+test('getSession: an existing id returns the entry, a missing one throws ExecutorError(2) pointing at list', async () => {
   const home = await tmp();
   try {
     saveSession(home, ENTRY);
@@ -85,7 +85,7 @@ test('getSession：存在的返回条目，不存在的抛 ExecutorError(2) 并�
   }
 });
 
-test('原型链上的名字当 id 也报退出码 2', async () => {
+test('prototype-chain names given as an id also exit with code 2', async () => {
   const home = await tmp();
   try {
     saveSession(home, ENTRY);
@@ -98,7 +98,7 @@ test('原型链上的名字当 id 也报退出码 2', async () => {
         });
       }
     }
-    // 没写进垃圾记录（修之前会多出键为 "undefined" 的一条）
+    // no garbage record was written (before the fix an entry keyed "undefined" appeared)
     const registry = JSON.parse(await readFile(path.join(home, 'sessions.json'), 'utf8'));
     assert.deepEqual(Object.keys(registry.sessions), ['x_test1ab']);
   } finally {
@@ -106,7 +106,7 @@ test('原型链上的名字当 id 也报退出码 2', async () => {
   }
 });
 
-test('loadRegistry：坏 JSON 抛 ExecutorError(1) 且带文件路径', async () => {
+test('loadRegistry: bad JSON throws ExecutorError(1) with the file path', async () => {
   const home = await tmp();
   try {
     await writeFile(path.join(home, 'sessions.json'), '{not json');

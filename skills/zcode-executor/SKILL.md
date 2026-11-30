@@ -86,7 +86,7 @@ zcode-executor new --cwd "$WT" --title T-xxx-plan --tier strong --mode plan --js
 zcode-executor send <id> "Read the code and propose an implementation plan for tasks/T-xxx.md. Do not edit anything." --task "$WT/tasks/T-xxx.md"
 
 # 3. The turn suspends on a plan approval: exit code 5 from --wait / follow, and status prints the plan
-zcode-executor status <id>        # human: "挂起: plan approval" ("suspended: plan approval") followed by the plan text; --json: pending.kind "plan", pending.plan
+zcode-executor status <id>        # human: "pending: plan approval" followed by the plan text; --json: pending.kind "plan", pending.plan
 
 # 4a. Approve it: zcode switches to build mode and continues in the same turn
 zcode-executor approve <id>
@@ -161,7 +161,7 @@ Suspensions do not expire; the session stays where it is, waiting for a person. 
 
 **Proof Manifest.** The dispatch template has the executor write `.executor-proof.json` when wrapping up (real exit codes, artifact paths, unverified items); settlement automatically writes `runs/<id>/proof.json`, and `proofSummary` in `status --json` is its digest — **turns without evidence are rejected outright; don't send them to review**. If the file was forgotten, a ```` ```executor-proof ```` fenced block in the final reply counts too.
 
-**Checkpoints.** For long/multi-stage tasks, dispatch with `--checkpoint`: the executor updates `.executor-checkpoint.md` after each stage; on timeout or cancellation the checkpoint is archived automatically and `status` gives a **copy-pasteable resume command** — when you see the `续跑:` ("resume:") line, copy and run it; don't manually dig through the worktree guessing progress.
+**Checkpoints.** For long/multi-stage tasks, dispatch with `--checkpoint`: the executor updates `.executor-checkpoint.md` after each stage; on timeout or cancellation the checkpoint is archived automatically and `status` gives a **copy-pasteable resume command** — when you see the `resume:` line, copy and run it; don't manually dig through the worktree guessing progress.
 
 **Investigation stop-loss.** For investigation/locating/reproduction dispatches, pass `--task-type investigate`: the task file states "after the same hypothesis is falsified twice in a row, stop and write a minimal reproduction and report"; past 900 seconds without settlement, `status` shows a `steerHint` (a copyable `--steer` stop-loss command) — send it when you see it; don't let an investigation grind until the timeout.
 

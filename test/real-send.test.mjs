@@ -1,5 +1,5 @@
-// scripts/real-send.mjs 的行为测试：全部对 test/mock-appserver.mjs 跑，不带真 --yes，
-// 不向真 zcode 发 session/send，不花额度。
+// Behavior tests for scripts/real-send.mjs: everything runs against test/mock-appserver.mjs without a real --yes,
+// never sends a session/send to real zcode, spends no quota.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
@@ -19,7 +19,7 @@ test.after(async () => {
   for (const dir of workDirs) await rm(dir, { recursive: true, force: true });
 });
 
-// 模拟本机的 zcode 配置：CI 机器上没有 ~/.zcode，测试不能依赖它
+// Mimics the local zcode config: CI machines have no ~/.zcode, so tests must not depend on it
 const ZCODE_CONFIG = {
   provider: {
     'builtin:bigmodel-coding-plan': {
@@ -44,11 +44,13 @@ function parseLines(stdout) {
     .map((l) => JSON.parse(l));
 }
 
-// 起 mock、写好 MOCK_* 环境变量，spawnSync 跑 real-send；返回结果和各路径。
-// 3.12（D14）：mock 只认 zcode.cjs 位置推不出来的内置 provider 文件，必须显式给
-// ZCODE_BUILTIN_PROVIDER_CONFIG_FILE（mock.env 那份，随便一个存在的文件即可，mock 只查存在与否）。
-// 个人 provider 文件不用传——real-send.mjs 自己用 ZCODE_CONFIG_PATH 读到的 provider 写一份、
-// 显式传给 AppServerClient.spawn 的 personalProviderFile，优先级本来就盖过环境变量。
+// Starts the mock, sets the MOCK_* env vars, and runs real-send via spawnSync; returns the result and the paths.
+// 3.12 (D14): the mock only accepts the builtin provider file that cannot be derived from the zcode.cjs location, so
+// ZCODE_BUILTIN_PROVIDER_CONFIG_FILE must be given explicitly (the one in mock.env; any existing file works, the mock
+// only checks existence).
+// The personal provider file need not be passed — real-send.mjs itself writes one from the provider read via
+// ZCODE_CONFIG_PATH and passes it explicitly as AppServerClient.spawn's personalProviderFile, whose priority already
+// overrides the env var.
 async function runRealSend(script, extraArgs) {
   const mock = await startMock({ script });
   mockDirs.push(mock.dir);
@@ -72,37 +74,37 @@ async function runRealSend(script, extraArgs) {
   return { run, recordPath: mock.env.MOCK_APPSERVER_RECORD, pendingPath: path.join(workDir, '.zcode-executor-pending.json') };
 }
 
-test('real-send：--on-permission allow 走到 done，退出码 0，pending 已删', async () => {
+test('real-send: --on-permission allow reaches done, exit code 0, pending deleted', async () => {
   const { run, recordPath, pendingPath } = await runRealSend(PERMISSION_SCRIPT, ['--on-permission', 'allow']);
   assert.equal(run.status, 0, `stderr: ${run.stderr}`);
   const lines = parseLines(run.stdout);
   const outcome = lines.find((l) => l.step === 'outcome');
-  assert.ok(outcome, 'stdout 里要有 outcome 行');
+  assert.ok(outcome, 'stdout must contain an outcome line');
   assert.equal(outcome.outcome, 'done');
   assert.match(outcome.sessionId, /^sess_/);
   const answers = readRecord(recordPath).filter((m) => m.id !== undefined && m.method === undefined);
-  // 第一条应答是 runtimePreferences 的默认值，审批应答按内容找
+  // The first answer is the runtimePreferences default; find the approval answer by content
   const permAnswer = answers.find((m) => m.result && m.result.decision !== undefined);
   assert.deepEqual(permAnswer.result, { decision: 'allow' });
-  await assert.rejects(readFile(pendingPath), (err) => err.code === 'ENOENT'); // 应答后 pending 已删
-  // 检查点 5 真机（2026-09-18）：api-key provider 的回合不来 requestProviderRuntimeHeaders，默认剧本也不发
-  assert.doesNotMatch(run.stderr, /\[反向请求\] requestProviderRuntimeHeaders/);
+  await assert.rejects(readFile(pendingPath), (err) => err.code === 'ENOENT'); // after the answer the pending is deleted
+  // Checkpoint 5 on a real machine (2026-09-18): turns of api-key providers never send requestProviderRuntimeHeaders, and the default scenario does not either
+  assert.doesNotMatch(run.stderr, /\[reverse request\] requestProviderRuntimeHeaders/);
 });
 
-test('real-send：非终端且没给 --on-permission → blocked，退出码 5，pending 保留', async () => {
+test('real-send: non-TTY without --on-permission → blocked, exit code 5, pending kept', async () => {
   const { run, pendingPath } = await runRealSend(PERMISSION_SCRIPT, []);
   assert.equal(run.status, 5, `stderr: ${run.stderr}`);
   const lines = parseLines(run.stdout);
   const blocked = lines.find((l) => l.outcome === 'blocked');
-  assert.ok(blocked, 'stdout 里要有 blocked 行');
+  assert.ok(blocked, 'stdout must contain a blocked line');
   assert.equal(blocked.pendingPath, path.join(path.dirname(pendingPath), '.zcode-executor-pending.json'));
-  assert.match(blocked.sessionId, /^sess_/); // 评审 T1.3b 第 2 条：遮蔽修正后 blocked 行带真 sessionId
-  const pending = JSON.parse(await readFile(pendingPath, 'utf8')); // pending 保留交人工
+  assert.match(blocked.sessionId, /^sess_/); // review T1.3b item 2: after the shadowing fix the blocked line carries the real sessionId
+  const pending = JSON.parse(await readFile(pendingPath, 'utf8')); // the pending is kept for a human
   assert.equal(pending.kind, 'permission');
   assert.equal(pending.stage, 'pending');
 });
 
-test('real-send：--on-question 文字答案走到 done', async () => {
+test('real-send: --on-question with a text answer reaches done', async () => {
   const script = {
     turns: [{ question: { questions: [{ question: '计划如何？', options: [{ label: '继续' }] }] } }],
   };
@@ -115,56 +117,56 @@ test('real-send：--on-question 文字答案走到 done', async () => {
   assert.deepEqual(questionAnswer.result, { action: 'accept', content: { answers: { '计划如何？': '继续' } } });
 });
 
-test('real-send：create 带 model（含 reasoningLevel）与顶层 thoughtLevel，不带 runtimeModel，不推表', async () => {
-  // 自洽断言（评审 T1.3b 第 3 条）：不依赖本机 config 里有哪些 provider/model
+test('real-send: create carries a model (with reasoningLevel) and top-level thoughtLevel, no runtimeModel, no registry push', async () => {
+  // Self-contained assertions (review T1.3b item 3): no dependence on which providers/models exist in the local config
   const { run, recordPath } = await runRealSend({}, []);
   assert.equal(run.status, 0, `stderr: ${run.stderr}`);
   const methods = readRecord(recordPath).map((m) => m.method);
-  assert.equal(methods.includes('workspace/updateProviderRegistry'), false); // 3.12 起该方法已删（D14），real-send 不再推表
+  assert.equal(methods.includes('workspace/updateProviderRegistry'), false); // removed since 3.12 (D14); real-send no longer pushes the table
   const creates = readRecord(recordPath).filter((m) => m.method === 'session/create');
   assert.equal(creates.length, 1);
   const params = creates[0].params;
-  assert.equal(params.runtimeModel, undefined, 'create 不该再带 runtimeModel');
-  assert.equal(params.model.providerId, 'zcode-executor'); // EXECUTOR_PROVIDER_ID：D14 固定值，不沿用 config.json 的 provider id
+  assert.equal(params.runtimeModel, undefined, 'create must no longer carry runtimeModel');
+  assert.equal(params.model.providerId, 'zcode-executor'); // EXECUTOR_PROVIDER_ID: fixed by D14, not the provider id from config.json
   assert.ok(['GLM-5.3', 'GLM-5.3-Flash'].includes(params.model.modelId));
-  assert.equal(params.model.options?.reasoningLevel, 'high'); // GLM-5.3 系列 create 缺它会被拒
-  assert.equal(params.thoughtLevel, 'high'); // 顶层也要带（docs/reference/zcode-app-server-protocol.md「3.12.2 变化」）
-  // mock 回显：settings.model.current 是 model 指定的 ref，stdout 的 create 行带出来
+  assert.equal(params.model.options?.reasoningLevel, 'high'); // the GLM-5.3 family rejects create without it
+  assert.equal(params.thoughtLevel, 'high'); // required at top level too (docs/reference/zcode-app-server-protocol.md "3.12.2 changes")
+  // Mock echo: settings.model.current is the ref specified by model, brought out on stdout's create line
   const lines = parseLines(run.stdout);
   const createLine = lines.find((l) => l.step === 'create');
   assert.deepEqual(createLine.result.model, params.model);
 });
 
-test('real-send：--provider 不存在 → 退出码 2，mock 没被 spawn（记录为空）', async () => {
+test('real-send: --provider does not exist → exit code 2, the mock was never spawned (record empty)', async () => {
   const { run, recordPath } = await runRealSend({}, ['--provider', 'no-such-plan']);
   assert.equal(run.status, 2, `stderr: ${run.stderr}`);
   assert.match(run.stderr, /no-such-plan/);
-  assert.deepEqual(readRecord(recordPath), []); // 评审 T1.3b 第 4 条：参数给错不起子进程
+  assert.deepEqual(readRecord(recordPath), []); // review T1.3b item 4: wrong arguments must not start a child process
 });
 
-test('real-send：--model 不存在 → 退出码 2，mock 没被 spawn（记录为空），不留临时目录', async () => {
+test('real-send: --model does not exist → exit code 2, the mock was never spawned (record empty), no temp dir left behind', async () => {
   const { run, recordPath } = await runRealSend({}, ['--model', 'no-such-model']);
   assert.equal(run.status, 2, `stderr: ${run.stderr}`);
   assert.match(run.stderr, /no-such-model/);
-  assert.deepEqual(readRecord(recordPath), []); // 校验在 mkdtemp / 写个人文件 / spawn 之前，什么都没起
+  assert.deepEqual(readRecord(recordPath), []); // validation happens before mkdtemp / writing the personal file / spawn; nothing was started
 });
 
-test('real-send：剧本开 runtimeHeaders 时应答里的 apiKey 已抹掉，且 stderr 打了反向请求行（RULES §8 永不落盘）', async () => {
+test('real-send: with runtimeHeaders enabled in the scenario, the apiKey in the answer is redacted and stderr carries the reverse-request line (RULES §8, never on disk)', async () => {
   const { run, recordPath } = await runRealSend({ runtimeHeaders: true }, []);
-  assert.match(run.stderr, /\[反向请求\] requestProviderRuntimeHeaders providerId=zcode-executor/);
+  assert.match(run.stderr, /\[reverse request\] requestProviderRuntimeHeaders providerId=zcode-executor/);
   assert.equal(run.status, 0, `stderr: ${run.stderr}`);
-  // D14 起 apiKey 不再经 create 的 params 传（selection 里根本没有这个字段），
-  // 唯一会出现在线路上的地方是这条反向请求的应答（result.requestAuth.apiKey）
+  // Since D14 the apiKey no longer travels in create's params (selection has no such field at all);
+  // the only place it could appear on the wire is this reverse request's answer (result.requestAuth.apiKey)
   const headerAnswers = readRecord(recordPath).filter((m) => m.result?.requestAuth !== undefined);
-  assert.ok(headerAnswers.length >= 1, '至少答过一次 requestProviderRuntimeHeaders');
+  assert.ok(headerAnswers.length >= 1, 'requestProviderRuntimeHeaders must have been answered at least once');
   for (const m of headerAnswers) {
-    assert.equal(m.result.requestAuth.apiKey, '[REDACTED]'); // 评审 T1.3b 第 6 条：mock 端抹密
+    assert.equal(m.result.requestAuth.apiKey, '[REDACTED]'); // review T1.3b item 6: the mock side scrubs the secret
   }
   const creates = readRecord(recordPath).filter((m) => m.method === 'session/create');
-  assert.equal(JSON.stringify(creates[0].params.model).includes('sk-test-plan'), false); // model 里本就没有 key，双保险
+  assert.equal(JSON.stringify(creates[0].params.model).includes('sk-test-plan'), false); // the model never had a key anyway; belt and braces
 });
 
-test('real-send：--resume 不发 session/create，仍会写个人 provider 文件应答反向请求', async () => {
+test('real-send: --resume sends no session/create but still writes the personal provider file and answers the reverse request', async () => {
   const { run, recordPath } = await runRealSend({}, ['--resume', 'sess_resume-t13']);
   assert.equal(run.status, 0, `stderr: ${run.stderr}`);
   const methods = readRecord(recordPath).map((m) => m.method);

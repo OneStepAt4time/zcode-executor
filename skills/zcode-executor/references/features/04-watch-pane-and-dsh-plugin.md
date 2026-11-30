@@ -22,5 +22,5 @@ Its only coupling to the CLI is spawning `watch --json` and consuming it line by
 ## Gotchas
 
 1. **Control characters in the output are neutralized** (audit D9-①): control characters in executor-controlled text (suspension echoes, streamed replies) are replaced with visible escapes, but newlines/tabs are kept, and `--json` parses them back exactly — consumers must not escape a second time.
-2. **watch's phase text is the Chinese human-readable form** (执行中 / 挂起 / 执行进程已中断 — "running" / "suspended" / "run process interrupted") — machine consumers use the raw `phase` field value; don't parse the Chinese.
+2. **watch's phase text is the human-readable English form** (executing / pending / executor interrupted) — machine consumers use the raw `phase` field value; don't parse the display text.
 3. **The `watch` snapshot does not include `proofSummary`**: `proofSummary` is provided only in `status --json`, `runs/<id>/last.json` and the end-of-turn summaries of `send`/`follow`; `prematureStop` or failed commands are the reject signal, and it is `null` when there is no `proof.json` (simply absent, not an error).

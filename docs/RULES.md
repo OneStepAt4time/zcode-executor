@@ -31,8 +31,8 @@
 - Two-space indent, single quotes, semicolons at sentence ends. No hard number for line width: one line says one thing, and don't make people scroll sideways. No formatter; run `node --check` before committing.
 - Prefer `export function`; no side-effect-producing statements at module top level (reading files, spawning processes).
 - No `default export`.
-- Errors use a single `ExecutorError` with an `exitCode`. Throw messages in Chinese that say what to do (「会话不在登记簿里，用
-  `zcode-executor list` 看有哪些」), not stack-trace-style fragments.
+- Errors use a single `ExecutorError` with an `exitCode`. Throw messages in English that say what to do (`session x_… is not in
+  the registry; run zcode-executor list to see the sessions there are`), not stack-trace-style fragments.
 - Never swallow errors. Anything caught and not handled is rethrown; if something must genuinely be ignored, add a one-line comment saying why it is safe to ignore.
 - JSON-RPC errors record `error.data.details`; the `message` is a one-line summary, not enough for troubleshooting.
 - Always `async` / `await`, never mixed with `.then`. Waits on subprocesses and files must have timeouts.
@@ -41,9 +41,9 @@
 
 - Every file starts with one paragraph: what this file is responsible for, what it explicitly is not, and who it talks to.
 - Inline comments say "why", not "what". If the code itself explains it, don't comment.
-- When citing facts about the real device, include the source and date: `// verified.md 2026-09-07：未答的反向请求每秒重发一次` (unanswered reverse requests are resent once per second).
-- Code brought in from outside is marked in the file header with source, version, and license, and recorded in `NOTICE`. Modified spots are marked `// 改：…` (`// changed: …`).
-- Real architecture/protocol trade-offs are archived in [decisions.md](decisions.md) (continuing the `D` numbering); inline, only cite a number or a protocol fact where necessary. Source comments must never contain `workaround`, `hack`, `权宜`, `临时方案/补丁/做法/...` or `TODO`/`FIXME`/`XXX` (`scripts/check-boundaries.mjs` blocks these statically; see §1).
+- When citing facts about the real device, include the source and date: `// verified.md 2026-09-07: unanswered reverse requests are resent once per second`.
+- Code brought in from outside is marked in the file header with source, version, and license, and recorded in `NOTICE`. Modified spots are marked `// Changed: …`.
+- Real architecture/protocol trade-offs are archived in [decisions.md](decisions.md) (continuing the `D` numbering); inline, only cite a number or a protocol fact where necessary. Source comments must never contain excuse wording — English (`workaround`, `hack`, `stopgap`, `temporary fix`, `for now`) or Chinese (`权宜`, `临时方案/补丁/做法/...`) — nor `TODO`/`FIXME`/`XXX` (`scripts/check-boundaries.mjs` blocks these statically; see §1).
 - Things to do go into `docs/PLAN.md` (local notes) or the deferred items in decisions.md, never into source comments.
 
 ## 5. Output and exit codes
@@ -51,7 +51,7 @@
 - stdout carries results only: a human-readable summary, or with `--json` one JSON object per line. Progress, warnings, and `--stream` all go to stderr.
 - All output goes through `process.stdout` / `process.stderr` (`console.*` too): the entry point wraps both streams and replaces terminal control characters with literal `\uXXXX` (`lib/cli/terminal.mjs`) —
   tool names, rationales, model replies, and file names are all executor-controlled text. Do not bypass it by writing to the fd directly (`fs.writeSync(1, …)`, subprocesses with `stdio: 'inherit'`).
-- Each stderr message is one line and starts with the command name or stage: `new: cwd 不是 worktree，照常建`.
+- Each stderr message is one line and starts with the command name or stage: `new: cwd is not a worktree; creating anyway`.
 - The `--json` structure only gains fields, never loses them, and field meanings never change. If one changes, update section 4 of the PRD in sync.
 - The exit code table is fixed at 0 / 1 / 2 / 3 / 4 / 5; meanings are in the PRD. New cases fold into existing codes; no new codes.
 
@@ -111,8 +111,8 @@
 ## 10. Commits
 
 - One task is one to a few commits; each commit must pass `npm test` on its own.
-- Commit messages are in Chinese, first line `<scope>: <what was done>`, with the scope being a layer or command name: `协议: 反向请求按 requestId 去重` (protocol: deduplicate reverse requests by requestId),
-  `send: --wait 超时改为发 session/stop` (send: --wait timeout now sends session/stop). The body says why; it does not restate the diff.
+- Commit messages are in English, first line `<scope>: <what was done>`, with the scope being a layer or command name: `protocol: deduplicate reverse requests by requestId`,
+  `send: --wait timeout now sends session/stop`. The body says why; it does not restate the diff.
 - Never commit `runs/`, `worktrees/`, logs, or temp directories.
 - Development happens directly on the main branch; tasks dispatched to the executor are done on `task/T-<number>` branches and merged after acceptance.
 

@@ -1,5 +1,7 @@
-// lib/offpeak-provider.mjs 的行为测试：闲时投递（decisions D20）的 provider 与协议形状纯函数。
-// 只喂合成配置和临时文件，不读真实 ~/.zcode 与 /Applications（真机路径只当字符串算哈希）。
+// Behavior tests for lib/offpeak-provider.mjs: pure functions for the provider and protocol shapes of off-peak
+// delivery (decisions D20).
+// Only synthetic configs and temp files are fed in; the real ~/.zcode and /Applications are never read (real-machine
+// paths only get hashed as strings).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
@@ -20,11 +22,12 @@ test.after(async () => {
   for (const dir of dirs) await rm(dir, { recursive: true, force: true });
 });
 
-// 参数错一律退出码 2（PRD：用法对但前置条件不满足）
+// Wrong arguments always mean exit code 2 (PRD: usage is right but a precondition is unmet)
 const EXEC_ERR_2 = { name: 'ExecutorError', exitCode: 2 };
 
-// 内置文件里的闲时隐藏条目（形状照真机 zcode-builtin.json，verified.md「闲时任务探针」2026-09-27 App 3.14.1）；
-// 就近造一份最小的（helpers 的夹具也有，但带着一堆别的条目）
+// The hidden off-peak entry of the builtin file (shape copied from the real zcode-builtin.json, verified.md
+// "off-peak task probes" 2026-09-27 App 3.14.1);
+// a minimal one is built right here (the helpers fixture also has one, but it carries a pile of other entries)
 const OFFPEAK_BUILTIN = {
   revision: 30,
   config: {
@@ -53,36 +56,36 @@ const SEND_BASE = {
   offPeakId: 'offpeak-uuid-1',
 };
 
-test('offPeakProviderId：两个账号族各得各的闲时 provider id', () => {
+test('offPeakProviderId: the two account families each get their own off-peak provider id', () => {
   assert.equal(offPeakProviderId('zai'), 'account:zai-offpeak-idle-plan');
   assert.equal(offPeakProviderId('bigmodel'), 'account:bigmodel-offpeak-idle-plan');
 });
 
-test('offPeakProviderId：不认识的账号族抛 ExecutorError（退出码 2）', () => {
+test('offPeakProviderId: an unknown account family throws ExecutorError (exit code 2)', () => {
   assert.throws(() => offPeakProviderId('openai'), EXEC_ERR_2);
   assert.throws(() => offPeakProviderId(undefined), EXEC_ERR_2);
 });
 
-test('offPeakModelIds：返回内置条目的 builtinModelIds', () => {
+test('offPeakModelIds: returns the builtinModelIds of the builtin entry', () => {
   assert.deepEqual(offPeakModelIds(OFFPEAK_BUILTIN, 'bigmodel'), ['GLM-5.3', 'GLM-5.3-Flash']);
 });
 
-test('offPeakModelIds：内置文件里没有这个族的闲时条目返回 null', () => {
+test('offPeakModelIds: returns null when the builtin file has no off-peak entry for the family', () => {
   assert.equal(offPeakModelIds(OFFPEAK_BUILTIN, 'zai'), null);
-  // helpers 的夹具去掉闲时条目，只剩 coding plan 条目
+  // Remove the off-peak entries from the helpers fixture, leaving only the coding plan entries
   const rules = BUILTIN_PROVIDER_FIXTURE.config.providerConfigRules.providerRules.filter((r) => !r.providerId.includes('offpeak'));
   const withoutOffPeak = { ...BUILTIN_PROVIDER_FIXTURE, config: { ...BUILTIN_PROVIDER_FIXTURE.config, providerConfigRules: { providerRules: rules } } };
   assert.equal(offPeakModelIds(withoutOffPeak, 'bigmodel'), null);
   assert.deepEqual(offPeakModelIds(BUILTIN_PROVIDER_FIXTURE, 'bigmodel'), ['GLM-5.3', 'GLM-5.3-Flash']);
 });
 
-test('offPeakModelIds：providerRules 不是数组时返回 null，不抛 TypeError', () => {
+test('offPeakModelIds: returns null when providerRules is not an array, without throwing TypeError', () => {
   const broken = { config: { providerConfigRules: { providerRules: { 'account:zai-offpeak-idle-plan': {} } } } };
   assert.equal(offPeakModelIds(broken, 'zai'), null);
   assert.equal(offPeakModelIds(null, 'zai'), null);
 });
 
-test('formatBuiltinRevision：哈希的是内置文件的绝对路径字符串（真机 3.14.1 实测值）', () => {
+test('formatBuiltinRevision: the hash covers the absolute path string of the builtin file (measured on a real 3.14.1 machine)', () => {
   const realPath = '/Applications/ZCode.app/Contents/Resources/config/provider/zcode-builtin.json';
   assert.equal(
     formatBuiltinRevision(30, realPath),
@@ -90,12 +93,12 @@ test('formatBuiltinRevision：哈希的是内置文件的绝对路径字符串�
   );
 });
 
-test('formatBuiltinRevision：相对路径先按 cwd 解析成绝对路径再哈希', () => {
+test('formatBuiltinRevision: a relative path is resolved against cwd before hashing', () => {
   const rel = path.join('some', 'zcode-builtin.json');
   assert.equal(formatBuiltinRevision(7, rel), formatBuiltinRevision(7, path.resolve(rel)));
 });
 
-test('builtinRevision：读内置文件的 revision，和路径哈希拼成版本号', async () => {
+test('builtinRevision: reads the revision of the builtin file and combines it with the path hash into a version string', async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'zcode-offpeak-rev-'));
   dirs.push(dir);
   const file = path.join(dir, 'zcode-builtin.json');
@@ -104,7 +107,7 @@ test('builtinRevision：读内置文件的 revision，和路径哈希拼成版�
   assert.match(builtinRevision(file), /^zcode-builtin:30:[0-9a-f]{64}$/);
 });
 
-test('builtinRevision：文件不存在、不是 JSON、没有 revision 都抛 ExecutorError（退出码 2）', async () => {
+test('builtinRevision: a missing file, non-JSON, or a missing revision each throw ExecutorError (exit code 2)', async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'zcode-offpeak-rev-'));
   dirs.push(dir);
   const bad = path.join(dir, 'bad.json');
@@ -116,7 +119,7 @@ test('builtinRevision：文件不存在、不是 JSON、没有 revision 都抛 E
   assert.throws(() => builtinRevision(norev), EXEC_ERR_2);
 });
 
-test('buildOffPeakAccountConfig：授权闲时 provider 的 updateAccountConfig 参数', () => {
+test('buildOffPeakAccountConfig: the updateAccountConfig params authorizing the off-peak provider', () => {
   const params = buildOffPeakAccountConfig({ family: 'zai', basedOnZCodeBuiltinRevision: 'zcode-builtin:30:abc', now: 1700000000000 });
   assert.deepEqual(params, {
     revision: 'zcode-executor-offpeak:1700000000000',
@@ -126,11 +129,11 @@ test('buildOffPeakAccountConfig：授权闲时 provider 的 updateAccountConfig 
   });
 });
 
-test('buildOffPeakAccountConfig：缺内置版本号抛 ExecutorError（退出码 2，CLI 会静默忽略整份配置）', () => {
+test('buildOffPeakAccountConfig: a missing builtin revision throws ExecutorError (exit code 2; the CLI silently ignores the whole config)', () => {
   assert.throws(() => buildOffPeakAccountConfig({ family: 'zai' }), EXEC_ERR_2);
 });
 
-test('buildOffPeakSendParams：闲时回合要带的模型选择、请求鉴权与闲时标识', () => {
+test('buildOffPeakSendParams: the model selection, request auth, and off-peak identifiers an off-peak turn must carry', () => {
   const params = buildOffPeakSendParams({ ...SEND_BASE, family: 'bigmodel', modelId: 'GLM-5.3-Flash', reasoningLevel: 'high' });
   assert.deepEqual(params, {
     modelSelection: { providerId: 'account:bigmodel-offpeak-idle-plan', modelId: 'GLM-5.3-Flash', options: { reasoningLevel: 'high' } },
@@ -153,22 +156,22 @@ test('buildOffPeakSendParams：闲时回合要带的模型选择、请求鉴权�
   });
 });
 
-test('buildOffPeakSendParams：续跑标 resume，toolDenylist 在调用方列表上追加并去重', () => {
+test('buildOffPeakSendParams: a resume run is marked resume; toolDenylist is appended to the caller list and deduplicated', () => {
   const params = buildOffPeakSendParams({ ...SEND_BASE, runType: 'resume', toolDenylist: ['WebFetch', 'CronCreate'] });
   assert.equal(params.offPeakRunType, 'resume');
   assert.deepEqual(params.toolDenylist, ['WebFetch', 'CronCreate', 'OffPeakCreate']);
 });
 
-test('buildOffPeakSendParams：runType 不是 init/resume、缺号或缺凭据都抛 ExecutorError（退出码 2）', () => {
+test('buildOffPeakSendParams: a runType other than init/resume, a missing ticket, or missing credentials each throw ExecutorError (exit code 2)', () => {
   assert.throws(() => buildOffPeakSendParams({ ...SEND_BASE, runType: 'restart' }), EXEC_ERR_2);
   assert.throws(() => buildOffPeakSendParams({ ...SEND_BASE, ticketId: undefined }), EXEC_ERR_2);
   assert.throws(() => buildOffPeakSendParams({ ...SEND_BASE, jwt: '' }), EXEC_ERR_2);
   assert.throws(() => buildOffPeakSendParams({ ...SEND_BASE, planKey: undefined }), EXEC_ERR_2);
 });
 
-test('buildOffPeakSendParams：JWT 或 plan key 短于 8 个字符抛 ExecutorError（太短的值落盘时抹不掉）', () => {
+test('buildOffPeakSendParams: a JWT or plan key shorter than 8 characters throws ExecutorError (values that short cannot be scrubbed on disk)', () => {
   assert.throws(() => buildOffPeakSendParams({ ...SEND_BASE, jwt: 'a.b.c' }), EXEC_ERR_2);
   assert.throws(() => buildOffPeakSendParams({ ...SEND_BASE, planKey: 'k1234' }), EXEC_ERR_2);
-  // 恰好 8 个字符放行
+  // Exactly 8 characters passes
   assert.doesNotThrow(() => buildOffPeakSendParams({ ...SEND_BASE, jwt: '12345678', planKey: 'abcdefgh' }));
 });

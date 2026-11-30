@@ -1,5 +1,7 @@
-// 七家代理适配清单的静态测试：只读仓库里的文件，不碰协议层，不花 token。
-// 覆盖三件事——版本号全部跟着 package.json 走、files 数组不漏发新清单、README 的安装命令在位。
+// Static tests for the seven-agent adaptation manifests: they only read files in the repo, never touch the protocol
+// layer, and spend no tokens.
+// Three things are covered — every version number follows package.json, the files array does not miss a new manifest,
+// and the README install commands are in place.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -19,40 +21,40 @@ const VERSIONED_JSON = [
   'gemini-extension.json',
 ];
 
-test('五份带版本号的清单都是合法 JSON，version 等于 package.json 的版本', () => {
+test('the versioned manifests are all valid JSON, with version equal to the package.json version', () => {
   for (const file of VERSIONED_JSON) {
     const manifest = JSON.parse(read(file));
-    assert.equal(manifest.version, pkg.version, `${file} 的 version 应与 package.json 一致`);
+    assert.equal(manifest.version, pkg.version, `${file}'s version should match package.json`);
   }
 });
 
-test('plugin.yaml 的 version: 行等于 package.json 的版本', () => {
+test('the version: line of plugin.yaml equals the package.json version', () => {
   const match = read('plugin.yaml').match(/^version: (.+)$/m);
-  assert.ok(match, 'plugin.yaml 应有 version: 行');
+  assert.ok(match, 'plugin.yaml should have a version: line');
   assert.equal(match[1].trim(), pkg.version);
 });
 
-test('package.json 的 files 覆盖每一个新增的适配文件或其所在目录', () => {
+test('package.json files covers every added adaptation file or its directory', () => {
   for (const entry of ['gemini-extension.json', '.grok-plugin', '.antigravity-plugin', '.github/plugin', 'plugin.yaml', '__init__.py', 'hooks', 'types']) {
-    assert.ok(pkg.files.includes(entry), `files 数组应包含 ${entry}，不加就发不进 npm 包`);
+    assert.ok(pkg.files.includes(entry), `the files array should include ${entry}; without it the npm package cannot ship it`);
   }
   assert.deepEqual(pkg.pi, { skills: ['./skills'] });
   assert.ok(pkg.keywords.includes('pi-package'));
 });
 
-test('新清单的关键字段照抄 .claude-plugin/plugin.json', () => {
+test('the new manifests copy their key fields from .claude-plugin/plugin.json', () => {
   const base = JSON.parse(read('.claude-plugin/plugin.json'));
   for (const file of ['.github/plugin/plugin.json', '.grok-plugin/plugin.json', '.antigravity-plugin/plugin.json']) {
     const manifest = JSON.parse(read(file));
     for (const key of ['name', 'description', 'author', 'repository', 'homepage', 'license', 'keywords']) {
-      assert.deepEqual(manifest[key], base[key], `${file} 的 ${key} 应照抄 .claude-plugin/plugin.json`);
+      assert.deepEqual(manifest[key], base[key], `${file}'s ${key} should be copied from .claude-plugin/plugin.json`);
     }
   }
   assert.equal(JSON.parse(read('.github/plugin/plugin.json')).skills, 'skills/');
-  assert.match(read('plugin.yaml'), /^provides_skills:\r?\n  - zcode-executor$/m); // Windows checkout 是 CRLF
+  assert.match(read('plugin.yaml'), /^provides_skills:\r?\n  - zcode-executor$/m); // a Windows checkout has CRLF
 });
 
-test('README 有七家代理的安装小节和 skill 链接命令', () => {
+test('the README has install sections for the seven agents and the skill link commands', () => {
   const snippets = [
     'copilot plugin marketplace add kyomio/zcode-executor',
     'gemini extensions install https://github.com/kyomio/zcode-executor',
@@ -70,12 +72,12 @@ test('README 有七家代理的安装小节和 skill 链接命令', () => {
   for (const readme of ['README.md']) {
     const text = read(readme);
     for (const snippet of snippets) {
-      assert.ok(text.includes(snippet), `${readme} 应包含 ${snippet}`);
+      assert.ok(text.includes(snippet), `${readme} should contain ${snippet}`);
     }
   }
 });
 
-test('观察面板 mod 的清单：hooks.json 指向 register.mjs，plugin.json 带 types 与 nodePath 配置（decisions D22）', () => {
+test('the watch-pane mod manifests: hooks.json points at register.mjs and plugin.json carries types and nodePath config (decisions D22)', () => {
   const hooks = JSON.parse(read('hooks/hooks.json'));
   assert.deepEqual(hooks, { modules: ['./register.mjs'] });
   const base = JSON.parse(read('.claude-plugin/plugin.json'));
