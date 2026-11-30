@@ -34,7 +34,7 @@ const ZCODE_CONFIG = {
 };
 
 const PERMISSION_SCRIPT = {
-  turns: [{ permission: { toolName: 'Bash', input: { command: 'ls' }, reason: '列目录' } }],
+  turns: [{ permission: { toolName: 'Bash', input: { command: 'ls' }, reason: 'list the directory' } }],
 };
 
 function parseLines(stdout) {
@@ -106,15 +106,15 @@ test('real-send: non-TTY without --on-permission → blocked, exit code 5, pendi
 
 test('real-send: --on-question with a text answer reaches done', async () => {
   const script = {
-    turns: [{ question: { questions: [{ question: '计划如何？', options: [{ label: '继续' }] }] } }],
+    turns: [{ question: { questions: [{ question: 'How does the plan look?', options: [{ label: 'Continue' }] }] } }],
   };
-  const { run, recordPath } = await runRealSend(script, ['--on-question', '继续']);
+  const { run, recordPath } = await runRealSend(script, ['--on-question', 'Continue']);
   assert.equal(run.status, 0, `stderr: ${run.stderr}`);
   const lines = parseLines(run.stdout);
   assert.equal(lines.find((l) => l.step === 'outcome').outcome, 'done');
   const answers = readRecord(recordPath).filter((m) => m.id !== undefined && m.method === undefined);
   const questionAnswer = answers.find((m) => m.result && m.result.action !== undefined);
-  assert.deepEqual(questionAnswer.result, { action: 'accept', content: { answers: { '计划如何？': '继续' } } });
+  assert.deepEqual(questionAnswer.result, { action: 'accept', content: { answers: { 'How does the plan look?': 'Continue' } } });
 });
 
 test('real-send: create carries a model (with reasoningLevel) and top-level thoughtLevel, no runtimeModel, no registry push', async () => {
