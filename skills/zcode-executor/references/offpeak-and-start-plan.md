@@ -1,83 +1,83 @@
-# 闲时投递与 start plan 投递（zcode-executor 详细参考）
+# Off-peak dispatch and Start Plan dispatch (zcode-executor detailed reference)
 
-正文见 SKILL.md「闲时投递」一节的入口指针；以下是完整细节，涉及这两种投递方式时再读。
+The entry pointer is in the "Off-peak dispatch" section of SKILL.md; what follows is the full detail — read it when you are dealing with these two dispatch modes.
 
-## 闲时投递
+## Off-peak dispatch
 
-闲时投递用 Coding Plan 订阅的免费闲时算力跑回合，不占套餐额度；代价是先取号排队，开跑时间由服务器决定，没法预估。
-验收、返工、挂起照普通投递。旧版本没有这个功能：`send` 报「不认识的参数 --offpeak」就改用普通投递。
+Off-peak dispatch runs turns on the free off-peak compute of a Coding Plan subscription and does not use plan quota; the cost is taking a ticket and queueing first — the start time is decided by the server and cannot be estimated.
+Acceptance, rework and suspensions work exactly like a normal dispatch. Older versions lack this feature: if `send` reports "不认识的参数 --offpeak" ("unrecognized argument --offpeak"), use a normal dispatch instead.
 
-**什么时候用**：派单默认普通投递；走不走闲时由用户知情后决定。
+**When to use**: a dispatch defaults to normal; whether to go off-peak is the user's informed choice.
 
-- 每个对话第一次派单前跑一次 `zcode-executor quota`（零额度，不取号），用一句话告诉用户：这次按普通投递；
-  也可以改走闲时投递（Coding Plan 订阅的免费算力，开跑时间由服务器决定、没法预估），今天本工具已用 N 次
-  （每天约 3 次，App 里用的不计入），现在能不能取（不能取时给出可再取的时间）。
-- 说完**直接按普通投递继续，不停下来等回答**。用户回复要走闲时：已经发出的普通投递不改；之后的新任务照「怎么用」
-  另开会话发 `--offpeak`，返工在原会话等上一次投递结束后再发 `--offpeak`。
-- 用户明确选了闲时才发 `--offpeak`。返工同样默认普通投递，闲时只作为选项提。
-- `quota` 的结论不是「正常」时：
-  - 「不适用」（没登录、团队版）：这个对话里不用再提闲时选项；
-  - 输出里是「接口变了」（退出码 1）：照下面表里「闲时接口可能变了」那一行处理；
-  - 其他退出码 1（原因在 stderr，比如旧版本不认识 quota 命令）或「暂时不可用」：对用户说一句「闲时情况暂时查不到」，照常普通投递。
-- 同一对话里后面派单不再跑 `quota`、也不再提闲时；只有用户问起闲时，或者准备发 `--offpeak` 之前，才再跑一次。
+- Before the first dispatch in each conversation, run `zcode-executor quota` once (zero quota, takes no ticket) and tell the user in one sentence: this one goes out as a normal dispatch;
+  they can also switch to off-peak dispatch (free compute from the Coding Plan subscription; the start time is decided by the server and cannot be estimated), this tool has taken tickets N times today
+  (about 3 per day; App usage does not count), and whether a ticket can be taken right now (if not, give the time when one can be taken again).
+- After saying that, **continue with the normal dispatch right away; don't stop and wait for an answer**. If the user replies that they want off-peak: don't touch the normal dispatch already sent; for later new tasks, open another session per "How to use it"
+  and send with `--offpeak`; for rework in the original session, wait for the previous dispatch to finish and then send `--offpeak`.
+- Only send `--offpeak` after the user explicitly chose off-peak. Rework also defaults to a normal dispatch; off-peak is only offered as an option.
+- When the `quota` verdict is not "normal":
+  - "not applicable" (not logged in, team edition): don't offer the off-peak option again in this conversation;
+  - the output says "接口变了" ("interface changed") (exit code 1): handle it per the "the off-peak interface may have changed" row in the table below;
+  - any other exit code 1 (the reason is on stderr, for example an old version that doesn't know the quota command) or "暂时不可用" ("temporarily unavailable"): tell the user that off-peak status cannot be checked right now, and dispatch normally as usual.
+- Later dispatches in the same conversation: don't run `quota` again and don't bring up off-peak; only run it again if the user asks about off-peak, or right before sending `--offpeak`.
 
-**怎么用**：闲时投递要求会话空闲（没有 runner、队列为空）。新任务另开一条会话、配自己的执行副本专门发；
-返工时上一次投递已经结束，直接在原会话 `send <id> … --offpeak`，保留上下文。一个执行副本只配一条会话。
+**How to use it**: off-peak dispatch requires the session to be idle (no runner, empty queue). For new tasks, open a separate session with its own execution copy and dispatch there;
+for rework, the previous dispatch has already finished, so send `send <id> … --offpeak` directly in the original session, keeping the context. One execution copy pairs with exactly one session.
 
 ```bash
-WT2=~/.zcode-executor/worktrees/<仓库名>-offpeak
-git -C <主仓绝对路径> worktree add "$WT2" -b task/T-xxx     # 任务单放进 $WT2
+WT2=~/.zcode-executor/worktrees/<repo-name>-offpeak
+git -C <main-repo-absolute-path> worktree add "$WT2" -b task/T-xxx     # Put the task file inside $WT2
 zcode-executor new --cwd "$WT2" --title T-xxx-offpeak --tier fast --json
-zcode-executor send <id> "执行 tasks/T-xxx.md" --task "$WT2/tasks/T-xxx.md" --offpeak   # 取号后立刻返回「已取号，排第 N 位」
-zcode-executor status <id>    # 看排位、运行中还是已结束
+zcode-executor send <id> "Execute tasks/T-xxx.md" --task "$WT2/tasks/T-xxx.md" --offpeak   # Returns right after the ticket: "已取号，排第 N 位" ("ticket taken, position N in the queue")
+zcode-executor status <id>    # Queue position; running or finished
 ```
 
-- 取号后立刻返回，排号可能很久：要等结果就用后台任务（`run_in_background`）起 `follow`，发闲时投递时不带 `--wait`。
-- 免费取号每天约 3 次、本地零点重置（2026-09-28 实测），一次闲时投递最坏会用掉 3 个；别为试探而反复取号。
-- 回合 `--timeout`（默认 3600 秒）从开跑算起、挂起时间也算：闲时回合要等人审批的，给宽一点的 `--timeout`。
-- 号过期或失效由 runner 自动重取，最多 3 个号，用完以退出码 4 结束。以退出码 4 结束时先 `status <id>`：
-  有「闲时：投递 … 没收尾」那一行就用 `--resume`（见下），没有就照普通回合异常处理，改动留在执行副本里。
-- 挂起：由你尽快应答（见 SKILL.md「退出码 5」一节），闲时回合同样可能要审批。号开跑后最长跑 3 小时；挂起久了会不会让号失效还没验证过。
-- `--steer` 只在回合开跑后能用。排号期间 `cancel` 再重投会重新取号、重新排队，还占一次免费取号次数；方向小改就等开跑后 `--steer`。
+- It returns immediately after the ticket, and the queue wait can be long: if you need the result, start `follow` as a background task (`run_in_background`), and don't pass `--wait` with an off-peak dispatch.
+- Free tickets: about 3 per day, reset at local midnight (measured 2026-09-28); one off-peak dispatch can use up to 3 tickets in the worst case. Don't take tickets repeatedly just to probe.
+- The turn's `--timeout` (default 3600 seconds) counts from the moment the turn starts running and includes suspension time: for off-peak turns that will wait for approval, give a more generous `--timeout`.
+- Expired or invalidated tickets are re-taken automatically by the runner, at most 3 tickets, and it ends with exit code 4 when they are used up. When it ends with exit code 4, run `status <id>` first:
+  if there is an "闲时：投递 … 没收尾" ("off-peak: dispatch … never wrapped up") line, use `--resume` (see below); if not, treat it as a normal turn failure — the changes stay in the execution copy.
+- Suspensions: answer them as soon as you can (see the "Exit code 5" section of SKILL.md); off-peak turns can also require approvals. Once a ticket starts running it runs for at most 3 hours; whether a long suspension invalidates the ticket is unverified.
+- `--steer` only works once the turn has started running. `cancel` and re-dispatching while queueing takes a new ticket and re-queues, and uses up one free-ticket use; for small direction changes, wait for the turn to start and then `--steer`.
 
-**退出码 2：取号前或取号时被拒**，按报错原因处理：
+**Exit code 2: refused before or while taking a ticket** — handle it by the reason in the error:
 
-| 报错说的 | 你该做什么 |
+| What the error says | What you should do |
 | --- | --- |
-| 会话不空闲，刚 `cancel` 过 | 等几秒，`status` 显示不再有 runner 后重投同一会话 |
-| 会话不空闲，有普通投递在跑 | 等它结束；或另建一个执行副本再 `new` 一条会话 |
-| 模型不在闲时模型表里（报错列出了表） | 用 `zcode-executor models` 看哪个等级分到的是表里的模型，用那个 `--tier` `new` 一条 |
-| 没登录、团队版暂不支持、没有闲时资格 | 告诉用户：闲时要在 ZCode App 里登录个人版 Coding Plan 订阅账号 |
-| 额度用完，<时间> 以后可再取 | 把这个时间告诉用户；急的活改普通投递 |
-| 闲时服务暂时不可用、连不上闲时服务 | 过一会儿再投，或改普通投递 |
-| 闲时接口可能变了 | 跑 `zcode-executor doctor --offpeak`，把结论转告用户，这次改普通投递 |
-| 投递 … 没收尾，runner 已不在 | 见下面「出事了怎么办」 |
+| The session is not idle, and you just `cancel`ed | Wait a few seconds; re-dispatch to the same session once `status` no longer shows a runner |
+| The session is not idle, a normal dispatch is running | Wait for it to finish; or create another execution copy and `new` another session |
+| The session's model is not in the off-peak model table (the error lists the table) | Use `zcode-executor models` to see which tier got one of those models, and `new` a session with that `--tier` |
+| Not logged in, team edition not supported, no off-peak eligibility | Tell the user: off-peak requires being logged into an individual Coding Plan subscription account in the ZCode App |
+| Quota used up, a ticket can be taken again after <time> | Tell the user that time; for urgent work switch to a normal dispatch |
+| The off-peak service is temporarily unavailable / cannot reach the off-peak service | Dispatch again later, or switch to a normal dispatch |
+| The off-peak interface may have changed | Run `zcode-executor doctor --offpeak`, relay the verdict to the user, and use a normal dispatch this time |
+| Dispatch … never wrapped up, the runner is gone | See "What to do when something goes wrong" below |
 
-**出事了怎么办**：以 `status` 里「闲时：投递 … 没收尾，runner 已不在」那一行为准；phase 是 `exited` 本身只是正常收工，不用恢复。
+**What to do when something goes wrong**: go by the "闲时：投递 … 没收尾，runner 已不在" ("off-peak: dispatch … never wrapped up, the runner is gone") line in `status`; a phase of `exited` by itself is just a normal finish, nothing to recover.
 
-- 有那一行（回合 exited 或 runner 没了）→ `zcode-executor send <id> --offpeak --resume`。
-  它只重新拉起 runner 接着跑那次投递，不重新取号，不带正文和 `--task`。
-- 不想要了 → `zcode-executor cancel <id>`，任何阶段都会自动结算号。
-- `status` 里出现「闲时：号 … 未结算」→ 把号告诉用户，说明服务器那边这几个号没结算成功。
+- That line is present (the turn exited or the runner is gone) → `zcode-executor send <id> --offpeak --resume`.
+  It only restarts a runner to continue that dispatch; it does not take a new ticket and takes no body or `--task`.
+- You don't want it anymore → `zcode-executor cancel <id>`; the ticket is settled automatically at any stage.
+- If `status` shows "闲时：号 … 未结算" ("off-peak: ticket … unsettled") → tell the user the ticket numbers; the server failed to settle those tickets.
 
-**健康检查**：`zcode-executor doctor --offpeak` 只查闲时接口，不花额度（会联网，起一个假号回合）。
-只有退出码 1「接口变了」要处理：原因在 stderr，告诉用户闲时这条路暂时断了，派活改普通投递。「暂时不可用」「不适用」退出码 0，把那一行转告用户即可。
+**Health check**: `zcode-executor doctor --offpeak` checks only the off-peak interface and costs no quota (it does touch the network, starting a fake-ticket turn).
+Only exit code 1, "接口变了" ("interface changed"), needs action: the reason is on stderr — tell the user the off-peak route is down for now and dispatch normally. "暂时不可用" ("temporarily unavailable") and "not applicable" exit 0; just relay that line to the user.
 
-用户想定期查，建议他挂在自己的 cron 上（本工具不自动跑）。cron 的 PATH 很短，node 与脚本都写绝对路径；
-stdout 总有一行结论，丢掉，只看退出码与 stderr：
+If the user wants a periodic check, suggest they hang it on their own cron (this tool does not run it automatically). Cron's PATH is short: use absolute paths for node and the script;
+stdout always has one verdict line — discard it and look only at the exit code and stderr:
 
 ```cron
-0 9 * * * /绝对路径/node /绝对路径/bin/zcode-executor doctor --offpeak >/dev/null
+0 9 * * * /absolute/path/node /absolute/path/bin/zcode-executor doctor --offpeak >/dev/null
 ```
 
-App 版本和验证过的版本不同时，stderr 每次多一行提示；每跑一次在 zcode 命令行的会话库里留一条 App 看不到的自检会话，所以频率别太高（一天一次够了）。
+When the App version differs from the verified version, stderr gains one warning line per run; each run also leaves one self-check session in the zcode CLI's session store that the App cannot see, so don't run it too often (once a day is enough).
 
-## start plan 投递
+## Start Plan dispatch
 
-Start Plan 是 ZCode App 里的另一档订阅。`send <id> <正文> --start-plan` 让**这一回合**吃 Start Plan 额度，
-其余与普通投递完全一样：立刻开跑、没有号、不独占会话、验收照旧。`--offpeak` 与 `--start-plan` 互斥，
-`--steer` 不能插进 start plan 投递（它是一次新投递）。（2026-09-29 曾因阿里云验证码在无头宿主上不可用，
-2026-10-09 服务器撤下验证后恢复。）
+Start Plan is another subscription tier inside the ZCode App. `send <id> <body> --start-plan` makes **this turn** use Start Plan quota;
+everything else is exactly like a normal dispatch: it starts immediately, there is no ticket, it does not monopolize the session, and acceptance is unchanged. `--offpeak` and `--start-plan` are mutually exclusive,
+and `--steer` cannot interject into a start-plan dispatch (it is a fresh dispatch). (On 2026-09-29 it broke because an Aliyun captcha was unavailable on headless hosts;
+the server removed the captcha on 2026-10-09 and it recovered.)
 
-- 模型表以 ZCode App 的内置配置为准（被拒时退出码 2，报错会列出表）；会话模型不在表里就换 `--tier` 新建会话。
-- 同一会话可以混用：有的投递带 `--start-plan`、有的不带，互不影响；失败也不影响后续普通投递。
+- The model table follows the ZCode App's built-in config (a refusal is exit code 2 and the error lists the table); if the session's model is not in it, create a new session with another `--tier`.
+- One session can mix both: some dispatches carry `--start-plan` and some don't; they don't affect each other, and a failure does not affect later normal dispatches.
