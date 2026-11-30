@@ -1,0 +1,3 @@
+✔ watch --json：第一行 hello（带启动目录的所属仓库）、首轮每会话一行、然后 synced (193.4497ms)
+✔ watch --json：空闲会话改 last.json 出新行；重写同样内容不出新行 (726.6804ms)
+✔ watch --json：进行中会话追加事件出新快照，reply 变了 (377.8933ms)
