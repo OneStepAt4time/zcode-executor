@@ -23,6 +23,7 @@
 // (sleeps are fake waits), or full schema validation of params (only the fields tests use are validated).
 //
 // Environment variables:
+//   CJK data (B): wherever this header quotes the real app's messages, they are kept verbatim
 //   ZCODE_BUILTIN_PROVIDER_CONFIG_FILE   path of the built-in provider config. Missing or file absent → print the real CLI's
 //                                        verbatim line 「无法定位 CLI ZCode Built-in Provider Config：…」 to stderr and exit(1)
 //                                        (verified.md "3.12.2 direct probe measurements" table row 1). Its content is not read
@@ -114,6 +115,7 @@
 //                                                         doctor reruns the whole chain in new processes) uses the n-th item, falling back to the default behavior once exhausted
 //   sessionCreateResult: {…}                               session/create replies with this result directly (tests a wrong result shape)
 //
+// CJK data (B): the app's messages quoted in this paragraph are verbatim
 // Off-peak turns (verified.md off-peak task probe (2026-09-27), App 3.14.1): when session/send's modelSelection.providerId
 // is account:<family>-offpeak-idle-plan — the built-in file has no such entry, no authorization was pushed, or the pushed basedOnZCodeBuiltinRevision
 // mismatches → turn.failed with payload {error:{code:'provider_not_found', message:「Provider Registry 中不存在 Provider: <id>」},
@@ -145,7 +147,7 @@ if (process.argv.includes('--version')) {
 const builtinFile = process.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE;
 if (!builtinFile || !existsSync(builtinFile)) {
   const beside = path.join(path.dirname(process.argv[1]), 'provider', 'zcode-builtin.json');
-  process.stderr.write(`无法定位 CLI ZCode Built-in Provider Config：${beside}, /config/provider/zcode-builtin.json\n`);
+  process.stderr.write(`无法定位 CLI ZCode Built-in Provider Config：${beside}, /config/provider/zcode-builtin.json\n`); // CJK data (B): the real app's line, verbatim
   process.exit(1);
 }
 
@@ -199,6 +201,7 @@ try {
     if (rule.config?.access?.apiKey) secretValues.add(rule.config.access.apiKey);
   }
 } catch {
+  // CJK data (B): the message below is the app's own, quoted verbatim
   // Missing or unreadable = empty table; by create time the request is rejected with 「Provider Registry 中不存在 Model」 (no such Model in the Provider Registry)
 }
 function redactSecretValues(text) {
@@ -600,7 +603,7 @@ function offPeakTurnError(sendParams) {
   const providerId = sendParams?.modelSelection?.providerId;
   if (!OFFPEAK_PROVIDER_RE.test(providerId ?? '')) return null;
   if (!builtinOffPeak.providerIds.has(providerId) || !state.entitledAccount.has(providerId)) {
-    return { code: 'provider_not_found', message: `Provider Registry 中不存在 Provider: ${providerId}` };
+    return { code: 'provider_not_found', message: `Provider Registry 中不存在 Provider: ${providerId}` }; // CJK data (B): the app's own message, verbatim
   }
   if (script.offPeakTurnErrors) {
     // The record file already contains this very entry before handling, so the counted entries include the current one
@@ -624,10 +627,10 @@ function startPlanTurnError(sendParams) {
   const providerId = sendParams?.modelSelection?.providerId;
   if (!START_PLAN_PROVIDER_RE.test(providerId ?? '')) return null;
   if (sendParams?.modelExecution?.requestAuth) {
-    return { code: 'provider_not_found', message: `Provider Registry 中不存在 Provider: ${providerId}` };
+    return { code: 'provider_not_found', message: `Provider Registry 中不存在 Provider: ${providerId}` }; // CJK data (B): the app's own message, verbatim
   }
   if (!builtinStartPlan.providerIds.has(providerId) || !state.entitledAccount.has(providerId)) {
-    return { code: 'provider_not_found', message: `Provider Registry 中不存在 Provider: ${providerId}` };
+    return { code: 'provider_not_found', message: `Provider Registry 中不存在 Provider: ${providerId}` }; // CJK data (B): the app's own message, verbatim
   }
   return null;
 }
@@ -689,7 +692,7 @@ function handleRequest(msg) {
       if (wanted) {
         const found = findModel(wanted);
         if (!found) {
-          respondError(id, -32603, `Provider Registry 中不存在 Model: ${wanted.providerId}/${wanted.modelId}`, { name: 'ModelProtocolError' });
+          respondError(id, -32603, `Provider Registry 中不存在 Model: ${wanted.providerId}/${wanted.modelId}`, { name: 'ModelProtocolError' }); // CJK data (B): the app's own message, verbatim
           break;
         }
         if (!wanted.options?.reasoningLevel) {
@@ -741,7 +744,7 @@ function handleRequest(msg) {
         break;
       }
       if (!findModel(params.selection)) {
-        respondError(id, -32603, `Provider Registry 中不存在 Model: ${params.selection.providerId}/${params.selection.modelId}`, { name: 'ModelProtocolError' });
+        respondError(id, -32603, `Provider Registry 中不存在 Model: ${params.selection.providerId}/${params.selection.modelId}`, { name: 'ModelProtocolError' }); // CJK data (B): the app's own message, verbatim
         break;
       }
       // T3.2: answer with the scripted replies in call order (loop the last one once exhausted); the result carries text and the
