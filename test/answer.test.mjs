@@ -246,7 +246,7 @@ test('answer：对审批用 answer → 退 2；approve 对提问 → 退 2', asy
   trackRunnerPids(question.runsDir);
   const approveOnQuestion = runBin(question.env, ['approve', question.entry.id]);
   assert.equal(approveOnQuestion.status, 2, approveOnQuestion.stderr);
-  assert.match(approveOnQuestion.stderr, /当前挂起是提问/);
+  assert.match(approveOnQuestion.stderr, /the current pending is a question/);
 });
 
 test('options 只有 allow_always 没有 allow_once → approve 退 2，deny 仍可（RULES §8）', async (t) => {
@@ -436,7 +436,7 @@ test('两次 approve：第二次（无挂起）退 2（评审 T2.5b 第 6 条）
   await waitFor(async () => (existsSync(path.join(env.runsDir, 'pending.json')) ? undefined : true));
   const second = runBin(env.env, ['approve', env.entry.id]);
   assert.equal(second.status, 2, second.stderr);
-  assert.match(second.stderr, /当前没有挂起/);
+  assert.match(second.stderr, /no pending request right now/);
 });
 
 // ---------- T2.6 补充 ----------
