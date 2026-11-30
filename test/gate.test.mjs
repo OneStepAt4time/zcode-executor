@@ -80,7 +80,7 @@ function permissionParams(cwd, overrides = {}) {
     toolCallId: 'tool_1',
     toolName: 'Write',
     input: { file_path: path.join(cwd, 'a.txt') },
-    reason: '有副作用',
+    reason: 'has side effects',
     options: [
       { optionId: 'allow_once', kind: 'allow_once', response: { decision: 'allow' } },
       { optionId: 'deny', kind: 'deny', response: { decision: 'deny' } },
@@ -634,7 +634,7 @@ test('gate: a question skips the hard rules and model review, suspends directly,
   const { gate, calls, events } = makeGate({ texts: ['Y'] });
   const p = gate.handlers.question({
     requestId: 'req_q1',
-    questions: [{ question: '用哪个名字？', multiSelect: false, options: [{ label: '甲', value: 'jia' }] }],
+    questions: [{ question: 'Which name?', multiSelect: false, options: [{ label: 'alpha', value: 'jia' }] }],
   });
   await sleep(5);
   assert.equal(calls.length, 0);
@@ -643,7 +643,7 @@ test('gate: a question skips the hard rules and model review, suspends directly,
   gate.answer({ values: ['jia'] });
   const answer = await p;
   assert.equal(answer.action, 'accept');
-  assert.deepEqual(answer.content.answers, { '用哪个名字？': '甲' });
+  assert.deepEqual(answer.content.answers, { 'Which name?': 'alpha' });
 });
 
 test('gate: a plan proposal (requestUserInput with plan_approval) skips the hard rules and the model review and suspends as kind plan', async () => {
@@ -850,13 +850,13 @@ test('an exception in the question branch → still suspends after writing the g
   const pendPromise = gate.handlers.question({
     requestId: 'req_q1',
     sessionId: 'sess_x',
-    questions: [{ question: '继续吗', options: [{ label: '继续' }] }],
+    questions: [{ question: 'continue?', options: [{ label: 'Continue' }] }],
   });
   for (let i = 0; i < 50 && !fs.existsSync(path.join(cwd, 'pending.json')); i++) await sleep(20);
   assert.equal(fs.existsSync(path.join(cwd, 'pending.json')), true); // the suspension is set up as usual
   assert.deepEqual(events.map((e) => e.stage), ['gate-error']); // the exception landed in gate-error and did not leak out
   assert.match(events[0].reason, /the event disk blew up/);
-  gate.answer({ values: ['继续'] });
+  gate.answer({ values: ['Continue'] });
   const answered = await pendPromise;
-  assert.deepEqual(answered, { action: 'accept', content: { answers: { 继续吗: '继续' } } });
+  assert.deepEqual(answered, { action: 'accept', content: { answers: { 'continue?': 'Continue' } } });
 });
