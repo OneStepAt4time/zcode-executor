@@ -258,7 +258,7 @@ test('lastMessageMarkdown: only the last message is taken, earlier messages\' te
 });
 
 test('markdownTail: within the limit returned as-is; past it the result starts with …, the cut point moves to a line start, and without a newline it does not move', () => {
-  const short = '# 标题\n\n正文两行\n第二行';
+  const short = '# Heading\n\nTwo body lines\nSecond line';
   assert.equal(markdownTail(short), short);
   assert.equal(markdownTail(short, { maxChars: short.length }), short); // exactly at the limit still counts as within
 
@@ -280,24 +280,24 @@ test('markdownTail: when the cut lands on the latter half of a surrogate pair, o
 });
 
 test('markdownTail: cutting inside a table re-attaches the header and separator rows; cutting outside the table, or with the header already kept, does not', () => {
-  const table = '前文一段\n\n| 甲 | 乙 |\n| --- | --- |\n| 一 | 二 |\n| 三 | 四 |';
+  const table = 'lead\n\n| a | b |\n| --- | --- |\n| c | d |\n| e | f |';
   // the cut lands inside the data rows: what is kept is headless tailless data rows, and the header plus separator rows are re-attached
-  // (fixture content and the fixed maxChars are tuned to each other; do not translate the fixture or the cut points shift)
-  assert.equal(markdownTail(table, { maxChars: 20 }), '…\n\n| 甲 | 乙 |\n| --- | --- |\n| 一 | 二 |\n| 三 | 四 |');
+  // (the fixture's line lengths and the fixed maxChars are tuned to each other: keep every line the same length when editing)
+  assert.equal(markdownTail(table, { maxChars: 20 }), '…\n\n| a | b |\n| --- | --- |\n| c | d |\n| e | f |');
   // the cut lands in prose after the table: the kept first line does not start with |, so nothing is re-attached
-  const outside = '前文一段\n\n| 甲 | 乙 |\n| --- | --- |\n| 一 | 二 |\n\n结尾还有很多内容撑长它';
-  assert.equal(markdownTail(outside, { maxChars: 8 }), '…\n\n有很多内容撑长它');
+  const outside = 'lead\n\n| a | b |\n| --- | --- |\n| c | d |\n\nthe table tail end';
+  assert.equal(markdownTail(outside, { maxChars: 8 }), '…\n\ntail end');
   // the cut sits exactly at the header line start: the header is already in the kept part, so it is not added twice
   assert.equal(markdownTail(table, { maxChars: table.length - 6 }), `…\n\n${table.slice(6)}`);
 });
 
 test('markdownTail: cutting inside a code block re-attaches the original fence line (with the language name); cutting outside the block does not', () => {
   // the cut-away part contains exactly one opening fence ```js (odd count) → re-attach ```js after the … to reopen the code block
-  const inCode = `引言\n\n\`\`\`js\n${'y'.repeat(40)}\n结尾`;
-  assert.equal(markdownTail(inCode, { maxChars: 10 }), '…\n\n```js\n结尾');
+  const inCode = `Intro\n\n\`\`\`js\n${'y'.repeat(40)}\nend`;
+  assert.equal(markdownTail(inCode, { maxChars: 10 }), '…\n\n```js\nend');
   // fences come in pairs (even count) → the cut point is outside the code block, nothing re-attached
-  const outCode = `引言\n\n\`\`\`js\ncode\n\`\`\`\n\n${'y'.repeat(40)}\n结尾`;
-  assert.equal(markdownTail(outCode, { maxChars: 10 }), '…\n\n结尾');
+  const outCode = `Intro\n\n\`\`\`js\ncode\n\`\`\`\n\n${'y'.repeat(40)}\nend`;
+  assert.equal(markdownTail(outCode, { maxChars: 10 }), '…\n\nend');
 });
 
 test('markdownTail: \\r\\n normalized to \\n, lone \\r too, control characters removed, tabs kept, leading and trailing whitespace trimmed', () => {
