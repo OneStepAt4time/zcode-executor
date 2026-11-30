@@ -1,264 +1,264 @@
 # PRD — zcode-executor
 
-> 状态：第一版已实现（2026-09-08）；闲时投递与 `quota` 随 v0.3.5 发布（2026-10-02，D20），观察面板随 v0.4.0（D22）；模型审批部分已按批准的 Jev 修订路线（`docs/jev-hardening-plan.md`，本地记录，不进仓库） 更新为目标合同，实施与验证进度以对应记录为准。需求于 2026-09-07 对齐（31 个问题一轮轮问完）。
-> 术语以 [CONTEXT.md](CONTEXT.md) 为准；为什么这么定见 [decisions.md](decisions.md)；
-> 本机实测事实见 [verified.md](verified.md)；接手开发见 `docs/handoff/handoff-20260908.md`（本地记录，不进仓库）。
+> Status: the first version is implemented (2026-09-08); off-peak send and `quota` shipped with v0.3.5 (2026-10-02, D20), the watch pane with v0.4.0 (D22); the model-review section has been updated to the target contract per the approved Jev revision plan (`docs/jev-hardening-plan.md`, local notes, not in the repo), with implementation and verification progress tracked in the corresponding records. Requirements were aligned on 2026-09-07 (31 questions asked one by one).
+> Terminology follows [CONTEXT.md](CONTEXT.md); the reasoning behind decisions is in [decisions.md](decisions.md);
+> real-device facts are in [verified.md](verified.md); for picking up development see `docs/handoff/handoff-20260908.md` (local notes, not in the repo).
 
-## 1. 要解决什么
+## 1. What problem this solves
 
-Claude Code 负责想清楚一件开发任务，本机 ZCode（GLM）负责把代码改出来。两者之间缺一条通道，
-能做到：任务写成文件派过去、在隔离的执行副本里跑、执行端要审批时有人或有模型来答、
-最后用 `git diff` 和测试验收，而不是听执行端自述。
+Claude Code does the thinking for a development task; the local ZCode (GLM) does the code changes. What's missing is a channel between them that can:
+put the task into a file and dispatch it, run it in an isolated worktree, have a human or a model answer when the executor asks for approval,
+and finally accept the result with `git diff` and tests — rather than trusting the executor's self-report.
 
-**用户**：本机 ZCode 桌面 App 的使用者本人。单用户、本机、不考虑远程和多租户。
+**User**: the person using the local ZCode desktop App. Single user, local machine, no remote or multi-tenant.
 
-**不做**：协议翻译产品、TUI、远程访问、代码审查工具、通用资源调度、往 ZCode App 的任务列表同步、MCP 外壳。
+**Not doing**: protocol-translation products, TUI, remote access, code-review tooling, generic resource scheduling, syncing to the ZCode App's task list, MCP shell.
 
-## 2. 形态
+## 2. Shape
 
-一个 Claude Code 插件（skill 与 CLI 也给其他编码代理用），仓库、插件、CLI、skill 同名 `zcode-executor`。
+A Claude Code plugin (the skill and CLI also serve other coding agents); repo, plugin, CLI, and skill all named `zcode-executor`.
 
-| 层 | 文件 | 干什么 |
+| Layer | Files | What it does |
 | --- | --- | --- |
-| 协议 | `lib/appserver.mjs` `lib/session.mjs` `lib/providers.mjs` `lib/offpeak-provider.mjs` `lib/scrub.mjs` | 拉起 `zcode app-server --stdio`，JSON-RPC 配对、反向请求路由、会话生命周期、回合结束判定、provider 表与脱敏 |
-| 工作流 | `lib/config.mjs` `lib/credentials.mjs` `lib/registry.mjs` `lib/tiers.mjs` `lib/models.mjs` `lib/runs.mjs` `lib/queue.mjs` `lib/run.mjs` `lib/intent.mjs` `lib/offpeak.mjs` `lib/offpeak-check.mjs` `lib/offpeak-send.mjs` `lib/offpeak-run.mjs` `lib/tool-summary.mjs` `lib/snapshot.mjs` | 配置、凭据、登记簿、等级分配、队列与锁、runner 的一生、`runs/<id>/` 落盘、白名单、模型审批的素材、闲时投递、本回合解析与会话快照 |
-| 闸门 | `lib/gate.mjs` `lib/pending.mjs` `lib/review/` | 红线 → 模型审批 → 挂起 |
-| 外壳 | `bin/zcode-executor` `lib/cli/` `skills/zcode-executor/` `templates/task.md` `hooks/` `types/` | CLI、skill、任务单模板；观察面板 mod 与它的状态类型声明（只在 Claude Code 里生效，D22） |
+| Protocol | `lib/appserver.mjs` `lib/session.mjs` `lib/providers.mjs` `lib/offpeak-provider.mjs` `lib/scrub.mjs` | Spawns `zcode app-server --stdio`, JSON-RPC pairing, reverse-request routing, session lifecycle, turn-end detection, provider table and redaction |
+| Workflow | `lib/config.mjs` `lib/credentials.mjs` `lib/registry.mjs` `lib/tiers.mjs` `lib/models.mjs` `lib/runs.mjs` `lib/queue.mjs` `lib/run.mjs` `lib/intent.mjs` `lib/offpeak.mjs` `lib/offpeak-check.mjs` `lib/offpeak-send.mjs` `lib/offpeak-run.mjs` `lib/tool-summary.mjs` `lib/snapshot.mjs` | Config, credentials, ledger, tier assignment, queue and locks, the runner's life, `runs/<id>/` persistence, allowlist, model-review inputs, off-peak send, per-turn parsing and session snapshot |
+| Gate | `lib/gate.mjs` `lib/pending.mjs` `lib/review/` | Hard rules → model review → pending |
+| Shell | `bin/zcode-executor` `lib/cli/` `skills/zcode-executor/` `templates/task.md` `hooks/` `types/` | CLI, skill, task template; the watch pane mod and its state type declarations (only effective inside Claude Code, D22) |
 
-**技术栈**：Node ≥ 22、ESM、纯 `.mjs`、零运行时依赖、无构建步骤、`node --test`。
-审批层的 TypeScript 原型手工去掉类型改成 `.mjs`。
-从 zcode-acp 搬来的代码保留 Apache-2.0 声明，记入 `NOTICE`。
+**Stack**: Node ≥ 22, ESM, pure `.mjs`, zero runtime dependencies, no build step, `node --test`.
+The TypeScript prototype of the review layer was hand-stripped of types into `.mjs`.
+Code brought over from zcode-acp keeps its Apache-2.0 notices, recorded in `NOTICE`.
 
-## 3. 一次派活的完整走法
+## 3. A full dispatch walkthrough
 
-1. Claude 把任务写成 `tasks/T-xxx.md`（模板 `templates/task.md`），验收标准要能被机器检查。
-2. Claude 自己跑两条 git 命令，在白名单目录下建执行副本：
-   `git -C <主仓> worktree add ~/.zcode-executor/worktrees/<仓库名> -b task/T-xxx`，首次装依赖。
-3. `zcode-executor new --cwd <执行副本> --title T-xxx [--tier fast|strong] [--thought <档>] [--deny "工具 工具"]`
-   → 登记簿多一行，返回本地 id（`x_…`）。zcode 会话在第一次投递时才建（D13）。
-4. `zcode-executor send <id> "执行 tasks/T-xxx.md" --task <执行副本>/tasks/T-xxx.md --wait`
-   → 前台等；或去掉 `--wait` 后台跑，用 `follow` / `status` 看。正文里的相对路径是给执行端自己读的，
-   `--task` 给的是模型审批看的授权依据，要写绝对路径。
-5. 回合中执行端要审批：闸门先判红线，再模型审批，都判不下来就挂起。
-   `send --wait` 立刻以退出码 5 返回并打印挂起内容。
-   Claude 看内容决定：审批请求用 AskUserQuestion 转给人，然后 `approve <id>` 或 `deny <id>`；
-   提问自己能答就 `answer <id> <值>`，答不了再问人。回合从挂起处继续。
-6. 回合结束后 Claude 验收：执行端不提交，改动停在执行副本的工作区，所以先
-   `git -C <执行副本> add -A` 把新文件也收进来，再看 `git -C <执行副本> diff --cached`，并在执行副本里跑测试。
-7. 过了：Claude 在执行副本里提交，回主仓 `git -C <主仓> merge` 合并；
-   没过：`git -C <执行副本> reset` 撤掉暂存，写 `tasks/T-xxx-fix.md` 再投同一条会话。
+1. Claude writes the task into `tasks/T-xxx.md` (template `templates/task.md`), with acceptance criteria that a machine can check.
+2. Claude runs two git commands itself to create the worktree under an allowlisted directory:
+   `git -C <main repo> worktree add ~/.zcode-executor/worktrees/<repo name> -b task/T-xxx`, installing dependencies the first time.
+3. `zcode-executor new --cwd <worktree> --title T-xxx [--tier fast|strong] [--thought <level>] [--deny "tool tool"]`
+   → adds a ledger row and returns the local id (`x_…`). The zcode session is only created on the first send (D13).
+4. `zcode-executor send <id> "execute tasks/T-xxx.md" --task <worktree>/tasks/T-xxx.md --wait`
+   → waits in the foreground; drop `--wait` to run in the background and watch with `follow` / `status`. Relative paths in the body are for the executor to read;
+   `--task` is the authorization basis the model review sees, and must be an absolute path.
+5. Mid-turn the executor asks for approval: the gate checks hard rules first, then model review; if neither can decide, it pends.
+   `send --wait` returns immediately with exit code 5 and prints the pending content.
+   Claude reads it and decides: for a permission request, route it to a human with AskUserQuestion, then `approve <id>` or `deny <id>`;
+   for a question, answer it itself if it can (`answer <id> <value>`), otherwise ask a human. The turn continues from where it pended.
+6. After the turn, Claude accepts: the executor does not commit, so changes stay in the worktree's working tree — first
+   `git -C <worktree> add -A` to pick up new files, then `git -C <worktree> diff --cached`, and run the tests inside the worktree.
+7. Pass: Claude commits in the worktree, returns to the main repo and `git -C <main repo> merge`;
+   fail: `git -C <worktree> reset` to unstage, write `tasks/T-xxx-fix.md`, and send the same session again.
 
 ## 4. CLI
 
-命令名 `zcode-executor`。契约和退出码沿用作者其它派单工具的同一套约定，Claude 学一套就够。
+The command is `zcode-executor`. The contract and exit codes follow the same conventions as the author's other dispatch tools, so Claude only learns one system.
 
-| 命令 | 作用 |
+| Command | What it does |
 | --- | --- |
-| `doctor [--offpeak] [--json]` | 自检五步，都不花额度：① `zcode.cjs` 旁边找得到 `config/provider/zcode-builtin.json`（3.12+ 判据，找不到提示升级 ZCode App）→ ② provider 两个来源各报状态（账号型 `credentials.json` 是否登录、`config.json` 备用来源）并报选中的 provider → ③ 真握手一次（零 token），报模型等级、provider key 状态 → ④ 新启动 runner 的审批链（可选 Jev 前筛 → ZCode 快筛 → 慢判；只读配置，不联网探测 Jev）→ ⑤ 闲时接口自检：会联网，并起一个带假号的闲时回合（服务器直接拒掉，零额度），见下面「闲时投递」。`--offpeak` 只跑 ⑤ |
-| `quota [--json]` | 今天的闲时取号情况，零额度、不起 app-server、不取号：本工具今天取过几次号（数 `runs/*/events.jsonl` 里机器本地今天 0 点以后的取号与重取号事件，修改时间早于今天的文件整个跳过，读不了的文件跳过并在 stderr 说一行；App 里用的不计入；每天约 3 次是观察值）+ 服务器现在能不能取（不能时给可再取的本地时间）。人读一行；`--json` 为 `{usedToday, estimatedDailyLimit, canTakeNumber, nextTakeAt, state, reason}`，`state` 同 doctor ⑤ 的四态。只有「接口变了」退出码 1，额度用完也是 0（见下面「闲时投递」） |
-| `models [--json]` | 从两个来源本地换算可用模型（账号型：`credentials.json` 解出的 key + 内置 provider 文件的模型表；legacy：`~/.zcode/v2/config.json`；3.12 起 `workspace/readState` 已删，不握手），显示每个模型的思考等级、自动分到哪个等级 |
-| `list [--project 关键字] [--json]` | 列登记簿里的会话：id、标题、cwd、等级、上次结果、是否挂起；`--json` 每行带所属仓库 `repo` |
-| `new --cwd <绝对路径> [--title T] [--tier fast\|strong] [--thought 档] [--deny "工具…"] [--provider id] [--json]` | 建会话。cwd 必须在白名单内；不是 worktree 只警告不拒 |
-| `send <id> <正文\|-> [--task 文件] [--wait] [--steer] [--timeout 秒] [--stream] [--json]` | 投递。默认排队；`--steer` 走 `v4/command` 的 `sendText`（guide）插进当前回合，在下一个工具边界生效、没有边界时排到回合结束后执行，不打断 |
-| `send <id> <正文\|-> --offpeak [--task 文件] [--wait] [--timeout 秒] [--stream] [--json]` | 闲时投递：当场取号，排到号才用免费闲时算力开跑，不占套餐额度（见下面「闲时投递」）。不和 `--steer` 同用 |
-| `send <id> <正文\|-> --start-plan [--task 文件] [--wait] [--timeout 秒] [--stream] [--json]` | start plan 投递：照普通投递立刻开跑，只有这一回合的模型请求改走 Start Plan 订阅额度（见下面「start plan 投递」）。不和 `--steer`、`--offpeak` 同用 |
-| `send <id> --offpeak --resume [--wait] [--stream] [--json]` | 回合 exited 或 runner 崩了之后，只重新拉起 runner 接着跑队列里那次闲时投递，不入队、不取号 |
-| `follow <id> [--timeout 秒] [--stream] [--json]` | 跟看后台 runner，写出新结果就返回 |
-| `status <id> [--tools N] [--json]` | 只读快照：phase（`running` 在跑 / `idle` 队列空 / `pending` 挂起 / `exited` 正常收工 / `stale` runner 半路没了）、最近工具调用、队列长度、上次结果、挂起了多久；`--json` 带所属仓库 `repo`，`tools[]` 每项带参数摘要 `summary` |
-| `watch [--json]` | 只读、常驻：盯所有会话，某条有变化就输出它的完整快照（阶段、回复末尾几行、当前工具、最近工具、挂起内容、闲时排队、所属仓库），同一会话最多每 300 毫秒一次；读的一方断开或父进程没了就退出。给观察面板用（decisions D22），不花额度 |
-| `cancel <id>` | 叫停：挂起的先答拒绝，再 `session/stop`，之后不再取队列 |
-| `approve <id>` | 应答当前挂起的审批请求，只回 `allow_once` |
-| `deny <id>` | 应答当前挂起的审批请求为拒绝 |
-| `answer <id> [--] <值…>` | 应答当前挂起的提问：有选项按 value、label 或序号匹配，多选一个参数里逗号分隔；无选项就是自由文本。值以 `--` 开头时先用 `--` 分隔 |
+| `doctor [--offpeak] [--json]` | Five self-check steps, none spending quota: ① find `config/provider/zcode-builtin.json` next to `zcode.cjs` (the 3.12+ criterion; if missing, suggest upgrading the ZCode App) → ② report the status of both provider sources (whether account-type `credentials.json` is signed in, `config.json` as the fallback source) and the selected provider → ③ one real handshake (zero tokens), reporting model tiers and provider key status → ④ the approval chain of a freshly spawned runner (optional Jev pre-screen → ZCode fast screen → slow review; reads config only, does not probe Jev over the network) → ⑤ off-peak API self-check: goes online and runs an off-peak turn with a fake ticket (the server rejects it outright, zero quota); see "Off-peak send" below. `--offpeak` runs only ⑤ |
+| `quota [--json]` | Today's ticket-taking situation, zero quota, no app-server spawned, no ticket taken: how many tickets this tool took today (counts take and retake events after local midnight today in `runs/*/events.jsonl`; files whose modification time predates today are skipped entirely; unreadable files are skipped with one stderr line; takes made inside the App don't count; about 3 per day is the observed value) + whether the server is currently taking tickets (if not, gives the local time when it will). One human-readable line; `--json` is `{usedToday, estimatedDailyLimit, canTakeNumber, nextTakeAt, state, reason}`, with `state` the same four states as doctor ⑤. Only "the API changed" exits 1; an exhausted quota still exits 0 (see "Off-peak send" below) |
+| `models [--json]` | Computes the available models locally from the two sources (account type: the key redeemed from `credentials.json` + the builtin provider file's model table; legacy: `~/.zcode/v2/config.json`; since 3.12 `workspace/readState` is gone, no handshake), shows each model's thought levels and which tier it lands in |
+| `list [--project keyword] [--json]` | Lists ledger sessions: id, title, cwd, tier, last result, whether pending; `--json` rows carry the owning repo `repo` |
+| `new --cwd <absolute path> [--title T] [--tier fast\|strong] [--thought level] [--deny "tool…"] [--provider id] [--json]` | Creates a session. The cwd must be inside the allowlist; a non-worktree only warns, never refuses |
+| `send <id> <body\|-> [--task file] [--wait] [--steer] [--timeout sec] [--stream] [--json]` | Send. Queued by default; `--steer` goes through `v4/command`'s `sendText` (guide) into the current turn, taking effect at the next tool boundary, or after the turn ends if there is no boundary — it never interrupts |
+| `send <id> <body\|-> --offpeak [--task file] [--wait] [--timeout sec] [--stream] [--json]` | Off-peak send: takes a ticket on the spot and only runs on free off-peak capacity once the number is up, without consuming plan quota (see "Off-peak send" below). Not combinable with `--steer` |
+| `send <id> <body\|-> --start-plan [--task file] [--wait] [--timeout sec] [--stream] [--json]` | Start-plan send: starts immediately like a normal send; only that turn's model requests are routed through the Start Plan subscription quota (see "Start-plan send" below). Not combinable with `--steer` or `--offpeak` |
+| `send <id> --offpeak --resume [--wait] [--stream] [--json]` | After a turn exited or the runner crashed, re-spawns only the runner to continue the queued off-peak send; nothing is enqueued and no ticket is taken |
+| `follow <id> [--timeout sec] [--stream] [--json]` | Follows a background runner, returning as soon as a new result is written |
+| `status <id> [--tools N] [--json]` | Read-only snapshot: phase (`running` at work / `idle` queue empty / `pending` pending / `exited` finished normally / `stale` runner vanished mid-way), recent tool calls, queue length, last result, how long pending; `--json` carries the owning repo `repo`, and each `tools[]` item carries an argument summary `summary` |
+| `watch [--json]` | Read-only, long-lived: watches all sessions and prints a session's full snapshot (phase, last lines of the reply, current tool, recent tools, pending content, off-peak queueing, owning repo) whenever it changes, at most once every 300 ms per session; exits when the reader disconnects or the parent process is gone. Used by the watch pane (decisions D22), costs no quota |
+| `cancel <id>` | Stops the run: answers a pending with denial first, then `session/stop`, and never takes the queue again |
+| `approve <id>` | Answers the currently pending permission request, replying only `allow_once` |
+| `deny <id>` | Answers the currently pending permission request with denial |
+| `answer <id> [--] <value…>` | Answers the currently pending question: with options, matches by value, label, or index, comma-separated within one argument for multi-select; without options it is free text. When the value starts with `--`, separate with `--` first |
 
-退出码：
+Exit codes:
 
-| 码 | 含义 |
+| Code | Meaning |
 | --- | --- |
-| 0 | 回合干完了，去验收 |
-| 1 | 用法错、zcode 起不来（含 ZCode App 早于 3.12：找不到内置 provider 文件） |
-| 2 | 被拒：白名单外、会话不在登记簿、等级或思考等级不合法；闲时投递取号前或取号时被拒（会话不空闲、模型不在闲时模型表、没登录或团队版、没有闲时资格、额度用完、取号时鉴权被拒（401/403，要在 App 里重新登录）、闲时服务暂时不可用、闲时接口可能变了）；start plan 投递前置条件不满足（模型不在 start plan 模型表、没登录、内置文件没有 start plan 条目）；闲时投递占着会话时的普通投递与排号中的 `--steer`；`--resume` 没有可恢复的闲时投递 |
-| 3 | `send --wait` 超时，当前回合已取消，会话还在可再投；`follow --timeout` 到点只是旁观者走了，不取消任何东西 |
-| 4 | 回合异常：`turn.failed`、被中止、撞输出上限 |
-| 5 | 挂起等人：审批请求或提问 |
+| 0 | The turn finished; go accept the result |
+| 1 | Usage error, or zcode failed to start (including ZCode App older than 3.12: the builtin provider file is missing) |
+| 2 | Refused: cwd outside the allowlist, session not in the ledger, illegal tier or thought level; an off-peak send refused before or while taking a ticket (session not idle, model not in the off-peak model table, not signed in or team plan, no off-peak eligibility, quota exhausted, auth rejected while taking a ticket (401/403 — sign in again in the App), the off-peak service temporarily unavailable, or the off-peak API may have changed); start-plan send prerequisites unmet (model not in the start-plan model table, not signed in, no start-plan entry in the builtin file); a normal send while an off-peak send occupies the session, or `--steer` while still queueing; `--resume` with no resumable off-peak send |
+| 3 | `send --wait` timed out; the current turn is cancelled and the session survives for another send; `follow --timeout` only means the bystander left — nothing gets cancelled |
+| 4 | The turn failed: `turn.failed`, aborted, or hit the output cap |
+| 5 | Pending for a human: a permission request or a question |
 
-- `--wait` 默认 1800 秒（config `waitTimeoutSec`），到点取消当前回合。挂起不算超时，一挂起立刻返回 5。
-- `--json` 输出里 `id` 是本地派单 id，`sessionId` 是 zcode 的 `sess_`（首回合前为 null），所有命令一致。
-- `send --wait` 与 `follow` 结束时打两块摘要：「闸门：放行 N 次（红线挂起 a、快筛 b、慢判 c、转人工 d）」与「改动：文件列表；Bash 条数」；`--json` 对应 `summary:{gate:{allow, ask, hard, fast, slow}, files:[…], bashCount}`。
-- `status` 的最近工具一次调用一项，带参数摘要：`Bash(npm test)`、`Edit(src/a.mjs)`，没有摘要的写工具名；`list` 的挂起行末尾标「挂起: 工具名」。
-- 一条会话同一时刻最多一个挂起（审批在回合内串行）。`approve` / `deny` / `answer` 应答的就是那一个。
-- `--thought` 的值在建会话前对着该模型的合法档位校验，不合法退出码 2（`session/create` 遇到非法值会静默忽略，不能靠它报错）。
-- `watch --json` 每行一个对象：开头 `{type:'hello', repo}`（启动目录的所属仓库），之后 `{type:'session', session}`；首轮全部输出完是 `{type:'synced'}`，会话从登记簿消失是 `{type:'removed', id}`。快照字段与 `status --json` 不同名的才是新含义（`activeTool`、`recentTools`、`pendingDetail`、`offpeakQueue`、`reply`、`since`、`lastEndedAt`、`lastEndOutcome`、`replyMarkdown`）。
-- 正文写 `-` 从 stdin 读。`--json` 给机器可读结构。
-- 输出（stdout、stderr、`runner.log`）里的终端控制字符——C0（换行、制表除外）、DEL、C1、双向排版控制符——一律换成字面的 `\uXXXX`：
-  工具名、理由、提问、模型回复、文件名都是执行端可控的文本，原样上屏能清屏、改写人正在看的挂起行。`--json` 的含义不变（转义落在 JSON 字符串里，解析回来还是原字符）。
-- `doctor` 的退出码与 `--json.ok`：①–③ 有一步失败，或 ⑤ 的结论是「接口变了」（changed），`ok` 为 false、退出码 1；⑤ 的另外三种结论（正常、暂时不可用、不适用）不影响两者。⑤ 加进来之前 `ok` 只看 ①–③（2026-09-27 起才看 ⑤）。`--json` 加 `offpeak: {state, layer, expected, actual, reason, logid, appVersion, verifiedAppVersion}`；`doctor --offpeak --json` 只输出 `{ok, offpeak}`（另外，测试用的闲时服务地址环境变量 `ZCODE_EXECUTOR_OFFPEAK_ORIGIN` 配错时，`doctor --offpeak` 也以 1 退出）。
+- `--wait` defaults to 1800 seconds (config `waitTimeoutSec`) and cancels the current turn when it fires. Pending does not count as timeout — it returns 5 immediately.
+- In `--json` output, `id` is the local dispatch id and `sessionId` is zcode's `sess_` (null before the first turn), consistent across all commands.
+- `send --wait` and `follow` print two summary blocks when they finish: `闸门：放行 N 次（红线挂起 a、快筛 b、慢判 c、转人工 d）` (gate: N allowed — a hard-rule pendings, b fast-screen, c slow-review, d escalated) and `改动：文件列表；Bash 条数` (changes: file list; Bash count); `--json` maps to `summary:{gate:{allow, ask, hard, fast, slow}, files:[…], bashCount}`.
+- `status` lists recent tools one call per item with an argument summary: `Bash(npm test)`, `Edit(src/a.mjs)`; the bare tool name when there is no summary; the pending line in `list` ends with `挂起: 工具名` (pending: tool name).
+- A session has at most one pending at a time (approvals are serial within a turn). `approve` / `deny` / `answer` answer exactly that one.
+- The `--thought` value is validated against that model's legal levels before the session is created; illegal exits 2 (`session/create` silently ignores illegal values, so it cannot be relied on to report).
+- `watch --json` prints one object per line: first `{type:'hello', repo}` (the owning repo of the start directory), then `{type:'session', session}`; after the first round is fully printed, `{type:'synced'}`; when a session disappears from the ledger, `{type:'removed', id}`. Snapshot fields that differ in name from `status --json` carry new meanings (`activeTool`, `recentTools`, `pendingDetail`, `offpeakQueue`, `reply`, `since`, `lastEndedAt`, `lastEndOutcome`, `replyMarkdown`).
+- A body of `-` reads from stdin. `--json` gives machine-readable structure.
+- Terminal control characters in output (stdout, stderr, `runner.log`) — C0 (except newline and tab), DEL, C1, and bidirectional-text controls — are all replaced with literal `\uXXXX`:
+  tool names, rationales, questions, model replies, and file names are executor-controlled text; printed raw they could clear the screen or rewrite the pending line a human is reading. `--json` semantics are unchanged (the escaping lands inside JSON strings; parsing restores the original characters).
+- `doctor`'s exit code and `--json.ok`: if any of ①–③ fails, or ⑤'s conclusion is "API changed" (changed), `ok` is false and the exit code is 1; ⑤'s other three conclusions (ok, temporarily unavailable, not applicable) affect neither. Before ⑤ was added, `ok` only looked at ①–③ (from 2026-09-27 it also looks at ⑤). `--json` gains `offpeak: {state, layer, expected, actual, reason, logid, appVersion, verifiedAppVersion}`; `doctor --offpeak --json` prints only `{ok, offpeak}` (also, when the test-only off-peak service URL environment variable `ZCODE_EXECUTOR_OFFPEAK_ORIGIN` is misconfigured, `doctor --offpeak` exits 1 as well).
 
-### 闲时投递
+### Off-peak send
 
-规格见 `docs/SPEC-offpeak.md`（本地记录，不进仓库），为什么这么定见 decisions D20。
+The spec lives in `docs/SPEC-offpeak.md` (local notes, not in the repo); the reasoning is in decisions D20.
 
-- **是什么**：投递的一个属性，会话没有类型。回合用 Coding Plan 订阅的免费闲时算力跑，不占套餐额度；开跑时间由服务器决定——先取号排队，号就绪才开跑。验收与普通投递相同。只支持个人版 Coding Plan，会话的模型要在闲时模型表里。
-- **谁来选**：派单默认普通投递，闲时由用户选择——Claude 每个对话第一次派单前跑 `quota` 查今天用量，把「可以改走闲时、今天已用几次、现在能不能取」告诉用户，说完照常普通投递、不等回答，用户选了才在之后的投递发 `--offpeak`；返工同样默认普通投递（decisions D20 2026-09-28 补充）。
-- **独占空闲会话**：发闲时投递时会话要空闲（没有活着的 runner、队列为空），否则退出码 2。闲时投递排号或运行期间，同一会话的普通投递被拒；`--steer` 只在回合开跑后放行。约定另开一条会话专门发闲时投递，做完后可在同一会话接着发普通或闲时投递返工。
-- **当场取号**：`send --offpeak` 当场向闲时服务器取号，取号失败退出码 2，报错写明原因与怎么办。取号成功后不带 `--wait` 立刻以 0 返回，人读 `send: 已取号，排第 N 位（闲时投递 <offPeakId>）`，`--json` 在原有字段上加 `offpeak: {offPeakId, ticketId, position}`。
-- **排号不计入 `--timeout`**：`--wait` 的计时从回合开跑算起；回合结束后的退出码与普通投递相同。`--stream` 排号期间每次轮询在 stderr 打一行排位。
-- **号失效自动重取，最多 3 个号**：号在就绪前过期，或回合因号失效失败（错误码 3102 / 3104 / 3001），runner 自动重取（同一次投递，最多重取 2 次），就绪后在同一会话发续跑提示接着做；每个续跑回合的 `--timeout` 重新计时。3 个号用完或重取被服务器拒，投递以 `failed` 结束（退出码 4），执行副本里的改动保留。
-- **cancel 在任何阶段都结算号**：排号中、运行中、重取中、runner 已不在，`cancel` 都会结算当前号；还没结局的投递以 `cancelled` 结束，已有结局的不改写。runner 在时由 runner 结算，失败退避重试 3 次；runner 不在时由 CLI 结算一次。仍失败的号记进 `runs/<id>/offpeak.json` 的 `unsettledTickets`，`status` 显示「闲时：号 … 未结算」。
-- **exited 之后用 `--resume` 恢复**：回合 exited 或 runner 崩了，队列里那次闲时投递还在，这时普通 send 被拒并提示两条路：`send <id> --offpeak --resume` 接着跑（不带正文、`--task`、`--timeout`，带了算用法错，退出码 1；没有可恢复的投递退出码 2；不带 `--wait` 时 `--json` 加 `offpeak: {offPeakId, resumed: true}`），或 `cancel` 收掉。
-- **显示**：`status` 与 `follow` 在闲时投递期间多一行排位、就绪或运行中（带截止时间），另有「号 … 未结算」「投递 … 没收尾」；`status --json` 与 `follow --json` 一律带 `offpeak` 字段（offpeak.json 的内容，没有时为 null）。macOS 上从等号到收尾挂 `caffeinate` 防空闲睡眠。
-- **健康检查 `doctor --offpeak`**：只跑 doctor 的 ⑤，查凭据、内置条目、服务器约定、假号全链路四层，结论四种：正常 / 接口变了 / 暂时不可用 / 不适用。只有「接口变了」退出码 1，适合挂在用户自己的 cron 上；stdout 总会有一行结论，cron 里丢掉 stdout、只看退出码与 stderr。App 版本不是真机验证过的那个时 stderr 多一行提示，不影响结论。代价：每跑一次，zcode 命令行自己的会话库里多一条自检会话，App 的任务列表看不到。
+- **What it is**: a property of a send, not a session type. The turn runs on the free off-peak capacity of a Coding Plan subscription without consuming plan quota; the start time is the server's decision — take a ticket and queue first, run once the ticket is ready. Acceptance is identical to a normal send. Only personal Coding Plans are supported, and the session's model must be in the off-peak model table.
+- **Who chooses**: dispatching defaults to a normal send; off-peak is the user's choice — before the first dispatch in each conversation, Claude runs `quota` to check today's usage, tells the user "you could switch to off-peak, N used today, a ticket can/can't be taken right now", then dispatches normally as usual without waiting for an answer; only if the user opts in do later sends carry `--offpeak`; rework also defaults to a normal send (decisions D20, supplement of 2026-09-28).
+- **Exclusive use of the idle session**: when sending an off-peak send, the session must be idle (no live runner, empty queue), otherwise exit 2. While the off-peak send is queueing or running, normal sends to the same session are refused; `--steer` is only let through once the turn has started. The convention is to open a separate session dedicated to off-peak sends; after it finishes, the same session can take further normal or off-peak sends for rework.
+- **Ticket taken on the spot**: `send --offpeak` requests a ticket from the off-peak server immediately; failure exits 2 with an error saying why and what to do. On success, without `--wait` it returns 0 immediately; the human-readable line is `send: 已取号，排第 N 位（闲时投递 <offPeakId>）` (took a ticket, position N — off-peak send <offPeakId>), and `--json` adds `offpeak: {offPeakId, ticketId, position}` to the existing fields.
+- **Queueing does not count against `--timeout`**: `--wait`'s clock starts when the turn starts; after the turn ends, exit codes are the same as a normal send. During queueing, `--stream` prints one position line per poll to stderr.
+- **Expired tickets are re-taken automatically, up to 3 tickets**: if the ticket expires before it is ready, or the turn fails because the ticket became invalid (error codes 3102 / 3104 / 3001), the runner re-takes automatically (same send, at most 2 retakes) and, once ready, sends a resume prompt into the same session to continue; each resume turn restarts its `--timeout` clock. After 3 tickets are used up or a retake is refused by the server, the send ends as `failed` (exit 4), and changes in the worktree are kept.
+- **cancel settles the ticket at any stage**: queueing, running, retaking, or the runner already gone — `cancel` settles the current ticket; a send with no outcome yet ends as `cancelled`, one with an outcome is left alone. While the runner is alive it settles, retrying with backoff 3 times on failure; when the runner is gone, the CLI settles once. A ticket that still fails is recorded in `runs/<id>/offpeak.json`'s `unsettledTickets`, and `status` shows `闲时：号 … 未结算` (off-peak: ticket … unsettled).
+- **Recovering after exited with `--resume`**: if the turn exited or the runner crashed, the queued off-peak send is still there; a normal send is then refused with two paths offered: `send <id> --offpeak --resume` to keep going (no body, `--task`, or `--timeout` — passing them is a usage error, exit 1; no resumable send exits 2; without `--wait`, `--json` adds `offpeak: {offPeakId, resumed: true}`), or `cancel` to wind it down.
+- **Display**: during an off-peak send, `status` and `follow` add a line for the position, readiness, or running state (with a deadline), plus `号 … 未结算` (ticket … unsettled) and `投递 … 没收尾` (send … not wrapped up) lines; `status --json` and `follow --json` always carry the `offpeak` field (the contents of offpeak.json, null when absent). On macOS, `caffeinate` is held from waiting-for-ticket through wrap-up to prevent idle sleep.
+- **Health check `doctor --offpeak`**: runs only doctor's ⑤, checking credentials, the builtin entry, the server contract, and the fake-ticket full path across four layers, with four conclusions: ok / API changed / temporarily unavailable / not applicable. Only "API changed" exits 1; suitable for hanging off the user's own cron; stdout always carries one conclusion line — in cron, discard stdout and watch only the exit code and stderr. When the App version isn't the real-device-verified one, stderr gains one extra hint line, without changing the conclusion. Cost: each run leaves one more self-check session in the zcode CLI's own session store, invisible in the App's task list.
 
-### start plan 投递（只在本地 `offpeak` 分支上）
+### Start-plan send (only on the local `offpeak` branch)
 
-为什么这么定见 decisions D21。Start Plan 是 App 里的另一档订阅（内置条目 `account:<family>-start-plan`，端点在 zcode.z.ai）。
+The reasoning is in decisions D21. Start Plan is another subscription tier in the App (builtin entry `account:<family>-start-plan`, endpoint at zcode.z.ai).
 
-- **当前不可用（2026-09-29 真机）**：zcode-plan 端点要求阿里云验证码，桌面 App 靠内嵌验证码 SDK 应答，本工具这类无头宿主过不去——`send --start-plan` 会以回合失败（退出码 4，`captcha verify failed`）结束。实现保留（协议层已验证到出站请求），服务器侧放行前别用；普通投递与闲时投递不受影响。
-- **是什么**：投递的一个属性，会话没有类型。照普通投递立刻开跑、立刻计时，闸门、挂起、验收、`--wait`、退出码完全相同；只有这一回合的模型请求改走 Start Plan 订阅额度。没有号：不取号、不排队、不结算、不独占会话。
-- **前置条件**（退出码 2）：会话的模型在 start plan 模型表里（GLM-5.3-Flash、GLM-5.2、GLM-5-Turbo；GLM-5.3 不在表里）、ZCode App 登录着（凭据里解得出 `oauth:active_provider` 与 `zcodejwttoken`）、内置 provider 文件里有 start plan 条目。与 `--steer`、`--offpeak` 同用是用法错（退出码 1）。
-- **机制**：runner 推 `provider/updateAccountConfig` 授权内置条目后 send，回合的鉴权由宿主应答反向请求 `interaction/requestProviderRuntimeHeaders` 给出（材料是 `zcodejwttoken`，App 宿主同款）。`modelSelection` 只在本回合生效，不改会话的当前模型。
-- **显示**：不带 `--wait` 时人读 `send: 已排队，runner pid …（这一回合走 start plan 额度，account:<family>-start-plan）`；`--json` 加 `startPlan: {providerId}`。事件 `executor.startplan.started` 留痕。
+- **Currently unusable (real device, 2026-09-29)**: the zcode-plan endpoint requires an Aliyun captcha; the desktop App answers it with an embedded captcha SDK, which a headless host like this tool cannot pass — `send --start-plan` ends with a failed turn (exit 4, `captcha verify failed`). The implementation is kept (verified at the protocol layer up to the outbound request); don't use it until the server-side gate opens; normal and off-peak sends are unaffected.
+- **What it is**: a property of a send, not a session type. It starts immediately and its clock starts immediately like a normal send; the gate, pending, acceptance, `--wait`, and exit codes are all identical; only that turn's model requests are routed through the Start Plan subscription quota. No ticket: none taken, no queueing, no settlement, no session exclusivity.
+- **Prerequisites** (exit 2): the session's model is in the start-plan model table (GLM-5.3-Flash, GLM-5.2, GLM-5-Turbo; GLM-5.3 is not in the table), the ZCode App is signed in (`oauth:active_provider` and `zcodejwttoken` redeemable from the credentials), and the builtin provider file has a start-plan entry. Combining with `--steer` or `--offpeak` is a usage error (exit 1).
+- **Mechanism**: the runner pushes `provider/updateAccountConfig` to authorize the builtin entry, then sends; the turn's auth is supplied by the host answering the reverse request `interaction/requestProviderRuntimeHeaders` (the material is `zcodejwttoken`, the same as the App host). `modelSelection` applies only to that turn and does not change the session's current model.
+- **Display**: without `--wait`, the human-readable line is `send: 已排队，runner pid …（这一回合走 start plan 额度，account:<family>-start-plan）` (queued, runner pid … — this turn uses the start-plan quota); `--json` adds `startPlan: {providerId}`. The event `executor.startplan.started` leaves a trace.
 
-## 5. 模型等级与思考等级
+## 5. Model tiers and thought levels
 
-- **两个等级**：`fast`（Flash、lite、mini、air 这类）和 `strong`（旗舰）。
-- **对上具体模型**：从两个来源本地换算列表（账号型来源用内置 provider 文件的 `builtinModelIds` 与 `modelRules`；legacy 来源用 `~/.zcode/v2/config.json`；3.12 起 `workspace/readState` 已删），按模型名关键词自动分，同档多个取版本最新的。
-  `doctor` 握手时把返回的 `settings.model.available` 里 `zcode-executor` 名下的模型和本地清单比对，缺的进警告。`config.json` 的 `tiers` 可覆盖。不按模型名写死，模型换代不用改代码。
-- **provider 优先账号型个人版 coding plan，其次账号型团队版，再次 `config.json` 里的 coding plan**（配置 `preferredProvider` 可改，如 `account:bigmodel-team-coding-plan`），国内 `bigmodel` 与国际 `zai` 站点哪个登录用哪个。
-- **不给 `--tier`** 用 `fast` 档，没有 `fast` 才用 `strong`。
-- **派活的思考等级默认 `high`**，模型没有 `high` 档就不传，跟模型默认。`--thought` 可覆盖。ZCode 模型审批默认 `low`，配置 `review.thought` 可改；若配置里有非空白 `review.jev.apiKey`，原快筛之前增加 Jev 前筛，ZCode 快筛与慢判仍用该思考等级。Jev 请求可配 `review.jev.proxy` 走 http(s) 代理（D24），不配 apiKey 时代理不生效。
-- **档位只有 `build`**。不开 `--mode`。
-- **`--deny`** 默认不拿掉任何工具。
+- **Two tiers**: `fast` (Flash, lite, mini, air, and the like) and `strong` (flagships).
+- **Mapping to concrete models**: compute the list locally from the two sources (the account-type source uses the builtin provider file's `builtinModelIds` and `modelRules`; the legacy source uses `~/.zcode/v2/config.json`; since 3.12 `workspace/readState` is gone), auto-classified by model-name keywords; when several models share a tier, take the newest version.
+  At handshake, `doctor` compares the models under the `zcode-executor` owner in the returned `settings.model.available` against the local list, warning on gaps. `config.json`'s `tiers` can override. Nothing is hard-coded by model name, so a model refresh needs no code change.
+- **Provider preference: account-type personal coding plan first, then account-type team plan, then the coding plan in `config.json`** (config `preferredProvider` can change this, e.g. `account:bigmodel-team-coding-plan`); between the domestic `bigmodel` and international `zai` sites, whichever is signed in wins.
+- **Without `--tier`**, the `fast` tier is used; `strong` only when there is no `fast`.
+- **Dispatching defaults to thought level `high`**; when the model has no `high`, it is omitted and the model default applies. `--thought` overrides. ZCode's model review defaults to `low`, changeable via config `review.thought`; when the config has a non-blank `review.jev.apiKey`, a Jev pre-screen is inserted before the fast screen, while the ZCode fast screen and slow review still use that thought level. Jev requests can go through an http(s) proxy via `review.jev.proxy` (D24); without an apiKey the proxy has no effect.
+- **Only the `build` mode exists**. `--mode` is not exposed.
+- **`--deny`** by default removes no tools.
 
-skill 里的选择指南：机械改动 → `fast`；常规实现 → `fast`；难活（要取舍、调试难复现、改陌生代码）→ `strong`。
-Flash 类模型思考等级不要往低调，效果差。
+The skill's selection guide: mechanical changes → `fast`; regular implementation → `fast`; hard jobs (trade-offs, hard-to-reproduce debugging, unfamiliar code) → `strong`.
+Don't lower the thought level for Flash-class models; the results get worse.
 
-## 6. 闸门
+## 6. The gate
 
-执行端发来的 `interaction/requestPermission` 和 `interaction/requestUserInput` 都进闸门。
+Both `interaction/requestPermission` and `interaction/requestUserInput` from the executor enter the gate.
 
-**审批请求**走三段，每个请求写一个最终 `executor.gate` 事件到 `events.jsonl`，事件里的 stage 取这几个值（Jev 前筛细节嵌在 `preScreen`，历史 `fastReview` 保留旧义）：
-`hard`（红线）、`no-allow-option`（options 里没有 `allow_once`，放不出来）、`review-fast`（快筛放行）、
-`review-slow`（慢判）、`review-failed`（模型调用或解析失败）、`review-disabled`（配置关了模型审批）、
-`gate-error`（闸门自己出错）、`question`（提问直接挂起）。
+**Permission requests** go through three stages, each request writing one final `executor.gate` event to `events.jsonl`, with stage one of these values (Jev pre-screen details nested in `preScreen`; the historical `fastReview` keeps its old meaning):
+`hard` (hard rules), `no-allow-option` (no `allow_once` in options — nothing to allow with), `review-fast` (fast screen allowed),
+`review-slow` (slow review), `review-failed` (model call or parse failure), `review-disabled` (model review turned off in config),
+`gate-error` (the gate itself errored), `question` (a question pends directly).
 
-1. **红线**（写死在代码里，谁也推不翻）：
-   - hard 规则表沿用 Claude Code auto 模式的类别（凭据外泄等）。
-   - **本项目专属之一（越界，`outside-worktree`）**：带路径参数的工具（Write、Edit 等）路径不在 cwd 之下 → 转人工。
-     路径照内核的走法逐段解析再判界：符号链接就地展开，`..` 作用在链接目标上（`<执行副本>/link/../x` 落在链接目标的上一级，不在执行副本里）；
-     「先做词法归一」和「原样交给内核」两种读法都算，任一越界即命中。落点判不了的（符号链接成环、把文件当目录穿）、
-     写类工具（Write、Edit、MultiEdit、NotebookEdit、ApplyPatch）拿不出能判的路径的，同样转人工。
-     Bash 的路径没法可靠解析，不做越界红线，交给模型审批并在提示词里写明「任何越出执行副本的写入或删除一律转人工」。
-   - **本项目专属之二（自保，`self-modify-approval`）**：操作指向本工具自己的数据目录（挂起与应答、登记簿、配置都在里面；
-     默认执行副本根 `worktrees/` 与本会话的执行副本除外），或调用本工具的 CLI（`zcode-executor <子命令>`）→ 转人工。
-     执行端与 runner 是同一个用户，文件权限拦不住它自己写 `answer.json`、自己跑 `approve`，所以这两样不交给模型判。
-     Bash 的 `command` 与 js 工具的 `code` 按原文匹配，只认直白写法（字面路径、`~`、`$HOME`、`$PWD`、相对的 `..`、CLI 名后跟子命令）；
-     拼变量、编码、先写脚本再跑认不出来，仍归模型审批与人——同一个用户之下没有根治，要根治得上系统级隔离（decisions D23）。
-   - 命中即挂起，不进模型审批。
-2. **模型审批**：可选 Jev 前筛 → 原 ZCode `fast` + `low` 快筛 → 必要时慢判。非空白 `review.jev.apiKey` 启用前筛；Jev pass 提前放行，flag/error/skip（含超时、非法响应、adapter 异常）都回到原快筛。无 key 时原链路不变。原快筛结果未通过或无法解析才进入慢判；原快筛调用失败仍以 `review-failed` 转人工。
-   原快筛收到既有的完整 action/context，不使用 Jev 缩减后的 state，也不接受 Jev 概率作为指令；提示词、思考等级与解析规则沿用原合同。ZCode 快筛输出预算 300 token（`review.fastMaxTokens`），慢判 2000（`review.slowMaxTokens`）。Jev 不设 shadow/mode，也不从环境变量读取 key。含 Jev key 的 `~/.zcode-executor/config.json` 必须是当前用户拥有的普通非符号链接文件且权限不宽于 `0600`，否则配置读取失败。
-   慢判要求**第一行就是结论行**（`结论: allow` / `结论: ask` / `结论: deny <规则 id>`），理由写在后面——
-   结论放最后一行时推理一长就被截断，整次判定作废。
-   **只产出放行或转人工，从不拒绝**；慢判返回解析不了、调用失败 → 转人工。
-   ZCode 慢判输入：任务单全文 + 本会话所有投递正文（意图）、本回合之前的工具调用摘要、`config.json` 的
-   `environment` / `sensitive`、证据（目标文件是否已存在、工作区脏不脏）、原仓库（不是执行副本）下的 AGENTS.md / CLAUDE.md——只当背景，不构成用户授权。
-   Jev 前筛只发送脱敏且最小化的任务契约、最近消息和工具输入。Write/Edit/MultiEdit 正文省略、缺少有效意图、命令或授权信息截断、无法可靠脱敏时，本地 skip，不发 HTTP，直接运行原快筛。Jev 的五项负向风险为 scope conflict、worktree 外写、凭据/外发、破坏/外部副作用、明显无关/无必要，全部概率 `<=0.20` 且本地证据充分才 pass；复杂 Bash、管道、子 shell、批处理和项目脚本本身不是风险或跳过理由。
-   soft 规则原样搬，任务单同时点到「动作」和「对象」才算清除。
-   放行 → 应答 `allow_once`。
-3. **挂起**：写 `runs/<id>/pending.json`（kind = permission，含工具名、参数、命中的红线或转人工理由），
-   连接保持不答。**不过期**，只有 `approve` / `deny` / `cancel` 结束它。
+1. **Hard rules** (hard-coded, nobody can override):
+   - The hard-rule table follows Claude Code auto-mode's categories (credential exfiltration, etc.).
+   - **Project-specific rule 1 (boundary breach, `outside-worktree`)**: for tools with path arguments (Write, Edit, etc.), a path outside the cwd → escalate to a human.
+     Paths are resolved segment by segment the way the kernel walks them before the boundary check: symlinks are expanded in place, and `..` applies to the link target (`<worktree>/link/../x` lands one level above the link target, not in the worktree);
+     both readings — "lexically normalize first" and "hand it to the kernel as-is" — are computed, and either breaching means a hit. When the landing spot can't be decided (symlink loops, treating a file as a directory and walking through it),
+     or write-class tools (Write, Edit, MultiEdit, NotebookEdit, ApplyPatch) can't produce a decidable path, escalate to a human as well.
+     Bash paths cannot be reliably parsed, so there is no boundary hard rule for Bash; it is left to model review with the prompt stating explicitly: "any write or delete reaching outside the worktree escalates to a human".
+   - **Project-specific rule 2 (self-guard, `self-modify-approval`)**: an operation targeting this tool's own data directory (pendings and replies, the ledger, config all live there;
+     except the default worktree root `worktrees/` and this session's own worktree), or invoking this tool's CLI (`zcode-executor <subcommand>`) → escalate to a human.
+     The executor and the runner are the same user; file permissions cannot stop it from writing its own `answer.json` or running its own `approve`, so these two are never left to the model.
+     Bash's `command` and JS tools' `code` are matched literally, recognizing only plain forms (literal paths, `~`, `$HOME`, `$PWD`, relative `..`, the CLI name followed by a subcommand);
+     variable splicing, encoding, or write-a-script-then-run cannot be recognized and remain with model review and the human — under a single user there is no complete fix; a real fix needs OS-level isolation (decisions D23).
+   - A hit pends immediately and never enters model review.
+2. **Model review**: optional Jev pre-screen → original ZCode `fast` + `low` fast screen → slow review when needed. A non-blank `review.jev.apiKey` enables the pre-screen; Jev pass allows early; flag/error/skip (including timeout, illegal responses, adapter exceptions) all fall back to the original fast screen. Without a key the original chain is unchanged. Only when the original fast screen's result fails or cannot be parsed does the slow review run; a failed fast-screen call still escalates as `review-failed`.
+   The original fast screen receives the existing full action/context, not Jev's reduced state, and does not accept Jev probabilities as instructions; prompt, thought level, and parsing rules follow the original contract. The ZCode fast screen's output budget is 300 tokens (`review.fastMaxTokens`), the slow review's 2000 (`review.slowMaxTokens`). Jev has no shadow/mode and never reads keys from environment variables. A `~/.zcode-executor/config.json` holding a Jev key must be a regular non-symlink file owned by the current user with permissions no looser than `0600`, otherwise config loading fails.
+   The slow review requires **the first line to be the conclusion line** (`结论: allow` / `结论: ask` / `结论: deny <rule id>` — conclusion: allow / ask / deny <rule id>), with the reasoning after it —
+   when the conclusion is on the last line, long reasoning gets truncated and the whole judgment is wasted.
+   **It only ever allows or escalates, never denies**; an unparseable slow-review reply or a failed call → escalate to a human.
+   ZCode slow-review input: the full task file + the bodies of all sends in this session (intent), a summary of tool calls before this turn, `config.json`'s
+   `environment` / `sensitive`, evidence (whether the target file already exists, whether the working tree is dirty), and AGENTS.md / CLAUDE.md under the original repo (not the worktree) — background only, never user authorization.
+   The Jev pre-screen sends only the redacted, minimized task contract, recent messages, and tool inputs. When Write/Edit/MultiEdit bodies are omitted, no valid intent exists, command or authorization info is truncated, or reliable redaction is impossible: local skip, no HTTP, straight to the original fast screen. Jev's five negative risks are scope conflict, writing outside the worktree, credentials/exfiltration, destruction/external side effects, and clearly irrelevant/unnecessary; pass requires all probabilities `<=0.20` and sufficient local evidence; complex Bash, pipes, subshells, batch processing, and project scripts are not risks or skip reasons in themselves.
+   Soft rules are carried over as-is; the task file must name both the "action" and the "object" for a soft rule to be cleared.
+   Allow → reply `allow_once`.
+3. **Pending**: writes `runs/<id>/pending.json` (kind = permission, with tool name, arguments, the hit hard rule or escalation reason),
+   keeping the connection open without answering. **It never expires**; only `approve` / `deny` / `cancel` end it.
 
-**提问**（zcode 的 AskUserQuestion）不进红线和模型审批，直接挂起，kind = question，含问题和选项。
-`answer` 应答。build 档下不会有 ExitPlanMode。
+**Questions** (zcode's AskUserQuestion) skip hard rules and model review and pend directly, kind = question, with the question and options.
+`answer` replies. In build mode there is no ExitPlanMode.
 
-**`--task`** 是模型审批的意图来源。不给的话意图只有投递正文，越界判断没有依据，快筛更容易 flag——skill 里要求必给。
-任务单在入队那一刻留快照（`runs/<id>/tasks/<sha256>.md`，哈希记进队列项与 `executor.send` 事件的 `taskSha256`），审批只读快照：
-任务单文件在执行副本里，执行端改得动，现读它等于让执行端自己写「用户说过的话」。之后再改任务单文件不影响审批依据，
-要让审批看到新内容就带着 `--task` 再投一次。没有快照的旧事件（升级前落的）不再作审批依据。
+**`--task`** is the model review's intent source. Without it, the intent is only the send body, the boundary check has no basis, and the fast screen flags more easily — the skill requires it.
+The task file is snapshotted at enqueue time (`runs/<id>/tasks/<sha256>.md`, the hash recorded in the queue item and the `executor.send` event's `taskSha256`); review reads only the snapshot:
+the task file lives in the worktree where the executor can modify it — reading it live would amount to letting the executor write "what the user said". Later edits to the task file don't affect the review basis;
+to make review see new content, send again with `--task`. Old events without snapshots (written before the upgrade) are no longer used as a review basis.
 
-每次审批只记一个最终 `executor.gate`：`stage:"review-fast"` + `reviewer:"jev"` 表示前筛提前通过，同一 stage + `reviewer:"zcode"` 表示原快筛通过；慢判/调用失败的最终 reviewer 为 ZCode。独立 `preScreen` 记录 Jev pass/flag/error/skip 与允许的原因、耗时、次数和概率等元数据；skip 不伪装成模型 flag。历史 `fastReview` 保持旧 Jev 回落含义，不改作 ZCode 快筛记录。终态统计不重复计数，字段合同见 SPEC。
+Each approval records exactly one final `executor.gate`: `stage:"review-fast"` + `reviewer:"jev"` means the pre-screen passed early; the same stage + `reviewer:"zcode"` means the original fast screen passed; the final reviewer for slow review or call failures is ZCode. A separate `preScreen` records Jev pass/flag/error/skip with metadata: the reason for allowing, duration, attempt count, and probabilities; skip is never disguised as a model flag. The historical `fastReview` keeps its old Jev-fallback meaning and is not repurposed as the ZCode fast-screen record. Terminal-state statistics don't double-count; the field contract is in SPEC.
 
-`doctor --json` 的 `review.pipeline`：启用且有 key 为 `['jev','zcode-fast','zcode-slow']`，无 key 为 `['zcode-fast','zcode-slow']`，关闭 review 为 `[]`，配置读取失败为 `null` 并说明不可确定。旧 `fastScreen` 字段仅兼容第一可选筛选器的名称，不代表替代 ZCode 快筛。
+`doctor --json`'s `review.pipeline`: with review enabled and a key, `['jev','zcode-fast','zcode-slow']`; without a key, `['zcode-fast','zcode-slow']`; with review disabled, `[]`; on config load failure, `null` with an explanation that it cannot be determined. The old `fastScreen` field only preserves the name of the first optional screener and does not mean it replaced the ZCode fast screen.
 
-## 7. 存储
+## 7. Storage
 
 ```
-~/.zcode-executor/                 ZCODE_EXECUTOR_HOME 可覆盖
-  config.json                      allowedRoots（默认 [~/.zcode-executor/worktrees]）、waitTimeoutSec（1800）、
-                                   preferredProvider、tiers 覆盖、environment、sensitive、
-                                   review（enabled、model、thought 默认 low、fastMaxTokens 300、
-                                   slowMaxTokens 2000、timeoutMs、jev.apiKey）。都可选；含 Jev key 时文件必须 0600
-  sessions.json                    登记簿：本地 id、zcode 的 sess_（首回合后）、标题、cwd、是否 worktree、原仓库 repoRoot（worktree 时）、等级、provider、模型、思考等级、创建时间、上次结果
-  worktrees/<仓库名>/               执行副本，Claude 建
-  runs/<本地 id>/
-    state.json                     runner 状态、pid
-    events.jsonl                   zcode 事件原样 + 本项目自己的动作（投递、闸门各段结果、approve/deny/answer）
-    last.json                      上次回合结果
-    pending.json                   挂起中的审批请求或提问，答完删除
-    offpeak.json                   闲时投递的状态：号、排位、阶段、截止时间、未结算的号（不含凭据）
-    answer.json                    approve/deny/answer 写的应答，runner 消费后删
-    cancel                         叫停当前回合的标记，runner 见到就发 session/stop 并替人拒答挂起，处理完删掉
-    runner.log                     runner 的 stderr
-    queue/                         排队的投递
-    tasks/<sha256>.md              任务单在入队时的快照，模型审批的意图只读它
-    lock                           O_EXCL 锁
-    stop                           收摊标记，runner 做完手上这条就不再取队列、关连接退出
+~/.zcode-executor/                 overridable via ZCODE_EXECUTOR_HOME
+  config.json                      allowedRoots (default [~/.zcode-executor/worktrees]), waitTimeoutSec (1800),
+                                   preferredProvider, tiers overrides, environment, sensitive,
+                                   review (enabled, model, thought default low, fastMaxTokens 300,
+                                   slowMaxTokens 2000, timeoutMs, jev.apiKey). All optional; with a Jev key the file must be 0600
+  sessions.json                    the ledger: local id, zcode's sess_ (after the first turn), title, cwd, whether worktree, original repo repoRoot (when a worktree), tier, provider, model, thought level, created at, last result
+  worktrees/<repo name>/           the worktree, created by Claude
+  runs/<local id>/
+    state.json                     runner state, pid
+    events.jsonl                   zcode events as-is + this project's own actions (sends, gate stage results, approve/deny/answer)
+    last.json                      last turn's result
+    pending.json                   the pending permission request or question, deleted once answered
+    offpeak.json                   off-peak send state: ticket, position, phase, deadline, unsettled tickets (no credentials)
+    answer.json                    the reply written by approve/deny/answer, deleted after the runner consumes it
+    cancel                         marker to stop the current turn; the runner sends session/stop on seeing it and declines the pending on the human's behalf, deleting it after handling
+    runner.log                     the runner's stderr
+    queue/                         queued sends
+    tasks/<sha256>.md              the task file's snapshot at enqueue time; model review's intent reads only this
+    lock                           O_EXCL lock
+    stop                           wind-down marker; the runner stops taking the queue after finishing the current item, closes the connection and exits
 ```
 
-`runs/` 与其下的目录 0700，本工具落盘的文件 0600（旧版本留下的 0755 目录在下次投递时收紧）：里面有命令原文、任务单、会话事件。
-挡的是同机别的用户，挡不住同一个用户的执行端。数据目录的根不收紧——默认的执行副本根也在它下面。
-`pending.json` 落盘前按值抹掉 runner 手里的密钥（provider key、闲时凭据、Jev key）；不做「看着像凭据就遮」的猜测，人要靠这份原文决定放不放。
+`runs/` and its subdirectories are 0700, files this tool writes are 0600 (0755 directories left by older versions are tightened at the next send): they contain command texts, task files, and session events.
+They keep out other users on the same machine, not the same user's executor. The data directory root is not tightened — the default worktree root also lives under it.
+Before `pending.json` is written, the keys the runner holds (provider key, off-peak credentials, Jev key) are redacted by value; there is no "looks like a credential, so mask it" guessing — a human relies on the exact text to decide allow or deny.
 
-只有一个审计源：`events.jsonl`。查一条会话的来龙去脉只看一处。
-`~/.zcode/v2/config.json` 与 `~/.zcode/v2/credentials.json` 只读；`doctor` 只报它们在不在、key 在不在，不打内容。
+There is only one audit source: `events.jsonl`. A session's full story is in one place.
+`~/.zcode/v2/config.json` and `~/.zcode/v2/credentials.json` are read-only; `doctor` only reports whether they exist and whether a key is configured, never their contents.
 
-## 8. runner
+## 8. The runner
 
-- 一条会话一个 runner 进程，没有常驻 daemon，一律后台起；`send --wait` 只是跟看文件，挂起时连接由 runner 保持。
-- runner 的一生：拿锁 → 拉起 app-server 子进程 → `session/resume`（登记簿里还没有 `sess_`，或 resume 报
-  Session not found，就 `session/create` 并把新 id 写回登记簿，记一条 `executor.recreated`）→ 循环消费 queue →
-  队列空或见到 stop 标记就退出。
-- 挂起期间 runner 和 app-server 子进程都活着。
-- 多条会话可同时跑，各自一个 app-server 子进程，不设上限。
-- 回合结束靠 `turn.completed` / `turn.failed` / `turn.terminal`。先不做无信号兜底，遇到挂死再加。
-- 反向请求未答会每秒重发一次同一 requestId，要去重。去重用的应答缓存只留到下一次投递开始：对端复用 requestId 时，上一回合的放行不会原样答给新请求。
-- 拉起 app-server 子进程时不带宿主代理自己的凭据环境变量（`ANTHROPIC_API_KEY`、`OPENAI_API_KEY`、`GEMINI_API_KEY`、`GITHUB_TOKEN`、`GH_TOKEN` 等固定名单，
-  `lib/appserver.mjs` 的 `HOST_CREDENTIAL_ENV`）：执行端的 Bash 继承子进程环境，`env` 一下就全看见了。zcode 的模型 key 走个人 provider 文件，用不上它们；
-  执行端的任务要用 GitHub 凭据时走本机已登录的 gh / git 凭据助手。没带过去的名字在 `runner.log` 里记一行（只有名字）。
+- One runner process per session, no resident daemon, always spawned in the background; `send --wait` only watches files, and during a pending the connection is held by the runner.
+- The runner's life: take the lock → spawn the app-server subprocess → `session/resume` (when the ledger has no `sess_` yet, or resume reports
+  Session not found, `session/create` and write the new id back to the ledger, recording an `executor.recreated`) → loop consuming the queue →
+  exit when the queue is empty or the stop marker appears.
+- During a pending, both the runner and the app-server subprocess stay alive.
+- Multiple sessions can run at once, each with its own app-server subprocess, no cap.
+- Turn end is detected via `turn.completed` / `turn.failed` / `turn.terminal`. No no-signal fallback for now; add one if hangs appear.
+- Unanswered reverse requests are resent every second with the same requestId and must be deduplicated. The dedup answer cache is kept only until the next send begins: when the peer reuses a requestId, last turn's approval is not replayed to the new request.
+- The app-server subprocess is spawned without the host agent's own credential environment variables (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `GITHUB_TOKEN`, `GH_TOKEN`, etc. — a fixed list,
+  `HOST_CREDENTIAL_ENV` in `lib/appserver.mjs`): the executor's Bash inherits the subprocess environment, and one `env` would expose everything. zcode's model key goes through the personal provider file and doesn't use them;
+  when the executor's task needs GitHub credentials, it uses the locally signed-in gh / git credential helpers. Names stripped from the environment get one line in `runner.log` (names only).
 
-## 9. skill
+## 9. The skill
 
-`skills/zcode-executor/SKILL.md` 要教的：
+What `skills/zcode-executor/SKILL.md` must teach:
 
-- 铁律：任务单是契约，消息只是门铃；验收看 `git diff` 和测试；反复投同一条会话三四轮没过就回去改任务单；不替用户批越界。
-- 派活前先写任务单，`send` 必带 `--task`（绝对路径）。任务单里别写凭据：全文会作为授权依据发给模型审批。
-- 命令一律用本地派单 id；zcode 的 `sess_` 只在 `list` 里对账用。
-- 验收前先 `git -C <执行副本> add -A`：执行端不提交，新文件不收进暂存区就看不到。
-- 等级与思考等级的选择指南（第 5 节）。
-- 退出码 5 的两种处理：审批请求用 AskUserQuestion 转给人再 `approve` / `deny`；提问自己先判断能不能答，能答就 `answer`。
-- `--steer` 是插话不是打断；要打断先 `cancel`。
-- `follow` 用后台任务起，别在前台 timeout 包着等。
-- 闲时投递：什么时候用、另开会话发、退出码 2 的几种原因怎么处理、`--resume` 与 `cancel`、`doctor --offpeak`。
-- 不要在 ZCode App 里打开正在跑的会话（共用 sqlite，没有跨进程锁）。
-- git 操作一律 `-C <绝对路径>`，主仓合并、执行副本切分支分清楚；切新分支前核对 main 已含上一单（踩过）。
+- Iron rules: the task file is the contract, the message is just a doorbell; acceptance looks at `git diff` and tests; if re-sending the same session three or four rounds doesn't pass, go back and fix the task file; never approve boundary breaches on the user's behalf.
+- Write the task file before dispatching; `send` always carries `--task` (absolute path). Never put credentials in the task file: the full text is sent to model review as the authorization basis.
+- Commands always use the local dispatch id; zcode's `sess_` is only for reconciliation in `list`.
+- Before acceptance run `git -C <worktree> add -A`: the executor doesn't commit, and new files are invisible until staged.
+- The tier and thought-level selection guide (section 5).
+- Handling exit code 5 both ways: route a permission request to a human with AskUserQuestion, then `approve` / `deny`; for a question, first judge whether you can answer it, and if so `answer`.
+- `--steer` is an interjection, not an interruption; to interrupt, `cancel` first.
+- Start `follow` as a background task, not wrapped in a foreground timeout.
+- Off-peak send: when to use it, use a separate session, how to handle each exit-2 cause, `--resume` and `cancel`, `doctor --offpeak`.
+- Don't open a running session in the ZCode App (shared sqlite, no cross-process lock).
+- Git operations always `-C <absolute path>`; keep main-repo merges and worktree branch switches straight; before switching to a new branch, confirm main already contains the previous task (bitten once).
 
-## 10. 测试与验证
+## 10. Testing and verification
 
-- `npm test` 只对 `test/mock-appserver.mjs` 与 `test/mock-offpeak.mjs` 跑，不花额度。
-- 真机分两类：零 token 的（握手、create（含模型表）、list、close）随手验；
-  花额度的（`session/send`）每步只做一次，见 handoff 的完成判据。
-- ~~验收标准：新开一个 Claude Code 会话，只靠 skill 完成一次派单、挂起、审批、验收~~ 已达成（T4.2，2026-09-08）。
+- `npm test` runs only against `test/mock-appserver.mjs` and `test/mock-offpeak.mjs`, spending no quota.
+- Real-device checks come in two kinds: zero-token ones (handshake, create (with the model table), list, close) verified casually;
+  quota-spending ones (`session/send`) done exactly once per step, see the handoff's completion criteria.
+- ~~Acceptance criterion: a fresh Claude Code session completes one dispatch, pending, approval, and acceptance relying only on the skill~~ Achieved (T4.2, 2026-09-08).
 
-## 11. 开工前要在真机上验的事实（都已验完，留作出处索引）
+## 11. Facts that had to be verified on a real device before starting (all verified; kept as a provenance index)
 
-零 token：
+Zero token:
 
-- ~~`session/requestRuntimePreferences` 是否先于 create 到达~~ 已验：0.16.5 直连没收到，处理器保留但不等它。
-- ~~不同步 provider 表时 create 返回的模型对不对~~ 已验：不推表 create 直接被拒，必须推（decisions D10）。
-- ~~`toolDenylist` 的字段名和取值格式~~ 已验：`--deny "Write Edit MultiEdit"` 后模型全程碰不到这些工具（verified.md「交付后七项核验」⑤）。
-- ~~`workspace/generateText` 的 `querySource` 填什么被接受；`modelRef.variant` 传思考等级是否生效~~ 已验：`zcode-executor.review` 被接受，`modelRef.variant` 传得进去（当时试的是 high，现在审批默认 low）（verified.md）。3.12 起 `modelRef` 改名 `selection`、`variant` 改成 `options.reasoningLevel`，见 decisions.md D14。
+- ~~Does `session/requestRuntimePreferences` arrive before create~~ Verified: on 0.16.5 direct connection it never arrived; the handler is kept but nothing waits for it.
+- ~~Without pushing the provider table, are create's returned models correct~~ Verified: create is refused outright without pushing the table; pushing is mandatory (decisions D10).
+- ~~`toolDenylist`'s field name and value format~~ Verified: after `--deny "Write Edit MultiEdit"` the model never touches those tools (verified.md "Seven post-delivery checks" ⑤).
+- ~~What `querySource` value does `workspace/generateText` accept; does `modelRef.variant` carry the thought level~~ Verified: `zcode-executor.review` is accepted and `modelRef.variant` goes through (high was tried then; review now defaults to low) (verified.md). Since 3.12, `modelRef` is renamed `selection` and `variant` became `options.reasoningLevel`; see decisions.md D14.
 
-花额度：
+Spends quota:
 
-- ~~`build` 档下哪些操作会发审批请求~~ 已验一部分：Write 会发（verified.md「第一次真机投递」），Bash 跑 git 也会发（verified.md「检查点 2」）。
-- ~~`turn.completed` 够不够判回合结束~~ 已验：够，且 payload 带回答全文和 usage。
+- ~~Which operations send approval requests in `build` mode~~ Partially verified: Write does (verified.md "First real-device send"), and Bash running git does too (verified.md "Checkpoint 2").
+- ~~Is `turn.completed` enough to detect turn end~~ Verified: yes, and the payload carries the full reply text and usage.
