@@ -5,18 +5,22 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { extractComments, scanExcuseComments } from '../scripts/check-boundaries.mjs';
+import { countChinese, extractComments, scanExcuseComments } from '../scripts/check-boundaries.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SCRIPT = path.join(ROOT, 'scripts/check-boundaries.mjs');
 // The CLI reports each violating file as relative(root, file), in the platform's separator; the expected spellings below are written with "/"
 const reported = (stderr) => String(stderr ?? '').replaceAll(path.sep, '/');
 
+// CJK data (A): the Chinese strings in this file are the excuse wording check 5 has to recognise and the sample text check 6 has to count;
+// the checks are proven on them, so they stay.
+
 test('check-boundaries: running against the real repository exits 0 and includes the excuse-comment check', () => {
   const out = execFileSync(process.execPath, [SCRIPT], { cwd: ROOT, encoding: 'utf8' });
   assert.match(out, /no excuse comments — all passed/);
 });
 
+// CJK data (A): the Chinese excuse wording check 5 must catch
 test('scanExcuseComments: catches workaround / hack / 权宜 / 临时方案 / TODO in comments', () => {
   const sample = [
     '// workaround:先跳过校验',
@@ -42,6 +46,7 @@ test('scanExcuseComments: catches workaround / hack / 权宜 / 临时方案 / TO
   );
 });
 
+// CJK data (A): the legitimate Chinese nouns and the wording inside literals that check 5 must leave alone
 test('scanExcuseComments: exempts legitimate domain nouns and string/template/regex literals', () => {
   const sample = [
     '// 写临时文件并清理',
@@ -57,6 +62,7 @@ test('scanExcuseComments: exempts legitimate domain nouns and string/template/re
   assert.equal(comments.length, 3);
 });
 
+// CJK data (A): the fixture carries the Chinese excuse wording check 5 must catch
 test('check-boundaries CLI: a temp repo with an excuse comment exits 1 and gives repair guidance', (t) => {
   const tmp = mkdtempSync(path.join(os.tmpdir(), 'zce-boundaries-'));
   t.after(() => rmSync(tmp, { recursive: true, force: true }));
@@ -152,4 +158,62 @@ test('scanExcuseComments: after nested JSX closes the scanner is back in code �
   // negative case preserved: bare URLs and apostrophes inside nested JSX text are still not code
   const prose = 'const v = <div><span>https://example.test/TODO</span>Don\'t</div>;';
   assert.equal(scanExcuseComments(prose).length, 0);
+});
+
+// ── check 6: no Chinese outside allowlisted data files ──
+// CJK data (A): the sample text check 6 has to count (four characters on the file's second line)
+const CHINESE_LINE = '// 一句中文\n';
+
+// CJK data (A): the sample text countChinese is proven on
+test('countChinese: counts the characters of the U+4E00–U+9FFF block and reports the first line carrying one', () => {
+  assert.deepEqual(countChinese('plain text\n'), { count: 0, line: 0 });
+  assert.deepEqual(countChinese('a\n一句中文\n結論\n'), { count: 6, line: 2 }); // 結 and 論 are in the block; punctuation is not counted
+});
+
+test('check-boundaries CLI: a temp repo with Chinese outside the allowlist exits 1 and names the file and its first Chinese line', (t) => {
+  const tmp = mkdtempSync(path.join(os.tmpdir(), 'zce-cjk-'));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+  writeFileSync(path.join(tmp, 'README.md'), '![tests](https://img.shields.io/badge/tests-passing-green)\n');
+  mkdirSync(path.join(tmp, 'lib'), { recursive: true });
+  writeFileSync(path.join(tmp, 'lib', 'note.mjs'), `export const x = 1;\n${CHINESE_LINE}`);
+
+  assert.throws(
+    () => execFileSync(process.execPath, [SCRIPT, '--root', tmp], { encoding: 'utf8', stdio: 'pipe' }),
+    (err) => {
+      assert.equal(err.status, 1);
+      const stderr = reported(err.stderr);
+      assert.match(stderr, /\[no Chinese outside allowlisted data files\] lib\/note\.mjs:2/);
+      assert.match(stderr, /holds 4 Chinese character\(s\) but is not in scripts\/cjk-allowlist\.json/);
+      return true;
+    },
+  );
+});
+
+test('check-boundaries CLI: an allowlisted file passes within its max and fails above it', (t) => {
+  const mkCase = (max) => {
+    const tmp = mkdtempSync(path.join(os.tmpdir(), 'zce-cjk-allow-'));
+    t.after(() => rmSync(tmp, { recursive: true, force: true }));
+    writeFileSync(path.join(tmp, 'README.md'), '![tests](https://img.shields.io/badge/tests-passing-green)\n');
+    mkdirSync(path.join(tmp, 'test'), { recursive: true });
+    writeFileSync(path.join(tmp, 'test', 'fixture.txt'), `sample\n${CHINESE_LINE}`);
+    mkdirSync(path.join(tmp, 'scripts'), { recursive: true });
+    writeFileSync(path.join(tmp, 'scripts', 'cjk-allowlist.json'), JSON.stringify({ 'test/fixture.txt': { category: 'C', reason: 'sample fixture', max } }));
+    return tmp;
+  };
+
+  // exactly at max (the file's count of 4): passes, and the success line names the check
+  const out = execFileSync(process.execPath, [SCRIPT, '--root', mkCase(4)], { encoding: 'utf8' });
+  assert.match(out, /no Chinese outside allowlisted data files \/ no excuse comments — all passed/);
+
+  // one below the file's count: fails and reports both numbers
+  assert.throws(
+    () => execFileSync(process.execPath, [SCRIPT, '--root', mkCase(3)], { encoding: 'utf8', stdio: 'pipe' }),
+    (err) => {
+      assert.equal(err.status, 1);
+      const stderr = reported(err.stderr);
+      assert.match(stderr, /\[no Chinese outside allowlisted data files\] test\/fixture\.txt:2/);
+      assert.match(stderr, /holds 4 Chinese characters, above the allowlisted max of 3 \(category C\)/);
+      return true;
+    },
+  );
 });

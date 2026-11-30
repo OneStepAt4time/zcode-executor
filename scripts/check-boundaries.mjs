@@ -6,22 +6,26 @@
 //   2. Credentials read-only red-line — executable code anywhere in the repo must not write to, delete, or rename anything under ~/.zcode/v2.
 //   3. Temp-secret cleanup guard — files calling mkdtemp / writePersonalProviderFile must have a try/finally or dispose cleanup path.
 //   4. Doc test-count drift guard — the total test count in the README badge must match the static count from node --test.
-//   5. No excuse comments — comments in lib/, hooks/, and dsh-plugin/src/ must not contain excuse wording in English (workaround/hack/stopgap/temporary fix/for now) or in Chinese (the 权宜/临时 patterns below), nor TODO/FIXME/XXX markers.
+//   5. No excuse comments — comments in lib/, hooks/, and dsh-plugin/src/ must not contain excuse wording in English (workaround/hack/stopgap/temporary fix/for now) or in Chinese (the 权宜/临时 patterns below), nor TODO/FIXME/XXX markers. (CJK data (A): the Chinese words named here are the check's recognition words.)
+//   6. No Chinese outside allowlisted data files — a Chinese character (U+4E00–U+9FFF) may appear only in a file listed in scripts/cjk-allowlist.json,
+//      with a category (A recognition words, B the real app's messages, C model-output and non-ASCII fixtures), a reason and a max count; any other file
+//      holding Chinese fails, and so does a listed file above its max.
 // Not covered: type checking (handled by tsconfig.checkjs.json) and runtime behavior verification (handled by test/).
 import { readdirSync, readFileSync, existsSync } from 'node:fs';
-import { dirname, join, relative, resolve } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const defaultRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
 
-function* walk(dir, exts) {
+// exts null means every file; includeHidden also descends into dot-directories (check 6 covers plugin manifests kept there)
+function* walk(dir, exts, includeHidden = false) {
   if (!existsSync(dir)) return;
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const full = join(dir, entry.name);
     if (entry.isDirectory()) {
-      if (entry.name === 'node_modules' || entry.name.startsWith('.')) continue;
-      yield* walk(full, exts);
-    } else if (exts.some((e) => entry.name.endsWith(e))) {
+      if (entry.name === 'node_modules' || entry.name === '.git' || (!includeHidden && entry.name.startsWith('.'))) continue;
+      yield* walk(full, exts, includeHidden);
+    } else if (exts === null || exts.some((e) => entry.name.endsWith(e))) {
       yield full;
     }
   }
@@ -366,6 +370,7 @@ function isCloseTag(src, gtIdx) {
   return j >= 0 && src[j] === '<' && src[j + 1] === '/';
 }
 
+// CJK data (A): the Chinese alternatives in these patterns are the excuse wording the check has to recognise
 // Each rule detects the Chinese excuse wording it always has (kept verbatim: the codebase's history
 // and any future Chinese comments must stay covered) plus the English equivalents now that the
 // comments are English.
@@ -400,6 +405,27 @@ export function scanExcuseComments(src) {
     }
   }
   return hits;
+}
+
+// A Chinese character as check 6 counts it: the CJK Unified Ideographs block U+4E00–U+9FFF
+const CJK_RE = /[\u4e00-\u9fff]/g;
+
+/**
+ * Counts the Chinese characters (U+4E00–U+9FFF) in a text and reports the first line that carries one (0 when none does).
+ * @param {string} src
+ * @returns {{ count: number, line: number }}
+ */
+export function countChinese(src) {
+  let count = 0;
+  let line = 0;
+  const lines = src.split('\n');
+  for (let i = 0; i < lines.length; i += 1) {
+    const hits = lines[i].match(CJK_RE);
+    if (hits === null) continue;
+    if (line === 0) line = i + 1;
+    count += hits.length;
+  }
+  return { count, line };
 }
 
 const IMPORT_RE = /import\s*['"]([^'"]+)['"]|(?:import|export)[^'"]*from\s*['"]([^'"]+)['"]|import\s*\(\s*['"]([^'"]+)['"]\s*\)|require\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
@@ -557,6 +583,44 @@ export function runBoundaryChecks(root = defaultRoot) {
     }
   }
 
+  // ── Check 6: no Chinese outside allowlisted data files ──
+  // The allowlist maps a repo-relative path (with "/" separators) to { category: 'A'|'B'|'C', reason, max }. A file may hold
+  // Chinese only when it is listed there and its count does not exceed max.
+  const CHECK_CJK = 'no Chinese outside allowlisted data files';
+  const allowlistFile = join(root, 'scripts', 'cjk-allowlist.json');
+  let cjkAllowlist = {};
+  if (existsSync(allowlistFile)) {
+    try {
+      cjkAllowlist = JSON.parse(readFileSync(allowlistFile, 'utf8'));
+    } catch {
+      fail(CHECK_CJK, allowlistFile, 1,
+        'scripts/cjk-allowlist.json is not valid JSON, so no file can be allowed to hold Chinese',
+        'Restore the shape { "<path>": { "category": "A|B|C", "reason": "...", "max": <number of Chinese characters> }.');
+    }
+  }
+  for (const file of walk(root, null, true)) {
+    if (file.endsWith('.png') || file.endsWith('.map')) continue; // binary and generated files are not prose
+    const src = readFileSync(file, 'utf8');
+    if (src.includes('\0')) continue; // binary
+    const { count, line } = countChinese(src);
+    if (count === 0) continue;
+    const name = relative(root, file).split(sep).join('/');
+    const entry = cjkAllowlist[name];
+    if (entry === undefined) {
+      fail(CHECK_CJK, file, line,
+        `File holds ${count} Chinese character(s) but is not in scripts/cjk-allowlist.json`,
+        'Write it in English. Chinese is data only where it is recognition words the code must match, the real ZCode app\'s own messages, or a fixture of Chinese model output / a deliberate non-ASCII round-trip. If it is one of those, mark the lines with a CJK data (A|B|C) comment and add { "category": "A|B|C", "reason": "...", "max": <its count> } under the file\'s path in scripts/cjk-allowlist.json.');
+    } else if (typeof entry.max !== 'number' || !['A', 'B', 'C'].includes(entry.category)) {
+      fail(CHECK_CJK, file, line,
+        `The allowlist entry for ${name} needs a category of A, B or C and a numeric max`,
+        'Fix the entry in scripts/cjk-allowlist.json.');
+    } else if (count > entry.max) {
+      fail(CHECK_CJK, file, line,
+        `File holds ${count} Chinese characters, above the allowlisted max of ${entry.max} (category ${entry.category})`,
+        'Translate the new Chinese. When it is more of the same data, raise max to the new count in scripts/cjk-allowlist.json and keep the reason true.');
+    }
+  }
+
   return { violations, actual };
 }
 
@@ -576,5 +640,5 @@ if (isMain) {
     }
     process.exit(1);
   }
-  console.log(`check-boundaries: four-layer boundary / credentials read-only / temp-secret cleanup / doc test count (${actual}) / no excuse comments — all passed`);
+  console.log(`check-boundaries: four-layer boundary / credentials read-only / temp-secret cleanup / doc test count (${actual}) / no Chinese outside allowlisted data files / no excuse comments — all passed`);
 }
