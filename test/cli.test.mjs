@@ -437,7 +437,7 @@ test('doctor：配置 review.jev.apiKey 时只报告已配置与新 runner 使�
     executorConfig: { review: { jev: { apiKey: secret } } },
   });
   assert.equal(plain.run.status, 0, `stderr: ${plain.run.stderr}`);
-  assert.match(plain.run.stdout, /Jev 前筛 → ZCode 快筛 → 慢判/);
+  assert.match(plain.run.stdout, /Jev pre-screen → ZCode fast review → slow review/);
   assert.equal(`${plain.run.stdout}${plain.run.stderr}`.includes(secret), false);
 });
 
@@ -470,8 +470,8 @@ test('doctor：review.enabled:false 报模型审批关闭，不误报会使用 J
     executorConfig: { review: { enabled: false, jev: { apiKey: secret } } },
   });
   assert.equal(plain.run.status, 0, `stderr: ${plain.run.stderr}`);
-  assert.match(plain.run.stdout, /模型审批：关闭/);
-  assert.doesNotMatch(plain.run.stdout, /将使用 Jev|将使用 ZCode/);
+  assert.match(plain.run.stdout, /model review: disabled/);
+  assert.doesNotMatch(plain.run.stdout, /will use Jev|will use ZCode/);
   assert.equal(`${plain.run.stdout}${plain.run.stderr}`.includes(secret), false);
 });
 
@@ -490,14 +490,14 @@ test('doctor：人读输出——① 一行、② 账号型与 config.json 两�
   assert.equal(run.status, 0, `stderr: ${run.stderr}`);
   const lines = run.stdout.split('\n').filter((l) => l.trim());
   assert.equal(lines.length, 7); // T6-C 起 ② 拆成账号型 + config.json 两行，选中单独一行；OP3 加 ⑤ 闲时一行
-  assert.match(lines[0], /doctor ① zcode：版本 0\.16\.5，内置 provider 文件 /);
+  assert.match(lines[0], /doctor ① zcode: version 0\.16\.5, builtin provider file /);
   assert.ok(lines[0].includes(mock.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE), lines[0]);
-  assert.match(lines[1], /doctor ② 账号型 coding plan：未登录（credentials\.json 不存在）/);
-  assert.match(lines[2], /doctor ② config\.json：2 个可用 provider（备用来源）/);
-  assert.match(lines[3], /doctor ② 选中 builtin:bigmodel-coding-plan（apiKey 在）/);
-  assert.match(lines[4], /doctor ③ 握手：选中 builtin:bigmodel-coding-plan/);
-  assert.match(lines[5], /doctor ④ 模型审批：开启，新启动 runner 将使用 ZCode 快筛/);
-  assert.match(lines[6], /doctor ⑤ 闲时：不适用（没找到 ZCode 凭据文件/); // 夹具没登录，不碰闲时服务器
+  assert.match(lines[1], /doctor ② account coding plan: not logged in \(credentials\.json does not exist\)/);
+  assert.match(lines[2], /doctor ② config\.json: 2 usable providers \(fallback source\)/);
+  assert.match(lines[3], /doctor ② picked builtin:bigmodel-coding-plan \(apiKey present\)/);
+  assert.match(lines[4], /doctor ③ handshake: picked builtin:bigmodel-coding-plan/);
+  assert.match(lines[5], /doctor ④ model review: enabled, newly started runners will use ZCode fast review/);
+  assert.match(lines[6], /doctor ⑤ off-peak: not applicable \(No ZCode credentials file found/); // 夹具没登录，不碰闲时服务器
 });
 
 test('doctor：选中的 provider 没有明文 apiKey → ② 先报「apiKey 不在」，③ 失败，退出码 1（断粮预警）', async () => {
@@ -555,9 +555,9 @@ test('doctor：只有 credentials.json、没有 config.json → ② 报已登录
   const plain = await runCli(['doctor'], { configPath: missingConfig, credentials: {} });
   assert.equal(plain.run.status, 0, `stderr: ${plain.run.stderr}`);
   const lines = plain.run.stdout.split('\n').filter((l) => l.trim());
-  assert.match(lines[1], /doctor ② 账号型 coding plan：已登录（bigmodel，个人版 key 在、团队版 key 在）/);
-  assert.match(lines[2], /doctor ② config\.json：读不到（/);
-  assert.match(lines[3], /doctor ② 选中 account:bigmodel-individual-coding-plan（apiKey 在）/);
+  assert.match(lines[1], /doctor ② account coding plan: logged in \(bigmodel, individual key present, team key present\)/);
+  assert.match(lines[2], /doctor ② config\.json: cannot be read \(/);
+  assert.match(lines[3], /doctor ② picked account:bigmodel-individual-coding-plan \(apiKey present\)/);
   for (const key of Object.values(plain.mock.accountKeys)) {
     assert.equal(plain.run.stdout.includes(key), false);
     assert.equal(plain.run.stderr.includes(key), false);
