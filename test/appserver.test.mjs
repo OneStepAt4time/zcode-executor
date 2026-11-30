@@ -260,7 +260,10 @@ test('builtinProviderConfigPath: falls back to the App static file when runtime/
 });
 
 test('builtinProviderConfigPath: a relative path in the env var comes back absolute (off-peak version hashing uses the absolute path the child sees)', async () => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'zcode-executor-test-'));
+  // The fixture has to be reachable from cwd by a relative path: on Windows the temp directory can sit on another
+  // drive, from which path.relative has no relative answer, so the fixture is put under cwd there
+  const base = path.isAbsolute(path.relative(process.cwd(), os.tmpdir())) ? process.cwd() : os.tmpdir();
+  const dir = await mkdtemp(path.join(base, 'zcode-executor-test-'));
   mockDirs.push(dir);
   const builtin = path.join(dir, 'zcode-builtin.json');
   await writeFile(builtin, '{}');
