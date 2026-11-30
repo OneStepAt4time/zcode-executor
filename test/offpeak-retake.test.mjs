@@ -389,9 +389,9 @@ test('旧号结算失败、重取成功、新号结算成功：unsettledTickets 
   assert.match(op.settledAt, /Z$/);
   assert.equal(op.unsettledTickets.length, 1);
   assert.equal(op.unsettledTickets[0].ticketId, 'mock-ticket-1');
-  assert.match(op.unsettledTickets[0].error, /结算失败/);
+  assert.match(op.unsettledTickets[0].error, /settle failed/);
   assert.match(op.unsettledTickets[0].at, /Z$/);
-  assert.equal([...runnerLog(s).matchAll(/^runner: 闲时号 mock-ticket-1 结算失败/gm)].length, 1);
+  assert.equal([...runnerLog(s).matchAll(/^runner: off-peak ticket mock-ticket-1 settle failed/gm)].length, 1);
   await assertNoSecrets(s, [r.stdout, r.stderr]);
 });
 
