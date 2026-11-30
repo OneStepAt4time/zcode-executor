@@ -1,7 +1,7 @@
-// doctor 第 ⑤ 项与 doctor --offpeak（闲时内部接口自检，SPEC-offpeak F）的行为测试。
-// 全部对 test/mock-appserver.mjs 与 test/mock-offpeak.mjs 跑：ZCODE_EXECUTOR_OFFPEAK_ORIGIN 指向本进程里的
-// mock 闲时服务器，ZCODE_DATA_BASE_DIR 指进夹具，不碰真网络、不读真实 ~/.zcode、不花额度。
-// CLI 必须异步起（spawn 而非 spawnSync）：mock 闲时服务器跑在本进程的事件循环里，同步等子进程会把它卡死。
+// Behavior tests for doctor's item ⑤ and doctor --offpeak (the off-peak internal-API self-check, SPEC-offpeak F).
+// Everything runs against test/mock-appserver.mjs and test/mock-offpeak.mjs: ZCODE_EXECUTOR_OFFPEAK_ORIGIN points at the
+// mock off-peak server inside this process, ZCODE_DATA_BASE_DIR points into the fixture; no real network, no real ~/.zcode reads, no quota spent.
+// The CLI must be started asynchronously (spawn, not spawnSync): the mock off-peak server runs in this process's event loop, and waiting on the child synchronously would jam it.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -22,12 +22,12 @@ test.after(async () => {
   for (const dir of dirs) await rm(dir, { recursive: true, force: true });
 });
 
-// 测试用凭据：够长（scrubValues 只抹 ≥ 8 字符的值），和别的字符串不重叠
+// Test credentials: long enough (scrubValues only scrubs values ≥ 8 characters) and overlapping no other string
 const TEST_JWT = 'doctor-jwt-header.doctor-jwt-payload.doctor-jwt-signature';
 const FAKE_TICKET = '1000000000000000000';
 
-// 只有 credentials.json 的账号型来源（legacy config.json 故意指向不存在的文件），③ 与全链路层都用账号型 provider
-// envOverrides：值为 undefined 的键从子进程环境里删掉
+// An account-type source with only credentials.json (the legacy config.json deliberately points at a missing file); both layer ③ and the full chain use the account provider.
+// envOverrides: keys whose value is undefined are removed from the child's environment
 async function runDoctor(args, { credentials = { jwt: TEST_JWT }, script, appVersion = '3.14.1', offpeak = {}, builtin, envOverrides = {} } = {}) {
   const mock = await startMock({ script, credentials, appVersion });
   dirs.push(mock.dir);
@@ -43,7 +43,7 @@ async function runDoctor(args, { credentials = { jwt: TEST_JWT }, script, appVer
     ZCODE_EXECUTOR_HOME: home,
     ZCODE_CONFIG_PATH: path.join(home, 'no-such-config.json'),
     ZCODE_EXECUTOR_OFFPEAK_ORIGIN: server.origin,
-    TMPDIR: tmp, // 个人 provider 文件与事件临时目录都落这里，跑完应当是空的
+    TMPDIR: tmp, // the personal provider file and the events temp dir both land here; it should be empty afterwards
     ...mock.env,
   };
   for (const [k, v] of Object.entries(envOverrides)) {
@@ -59,7 +59,7 @@ async function runDoctor(args, { credentials = { jwt: TEST_JWT }, script, appVer
   return { status, stdout, stderr, mock, server, home, tmp };
 }
 
-// 目录下所有文件的内容拼起来（查凭据有没有落盘）
+// Concatenates the contents of every file under the dir (to check whether credentials reached disk)
 async function allFileText(dir) {
   let text = '';
   for (const entry of await readdir(dir, { withFileTypes: true, recursive: true })) {
@@ -68,15 +68,16 @@ async function allFileText(dir) {
   return text;
 }
 
-// 通用收尾检查：临时目录清空、mock 子进程没留下、输出与落盘里查不到 JWT 与 key
+// Shared wrap-up checks: the temp dir is empty, no mock subprocess was left behind, and the JWT and keys cannot be
+// found in any output or on disk
 async function assertCleanAndSecretFree(r) {
-  assert.deepEqual(await readdir(r.tmp), [], '个人 provider 文件与事件临时目录都该删掉');
+  assert.deepEqual(await readdir(r.tmp), [], 'the personal provider file and the events temp dir should both be deleted');
   const ps = execFileSync('ps', ['-Ao', 'command'], { encoding: 'utf8' });
-  assert.equal(ps.includes(r.mock.dir), false, 'app-server 子进程应已收场');
+  assert.equal(ps.includes(r.mock.dir), false, 'the app-server subprocess should have wrapped up');
   const secrets = [TEST_JWT, r.mock.accountKeys.individual, r.mock.accountKeys.team].filter(Boolean);
   const texts = [r.stdout, r.stderr, await allFileText(r.home), await readFile(r.mock.recordPath, 'utf8').catch(() => '')];
   for (const secret of secrets) {
-    for (const text of texts) assert.equal(text.includes(secret), false, '输出、落盘与 mock 记录里不能有 JWT 或 key');
+    for (const text of texts) assert.equal(text.includes(secret), false, 'the JWT or key must not appear in output, on disk, or in the mock record');
   }
 }
 
@@ -90,7 +91,7 @@ const withoutRule = (providerId) => ({
   },
 });
 
-test('doctor --offpeak --json：四层都符合 → ok，退出码 0，形状 {ok, offpeak}，零额度全链路走过一遍', async () => {
+test('doctor --offpeak --json: all four layers pass → ok, exit code 0, shape {ok, offpeak}, the zero-quota full chain walked once', async () => {
   const r = await runDoctor(['doctor', '--offpeak', '--json']);
   assert.equal(r.status, 0, r.stderr);
   const lines = r.stdout.trim().split('\n');
@@ -108,11 +109,11 @@ test('doctor --offpeak --json：四层都符合 → ok，退出码 0，形状 {o
     appVersion: '3.14.1',
     verifiedAppVersion: '3.14.1',
   });
-  assert.equal(r.stderr, '', '结论 ok 时 zcode 子进程的 stderr 丢弃，stderr 必须为空');
-  // 服务器约定层：查资格 + 假号查排位，不取号
+  assert.equal(r.stderr, '', 'when the verdict is ok the zcode subprocess stderr is discarded, so stderr must be empty');
+  // server-contract layer: check eligibility + query the fake ticket's status, never taking a ticket
   assert.deepEqual(r.server.requests.map((q) => q.path), ['/api/v1/off-peak/ticket/availability', '/api/v1/off-peak/ticket/status']);
   assert.deepEqual(r.server.requests[1].body, { ticket_ids: [FAKE_TICKET] });
-  // 全链路层：推授权 → deferred 会话 → 假号发一回合 → close；--offpeak 不跑 ③ 的握手
+  // full-chain layer: push authorization → deferred session → run one turn with the fake ticket → close; --offpeak does not run ③'s handshake
   const record = readRecord(r.mock.recordPath);
   const methods = record.map((m) => m.method).filter(Boolean);
   assert.deepEqual(methods.filter((m) => m !== 'session/subscribe'), ['provider/updateAccountConfig', 'session/create', 'session/send', 'v4/command', 'session/close']);
@@ -122,24 +123,24 @@ test('doctor --offpeak --json：四层都符合 → ok，退出码 0，形状 {o
   assert.equal(sent.modelSelection.modelId, 'GLM-5.3');
   assert.equal(sent.offPeakTaskId, 'offpeak-doctor-check');
   assert.equal(sent.modelExecution.requestAuth.headers['X-Off-Peak-Ticket-ID'], FAKE_TICKET);
-  // 自检回合禁掉全部工具（CLI 的 toolDenylist 只认确切名字，列全常用工具），提示词只要求回复 ok
+  // the self-check turn denies every tool (the CLI's toolDenylist matches exact names, so all common tools are listed); the prompt only asks for an "ok" reply
   for (const tool of ['Bash', 'Write', 'Edit', 'Read', 'Agent', 'WebFetch', 'CronCreate', 'OffPeakCreate']) {
     assert.ok(sent.toolDenylist.includes(tool), tool);
   }
   assert.match(sent.content, /\bok\b/);
-  // 自检会话起一个好认的标题（v4 renameSession）
+  // the self-check session gets an easily recognizable title (v4 renameSession)
   const rename = record.find((m) => m.method === 'v4/command' && m.params.type === 'renameSession');
   assert.equal(rename.params.payload.title, 'zcode-executor doctor off-peak self-check');
   await assertCleanAndSecretFree(r);
 });
 
-test('doctor --offpeak 人读：只有 ⑤ 一行「正常」', async () => {
+test('doctor --offpeak human-readable: exactly one line ⑤ saying "ok"', async () => {
   const r = await runDoctor(['doctor', '--offpeak']);
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.stdout, 'doctor ⑤ off-peak: ok\n');
 });
 
-test('内置文件里闲时条目被删 → 接口变了（内置条目），退出码 1', async () => {
+test('the off-peak entry deleted from the builtin file → API changed (builtin entry), exit code 1', async () => {
   const r = await runDoctor(['doctor', '--offpeak', '--json'], { builtin: withoutRule('account:bigmodel-offpeak-idle-plan') });
   assert.equal(r.status, 1, r.stderr);
   const out = JSON.parse(r.stdout);
@@ -147,14 +148,14 @@ test('内置文件里闲时条目被删 → 接口变了（内置条目），退
   assert.equal(out.offpeak.state, 'changed');
   assert.equal(out.offpeak.layer, 'builtin');
   assert.match(out.offpeak.expected, /account:bigmodel-offpeak-idle-plan/);
-  assert.equal(r.server.requests.length, 0, '前一层不符就停，不再问服务器');
+  assert.equal(r.server.requests.length, 0, 'once an earlier layer fails it stops and never asks the server');
 
   const plain = await runDoctor(['doctor', '--offpeak'], { builtin: withoutRule('account:bigmodel-offpeak-idle-plan') });
   assert.equal(plain.status, 1);
   assert.match(plain.stdout, /^doctor ⑤ off-peak: API changed \(builtin entry: expected .+, actual .+\)\n$/);
 });
 
-test('闲时条目的 baseUrl 变了 → 接口变了（内置条目），期望与实际都写明', async () => {
+test('the off-peak entry\'s baseUrl changed → API changed (builtin entry), both expected and actual spelled out', async () => {
   const builtin = structuredClone(BUILTIN_PROVIDER_FIXTURE);
   builtin.config.providerConfigRules.providerRules.find((p) => p.providerId === 'account:bigmodel-offpeak-idle-plan').config.api.baseUrl = 'https://zcode.z.ai/api/v2/idle';
   const r = await runDoctor(['doctor', '--offpeak', '--json'], { builtin });
@@ -165,7 +166,7 @@ test('闲时条目的 baseUrl 变了 → 接口变了（内置条目），期望
   assert.match(out.offpeak.actual, /api\/v2\/idle/);
 });
 
-test('服务器查排位回的假号状态不是 not_found → 接口变了（服务器约定），带 logid', async () => {
+test('the server\'s status query answers the fake ticket with something other than not_found → API changed (server contract), with logid', async () => {
   const offpeak = {
     failRoute: {
       status: { status: 200, body: { code: 0, logid: 'log-status-shape', data: { tickets: [{ ticket_id: FAKE_TICKET, state: 'queued' }] } } },
@@ -179,13 +180,13 @@ test('服务器查排位回的假号状态不是 not_found → 接口变了（�
   assert.match(out.offpeak.expected, /not_found/);
   assert.match(out.offpeak.actual, /queued/);
   assert.equal(out.offpeak.logid, 'log-status-shape');
-  assert.equal(readRecord(r.mock.recordPath).length, 0, '服务器层不符就不起 app-server');
+  assert.equal(readRecord(r.mock.recordPath).length, 0, 'a failing server layer means the app-server is never started');
 
   const plain = await runDoctor(['doctor', '--offpeak'], { offpeak });
   assert.match(plain.stdout, /^doctor ⑤ off-peak: API changed \(server contract: expected .+, actual .+, logid log-status-shape\)\n$/);
 });
 
-test('服务器回的返回形状不对（tickets 不是数组）→ 接口变了（服务器约定）', async () => {
+test('the server answers with a wrong response shape (tickets not an array) → API changed (server contract)', async () => {
   const offpeak = { failRoute: { status: { status: 200, body: { code: 0, data: { tickets: 'nope' } } } } };
   const r = await runDoctor(['doctor', '--offpeak', '--json'], { offpeak });
   const out = JSON.parse(r.stdout);
@@ -194,8 +195,8 @@ test('服务器回的返回形状不对（tickets 不是数组）→ 接口变�
   assert.match(out.offpeak.logid, /^mock-log-/);
 });
 
-test('全链路授权没生效（CLI 用的内置版本号对不上）→ 回合报 provider_not_found → 接口变了（全链路），退出码 1', async () => {
-  // 剧本让 mock 眼里的内置 revision 和文件里的不同：模拟 CLI 用的是另一版内置配置（如 CDN 刷新过的活动副本）
+test('full-chain authorization did not take effect (the CLI\'s builtin revision does not match) → the turn reports provider_not_found → API changed (full chain), exit code 1', async () => {
+  // the script makes the builtin revision seen by the mock differ from the file's: it mimics the CLI using another version of the builtin config (say, a CDN-refreshed live copy)
   const r = await runDoctor(['doctor', '--offpeak', '--json'], { script: { builtinRevision: 'cdn-refreshed-2' } });
   assert.equal(r.status, 1, r.stderr);
   const out = JSON.parse(r.stdout);
@@ -206,7 +207,7 @@ test('全链路授权没生效（CLI 用的内置版本号对不上）→ 回合
   await assertCleanAndSecretFree(r);
 });
 
-test('全链路回合的错误码不是 3104 → 接口变了（全链路），actual 写明实际错误码', async () => {
+test('the full-chain turn\'s error code is not 3104 → API changed (full chain), actual spells out the real error code', async () => {
   const script = { offPeakTurnError: { code: '3001', message: 'parameter error' } };
   const r = await runDoctor(['doctor', '--offpeak', '--json'], { script });
   assert.equal(r.status, 1, r.stderr);
@@ -216,7 +217,7 @@ test('全链路回合的错误码不是 3104 → 接口变了（全链路），a
   assert.match(out.offpeak.actual, /3001/);
 });
 
-test('推授权被 app-server 拒 → 接口变了（全链路）', async () => {
+test('the pushed authorization is rejected by the app-server → API changed (full chain)', async () => {
   const script = { errors: { 'provider/updateAccountConfig': { code: -32602, message: 'Invalid params', data: { details: ['revision: unknown key'] } } } };
   const r = await runDoctor(['doctor', '--offpeak', '--json'], { script });
   assert.equal(r.status, 1, r.stderr);
@@ -227,7 +228,7 @@ test('推授权被 app-server 拒 → 接口变了（全链路）', async () => 
   await assertCleanAndSecretFree(r);
 });
 
-test('闲时服务器回 503 → 暂时不可用，退出码 0，stderr 另有一行警告', async () => {
+test('the off-peak server answers 503 → temporarily unavailable, exit code 0, plus a warning line on stderr', async () => {
   const offpeak = { failRoute: { availability: { status: 503 } } };
   const r = await runDoctor(['doctor', '--offpeak', '--json'], { offpeak });
   assert.equal(r.status, 0, r.stderr);
@@ -243,7 +244,7 @@ test('闲时服务器回 503 → 暂时不可用，退出码 0，stderr 另有�
   assert.match(plain.stdout, /^doctor ⑤ off-peak: temporarily unavailable \(.*503.*\)\n$/);
 });
 
-test('没有 JWT（没在 App 里用账号登录）→ 不适用，退出码 0，不问服务器', async () => {
+test('no JWT (never logged in with the account in the App) → not applicable, exit code 0, the server is not asked', async () => {
   const r = await runDoctor(['doctor', '--offpeak', '--json'], { credentials: {} });
   assert.equal(r.status, 0, r.stderr);
   const out = JSON.parse(r.stdout);
@@ -256,7 +257,7 @@ test('没有 JWT（没在 App 里用账号登录）→ 不适用，退出码 0�
   assert.match(plain.stdout, /^doctor ⑤ off-peak: not applicable (.+)\n$/);
 });
 
-test('只有团队版 key → 不适用（团队版暂不支持）', async () => {
+test('only a team-plan key → not applicable (team plans are not supported yet)', async () => {
   const r = await runDoctor(['doctor', '--offpeak', '--json'], { credentials: { individual: false, team: true, jwt: TEST_JWT } });
   assert.equal(r.status, 0, r.stderr);
   const out = JSON.parse(r.stdout);
@@ -264,7 +265,7 @@ test('只有团队版 key → 不适用（团队版暂不支持）', async () =>
   assert.match(out.offpeak.reason, /team plans/);
 });
 
-test('App 版本不是 3.14.1 → stderr 多一行提示，不影响结论；推不出版本报「未知」', async () => {
+test('App version is not 3.14.1 → one extra hint line on stderr without changing the verdict; an undetectable version reports "unknown"', async () => {
   const older = await runDoctor(['doctor', '--offpeak', '--json'], { appVersion: '3.13.0' });
   assert.equal(older.status, 0, older.stderr);
   const out = JSON.parse(older.stdout);
@@ -277,7 +278,7 @@ test('App 版本不是 3.14.1 → stderr 多一行提示，不影响结论；推
   assert.match(unknown.stderr, /^doctor: the off-peak path was verified live only on App 3\.14\.1 \(current unknown\)$/m);
 });
 
-test('不带参数的 doctor：①–④ 之后多一行 ⑤，--json 多 offpeak 对象', async () => {
+test('doctor without arguments: one extra ⑤ line after ①–④, and an extra offpeak object in --json', async () => {
   const r = await runDoctor(['doctor']);
   assert.equal(r.status, 0, r.stderr);
   const lines = r.stdout.trim().split('\n');
@@ -294,7 +295,7 @@ test('不带参数的 doctor：①–④ 之后多一行 ⑤，--json 多 offpea
   await assertCleanAndSecretFree(json);
 });
 
-test('不带参数的 doctor：⑤ 接口变了 → 退出码 1；⑤ 不适用或暂时不可用不改原有结论', async () => {
+test('doctor without arguments: ⑤ API changed → exit code 1; ⑤ being not-applicable or unavailable leaves the original verdict untouched', async () => {
   const changed = await runDoctor(['doctor', '--json'], { builtin: withoutRule('account:bigmodel-offpeak-idle-plan') });
   assert.equal(changed.status, 1, changed.stderr);
   const out = JSON.parse(changed.stdout);
@@ -311,7 +312,7 @@ test('不带参数的 doctor：⑤ 接口变了 → 退出码 1；⑤ 不适用�
   assert.match(down.stdout, /doctor ⑤ off-peak: temporarily unavailable/);
 });
 
-test('全链路结论不是 ok 时才打印 zcode 子进程的 stderr（按 secrets 抹过，最多 50 行）', async () => {
+test('the zcode subprocess stderr is printed only when the full-chain verdict is not ok (scrubbed by secrets, at most 50 lines)', async () => {
   const r = await runDoctor(['doctor', '--offpeak', '--json'], { script: { builtinRevision: 'cdn-refreshed-2' } });
   assert.equal(JSON.parse(r.stdout).offpeak.state, 'changed');
   const zcodeLines = r.stderr.split('\n').filter((l) => l.startsWith('zcode: '));
@@ -320,7 +321,7 @@ test('全链路结论不是 ok 时才打印 zcode 子进程的 stderr（按 secr
   await assertCleanAndSecretFree(r);
 });
 
-test('推授权被拒的原话里带着凭据 → actual 按 secrets 抹掉', async () => {
+test('the rejection verbatim for the pushed authorization carries credentials → actual is scrubbed by secrets', async () => {
   const script = { errors: { 'provider/updateAccountConfig': { code: -32602, message: `bad token ${TEST_JWT}` } } };
   const r = await runDoctor(['doctor', '--offpeak', '--json'], { script });
   const out = JSON.parse(r.stdout);
@@ -329,13 +330,13 @@ test('推授权被拒的原话里带着凭据 → actual 按 secrets 抹掉', as
   await assertCleanAndSecretFree(r);
 });
 
-test('结论是不适用时不打「只在 3.14.1 上验证过」的提示', async () => {
+test('with a not-applicable verdict, the "verified live only on 3.14.1" hint is not printed', async () => {
   const r = await runDoctor(['doctor', '--offpeak', '--json'], { credentials: {}, appVersion: '3.13.0' });
   assert.equal(JSON.parse(r.stdout).offpeak.state, 'not-applicable');
   assert.doesNotMatch(r.stderr, /verified live/);
 });
 
-test('zcode 找不到（没装 ZCode App）→ 不适用', async () => {
+test('zcode not found (the ZCode App is not installed) → not applicable', async () => {
   const r = await runDoctor(['doctor', '--offpeak', '--json'], { envOverrides: { ZCODE_BIN: '/nonexistent/zcode.cjs' } });
   assert.equal(r.status, 0, r.stderr);
   const out = JSON.parse(r.stdout);
@@ -344,7 +345,7 @@ test('zcode 找不到（没装 ZCode App）→ 不适用', async () => {
   assert.equal(r.server.requests.length, 0);
 });
 
-test('zcode 在、内置文件不在（App 换了目录布局）→ 接口变了（内置条目）', async () => {
+test('zcode present but the builtin file missing (the App changed its directory layout) → API changed (builtin entry)', async () => {
   const r = await runDoctor(['doctor', '--offpeak', '--json'], { envOverrides: { ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: undefined } });
   assert.equal(r.status, 1, r.stderr);
   const out = JSON.parse(r.stdout);
@@ -352,7 +353,7 @@ test('zcode 在、内置文件不在（App 换了目录布局）→ 接口变了
   assert.equal(out.offpeak.layer, 'builtin');
 });
 
-test('闲时服务地址不合法：不带参数的 doctor 报 ⑤ 暂时不可用并照常输出 --json；--offpeak 直接报错', async () => {
+test('an invalid off-peak service address: doctor without arguments reports ⑤ temporarily unavailable and still prints --json; --offpeak errors out directly', async () => {
   const envOverrides = { ZCODE_EXECUTOR_OFFPEAK_ORIGIN: 'http://example.com' };
   const plain = await runDoctor(['doctor', '--json'], { envOverrides });
   assert.equal(plain.status, 0, plain.stderr);
@@ -367,10 +368,10 @@ test('闲时服务地址不合法：不带参数的 doctor 报 ⑤ 暂时不可�
   assert.match(only.stderr, /^doctor: the off-peak service address must be https/m);
 });
 
-// ---------- 直接调 runOffPeakCheck：暂时性失败、重跑、形状不对（SPEC-offpeak F「补充分类」） ----------
+// ---------- calling runOffPeakCheck directly: transient failures, reruns, wrong shapes (SPEC-offpeak F "supplementary classification") ----------
 
-// 在临时 TMPDIR 里跑一次 runOffPeakCheck，返回结果、mock 与 TMPDIR 里剩下的东西。
-// 本文件的用例依次跑（node:test 同文件默认不并发），临时改 process.env.TMPDIR 不会串
+// Runs runOffPeakCheck once with a temp TMPDIR; returns the result, the mock, and whatever is left in TMPDIR.
+// This file's cases run one after another (node:test does not parallelize within one file), so temporarily changing process.env.TMPDIR cannot cross contaminate
 async function directCheck({ script, zcodePath, turnTimeoutMs } = {}) {
   const mock = await startMock({ script, credentials: { jwt: TEST_JWT }, appVersion: '3.14.1' });
   dirs.push(mock.dir);
@@ -393,7 +394,7 @@ async function directCheck({ script, zcodePath, turnTimeoutMs } = {}) {
   return { result, mock, sends, leftovers: await readdir(tmp), stderrLines };
 }
 
-test('直接调：回合在 turnTimeoutMs 内没结束 → 暂时不可用', async () => {
+test('direct call: the turn does not finish within turnTimeoutMs → temporarily unavailable', async () => {
   const r = await directCheck({ script: { offPeakTurnError: false, turns: [{ hang: true }] }, turnTimeoutMs: 300 });
   assert.equal(r.result.state, 'unavailable');
   assert.equal(r.result.layer, 'chain');
@@ -401,20 +402,20 @@ test('直接调：回合在 turnTimeoutMs 内没结束 → 暂时不可用', asy
   assert.deepEqual(r.leftovers, []);
 });
 
-test('直接调：回合中 app-server 退出 → 暂时不可用', async () => {
+test('direct call: the app-server exits mid-turn → temporarily unavailable', async () => {
   const r = await directCheck({ script: { exitAfter: 'session/send' } });
   assert.equal(r.result.state, 'unavailable');
   assert.deepEqual(r.leftovers, []);
 });
 
-test('直接调：session/create 被拒 → 暂时不可用', async () => {
+test('direct call: session/create is rejected → temporarily unavailable', async () => {
   const r = await directCheck({ script: { errors: { 'session/create': { code: -32603, message: 'Provider Registry 中不存在 Model' } } } });
   assert.equal(r.result.state, 'unavailable');
   assert.match(r.result.reason, /session\/create/);
   assert.deepEqual(r.leftovers, []);
 });
 
-test('直接调：app-server 拉起来就退出 → 暂时不可用（进程退出不当成对端拒绝）', async () => {
+test('direct call: the app-server exits right after starting → temporarily unavailable (a process exit is not treated as a peer rejection)', async () => {
   const dead = await mkdtemp(path.join(os.tmpdir(), 'zcode-doctor5-dead-'));
   dirs.push(dead);
   const zcodePath = path.join(dead, 'zcode.mjs');
@@ -425,7 +426,7 @@ test('直接调：app-server 拉起来就退出 → 暂时不可用（进程退�
   assert.deepEqual(r.leftovers, []);
 });
 
-test('直接调：create 返回形状不对（拿不到 sessionId）→ 接口变了', async () => {
+test('direct call: create answers with a wrong shape (no sessionId obtainable) → API changed', async () => {
   const r = await directCheck({ script: { sessionCreateResult: { settings: {} } } });
   assert.equal(r.result.state, 'changed');
   assert.equal(r.result.layer, 'chain');
@@ -433,7 +434,7 @@ test('直接调：create 返回形状不对（拿不到 sessionId）→ 接口�
   assert.deepEqual(r.leftovers, []);
 });
 
-test('直接调：暂时性错误（attribution.reason rate_limited）→ 暂时不可用，不重跑', async () => {
+test('direct call: a transient error (attribution.reason rate_limited) → temporarily unavailable, no rerun', async () => {
   const script = { offPeakTurnError: { code: 'model_rate_limited', message: 'too many requests', attribution: { source: 'provider', reason: 'rate_limited' } } };
   const r = await directCheck({ script });
   assert.equal(r.result.state, 'unavailable');
@@ -441,13 +442,13 @@ test('直接调：暂时性错误（attribution.reason rate_limited）→ 暂时
   assert.deepEqual(r.leftovers, []);
 });
 
-test('直接调：3105（闲时还在排队）→ 暂时不可用', async () => {
+test('direct call: 3105 (still queued off-peak) → temporarily unavailable', async () => {
   const r = await directCheck({ script: { offPeakTurnError: { code: '3105', message: 'queued' } } });
   assert.equal(r.result.state, 'unavailable');
   assert.equal(r.sends.length, 1);
 });
 
-test('直接调：3104/3105 以外的 31xx、回合反而成功 → 接口变了，不重跑', async () => {
+test('direct call: a 31xx other than 3104/3105, or the turn succeeding instead → API changed, no rerun', async () => {
   const expired = await directCheck({ script: { offPeakTurnError: { code: '3102', message: 'off-peak-ticket-expired: x' } } });
   assert.equal(expired.result.state, 'changed');
   assert.equal(expired.sends.length, 1);
@@ -458,15 +459,15 @@ test('直接调：3104/3105 以外的 31xx、回合反而成功 → 接口变了
   assert.deepEqual(done.leftovers, []);
 });
 
-test('直接调：没见过的失败先重跑一次，第二次符合 → 正常', async () => {
+test('direct call: an unseen failure reruns once and the second attempt conforms → ok', async () => {
   const r = await directCheck({ script: { offPeakTurnErrors: [{ code: 'something_new', message: 'huh' }] } });
   assert.equal(r.result.state, 'ok');
   assert.equal(r.sends.length, 2);
-  assert.deepEqual(r.stderrLines, [], 'ok 时两次全链路的 zcode stderr 都丢弃');
+  assert.deepEqual(r.stderrLines, [], 'when ok, the zcode stderr of both full-chain runs is discarded');
   assert.deepEqual(r.leftovers, []);
 });
 
-test('直接调：没见过的失败重跑一次仍不符 → 接口变了，打印最后一次的 zcode stderr', async () => {
+test('direct call: an unseen failure still does not conform after one rerun → API changed, printing the last run\'s zcode stderr', async () => {
   const r = await directCheck({ script: { offPeakTurnError: { code: 'something_new', message: 'huh' } } });
   assert.equal(r.result.state, 'changed');
   assert.match(r.result.actual, /something_new/);
