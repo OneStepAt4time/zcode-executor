@@ -74,7 +74,7 @@ test('review.enabled:false refuses even with --yes, before spawning and before p
 
 test('Write configured with Jev skips it locally; ZCode call #1 is the fast screen, #2 the slow judge', { skip: noJevConfig }, async (t) => {
   const { run, home } = await setup(t, {
-    review: { jev: { apiKey: 'synthetic-jev-key' } }, replies: ['N', '结论: allow'],
+    review: { jev: { apiKey: 'synthetic-jev-key' } }, replies: ['N', '结论: allow'], // CJK data (C): a model reply scripted in Chinese on purpose, to prove the parser recognises it
   });
   const result = run(['--yes']);
   assert.equal(result.status, 0, result.stderr);
