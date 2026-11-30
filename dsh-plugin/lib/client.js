@@ -5,26 +5,31 @@ __modules["client/reducer.js"] = function (require, module, exports) {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.emptyState = emptyState;
 exports.applyEvent = applyEvent;
-/** 初始状态（CC mod EMPTY_PANEL 的去展示字段版：展示用的连接态与时间归渲染层）。 */
+/** Initial state (the display-field-stripped version of CC mod EMPTY_PANEL: connection state and timestamps used for display belong to the render layer). */
 function emptyState() {
     return { table: {}, baseline: {}, synced: false };
 }
 /**
- * 处理一个事件，返回新状态（输入原样不动）。语义：
- * hello 开始一轮新基线并回到未同步（旧表保留到 synced，断连期间面板不清屏）；
- * 未同步时 session/removed 只动基线（重连后的首轮变化不当作面板更新）；
- * synced 行把基线整体换上成为正式表；已同步时 session 进表、removed 从表删。
- * connection 的 down / starting 同样回到未同步（之后的行只进基线），live / failed 不改同步态。
- * 认不出的行原样返回。
+ * Apply one event, returning the new state (the input is left untouched). Semantics:
+ * hello starts a fresh baseline and returns to unsynced (the old table is kept until synced, so
+ * the pane is not cleared during disconnects);
+ * while unsynced, session/removed only touch the baseline (first-round changes after a
+ * reconnect do not count as pane updates);
+ * the synced line swaps the baseline in wholesale to become the authoritative table; when
+ * synced, session enters the table and removed deletes from it.
+ * connection down / starting likewise return to unsynced (subsequent lines only enter the
+ * baseline); live / failed do not change the sync state.
+ * Unrecognized lines are returned unchanged.
  */
 function applyEvent(state, msg) {
     const { table, baseline, synced } = state;
     if (isEvent(msg, 'hello')) {
-        // hello 带的 repo 故意不存进状态：每条会话快照各带自己的 repo，按仓库过滤由客户端
-        // 拿 sessions + repo 自己路由（SPEC 客户端半场），不同于 CC mod 把 repo 记在 panel 上。
+        // The repo carried by hello is deliberately not stored in state: each session snapshot
+        // carries its own repo, and repo filtering is routed by the client from sessions + repo
+        // (SPEC client half), unlike CC mod which records repo on the panel.
         return { table, baseline: {}, synced: false };
     }
-    // id 只认字符串：JSON.parse 的行不受类型标注约束，数字 id 经计算键会变成 "42"，整行忽略
+    // Only string ids are accepted: JSON.parse lines are not bound by type annotations; a numeric id becomes "42" as a computed key, so such lines are ignored entirely
     if (isEvent(msg, 'session') && typeof msg.session?.id === 'string') {
         const s = msg.session;
         if (!synced)
@@ -47,29 +52,34 @@ function applyEvent(state, msg) {
     }
     return state;
 }
-/** 事件类型守卫：客户端拿到的行是 JSON.parse 的未知形状，先认 type 再认字段。 */
+/** Event type guard: lines reaching the client are JSON.parse output of unknown shape; check type first, then fields. */
 function isEvent(msg, type) {
     return typeof msg === 'object' && msg !== null && msg.type === type;
 }
 };
 __modules["client/session-cwd.js"] = function (require, module, exports) {
 "use strict";
-// src/client/session-cwd.ts —— 「当前项目」的派生（SPEC 客户端半场：优先主会话行，
-// 无会话退工作区列表）。纯函数：不 import、不 fetch、不碰 DOM，
-// 对缺字段容错（typeof 守卫）。
+// src/client/session-cwd.ts — derivation of "the current project" (SPEC client half: prefer the
+// main session row, fall back to the workspace list when there is no session). Pure function: no
+// imports, no fetch, no DOM access, tolerant of missing fields (typeof guards).
 //
-// 行形状照 dsh-zen-remote src/client/compat/types.ts 的结构镜像法：宿主两版的类型不同
-// （0.1.1 SessionSummary 在 dsh-client-runtime、0.1.2 起在 dsh-api-session-controller）
-// 且本插件依赖里没有这两个包，只镜像真正读的字段——mainView 读法与该文件 mainSessionIdOf
-// 相同：retainedBy.mainView > 0 即「主视图正打开这个会话」，官方 uiSession publishMain
-// 同款挑选（全表找第一条 mainView retain）。工作区字段对照 ~/.dsh/profiles/node_modules/
-// @deepseek-ai/dsh-workspace/lib/types/types.d.ts 的 Workspace（path、updatedAt ISO-8601）。
+// Row shape follows the structural mirror approach of dsh-zen-remote src/client/compat/types.ts:
+// the two host versions have different types (0.1.1 SessionSummary in dsh-client-runtime, from
+// 0.1.2 on in dsh-api-session-controller) and neither package is among this plugin's
+// dependencies, so only the actually-read fields are mirrored — the mainView reading matches
+// that file's mainSessionIdOf: retainedBy.mainView > 0 means "the main view currently has this
+// session open", the same pick as the official uiSession publishMain (the first mainView retain
+// in the table). Workspace fields match Workspace from ~/.dsh/profiles/node_modules/
+// @deepseek-ai/dsh-workspace/lib/types/types.d.ts (path, updatedAt ISO-8601).
 //
-// 派生「主会话 id」与「侧」：远程会话（dsh-zen-remote 插件桥）在子客户端里用
-// `zr~<serverId>~<原始 id>` 的虚拟 id（zen-remote src/virtual-id.ts 的形状，serverId 是
-// 8 位 hex——这里只认前缀与分隔符，不复制 hex 校验：桥若放宽形状，误判成本机会让面板
-// 悄悄显示本机数据，比放过一个非标 serverId 危险）。侧决定面板数据源：远程侧的取数请求
-// 带 `?sessionId=<虚拟 id>`，由桥改道到主服务端；本机侧不带（打到本机路由）。
+// Derive the "main session id" and the "side": remote sessions (via the dsh-zen-remote plugin
+// bridge) use virtual ids of the form `zr~<serverId>~<original id>` inside the sub-client (the
+// shape from zen-remote src/virtual-id.ts; serverId is 8 hex digits — only the prefix and the
+// separator are checked here, the hex validation is not duplicated: if the bridge ever loosens
+// the shape, a false positive could quietly make the pane show local data, which is more
+// dangerous than tolerating a non-standard serverId). The side decides the pane's data source:
+// fetch requests on the remote side carry `?sessionId=<virtual id>` and the bridge reroutes them
+// to the main server; the local side omits it (requests hit the local routes).
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.VIRTUAL_ID_PREFIX = void 0;
 exports.mainSessionCwdOf = mainSessionCwdOf;
@@ -78,12 +88,14 @@ exports.sideOfSessionId = sideOfSessionId;
 exports.sideEquals = sideEquals;
 exports.pickWorkspacePath = pickWorkspacePath;
 /**
- * 主视图会话的 cwd：目录里第一条 retainedBy.mainView > 0 的行。行缺 cwd（子代理行等）
- * 同样算没有——返回 null，调用方退工作区路径。
- * rows 是普通数组、按顺序先到先得（官方 publishMain 同款挑第一条）；接线传
- * ctx.sessions.list() 的原序或 Object.values(byId 表) 皆可，本函数不排序。
- * @param rows - ctx.sessions.list 的行。
- * @returns 主视图会话的 cwd，没有主视图行或 cwd 缺失时 null。
+ * The cwd of the main-view session: the first row in the directory with retainedBy.mainView > 0.
+ * A row without cwd (sub-agent rows and the like) likewise counts as absent — returns null and the
+ * caller falls back to the workspace path.
+ * rows is a plain array, first come first served in order (the same pick as the official
+ * publishMain); the wiring may pass ctx.sessions.list() in its original order or
+ * Object.values(byId); this function does not sort.
+ * @param rows - The rows of ctx.sessions.list.
+ * @returns The cwd of the main-view session, or null when there is no main-view row or the cwd is missing.
  */
 function mainSessionCwdOf(rows) {
     const row = firstMainViewRow(rows);
@@ -92,11 +104,13 @@ function mainSessionCwdOf(rows) {
     return typeof row.cwd === 'string' && row.cwd !== '' ? row.cwd : null;
 }
 /**
- * 主视图会话的 id：与 mainSessionCwdOf 同一行（retainedBy.mainView > 0 的第一行）。
- * id 是 store 取数请求的 sessionId 参数（远程会话为 `zr~<serverId>~<id>` 虚拟形式，桥凭
- * 它改道）。行两种 id 形状都认（见 SessionRowLike 注）；都缺时 null——不带参数即本机行为。
- * @param rows - ctx.sessions.list 的行。
- * @returns 主视图会话的 id，没有主视图行或 id 缺失时 null。
+ * The main-view session's id: the same row as mainSessionCwdOf (the first row with
+ * retainedBy.mainView > 0). The id is the sessionId parameter of the store's fetch requests (for
+ * remote sessions the virtual `zr~<serverId>~<id>` form, which the bridge reroutes by). Both id
+ * shapes of a row are accepted (see the SessionRowLike note); when both are missing, null — no
+ * parameter means local behavior.
+ * @param rows - The rows of ctx.sessions.list.
+ * @returns The main-view session's id, or null when there is no main-view row or the id is missing.
  */
 function mainSessionIdOf(rows) {
     const row = firstMainViewRow(rows);
@@ -106,7 +120,7 @@ function mainSessionIdOf(rows) {
         return row.sessionId;
     return typeof row.id === 'string' && row.id !== '' ? row.id : null;
 }
-/** 目录里第一条主视图行（官方 publishMain 同款先到先得），没有则 null。 */
+/** The first main-view row in the directory (same first-come-first-served as the official publishMain), or null. */
 function firstMainViewRow(rows) {
     for (const row of rows) {
         if ((row.retainedBy?.mainView ?? 0) > 0)
@@ -114,14 +128,15 @@ function firstMainViewRow(rows) {
     }
     return null;
 }
-/** zen-remote 插件桥的虚拟会话 id 前缀（`zr~<serverId>~<原始 id>`，src/virtual-id.ts 同款）。 */
+/** The virtual session id prefix of the zen-remote plugin bridge (`zr~<serverId>~<original id>`, same as src/virtual-id.ts). */
 exports.VIRTUAL_ID_PREFIX = 'zr~';
 /**
- * 会话 id → 侧：`zr~` 前缀 + 非空 serverId 段 = 远程侧；本机 id（session-…）、
- * null、以及前缀后面不带 serverId 段的坏形状都算本机（坏虚拟 id 打到本机路由自然兜底，
- * 不会让面板挂死）。同侧判定只比较 serverId 字符串，不解析它的含义。
- * @param id - 主会话 id（mainSessionIdOf 的产出；null = 没有主会话）。
- * @returns 侧。
+ * Session id → side: the `zr~` prefix + a non-empty serverId segment = remote side; local ids
+ * (session-…), null, and bad shapes with no serverId segment after the prefix all count as local
+ * (a bad virtual id hitting the local routes fails naturally and never hangs the pane). The
+ * same-side check only compares the serverId string, without interpreting it.
+ * @param id - The main session id (mainSessionIdOf's output; null = no main session).
+ * @returns The side.
  */
 function sideOfSessionId(id) {
     if (id === null || !id.startsWith(exports.VIRTUAL_ID_PREFIX))
@@ -132,17 +147,19 @@ function sideOfSessionId(id) {
         return { kind: 'local' };
     return { kind: 'remote', serverId: rest.slice(0, separator) };
 }
-/** 两侧是否同侧：本机只跟本机同侧；远程侧再比 serverId（同机换会话算同侧）。 */
+/** Whether the two sides are the same: local only matches local; two remote sides also compare serverId (switching sessions on the same server is the same side). */
 function sideEquals(a, b) {
     if (a.kind !== b.kind)
         return false;
     return a.kind === 'remote' && b.kind === 'remote' ? a.serverId === b.serverId : true;
 }
 /**
- * 工作区列表的 cwd 回退：唯一项直接取 path；多项取 updatedAt 最近的一条（ISO-8601 字符串
- * 字典序即时间序；缺 updatedAt 当最旧，同刻先到先得）。空列表或选中项缺 path 返回 null。
- * @param items - ctx.workspaces.list 的行。
- * @returns 工作区 path，没有可用项时 null。
+ * The workspace-list cwd fallback: a single entry is taken via path directly; with several
+ * entries the most recent updatedAt wins (ISO-8601 strings sort lexicographically in time order;
+ * a missing updatedAt counts as oldest, same instant first come first served). Returns null for
+ * an empty list or a winner without a path.
+ * @param items - The rows of ctx.workspaces.list.
+ * @returns The workspace path, or null when nothing is usable.
  */
 function pickWorkspacePath(items) {
     let best = null;
@@ -157,28 +174,28 @@ function pickWorkspacePath(items) {
 };
 __modules["client/store.js"] = function (require, module, exports) {
 "use strict";
-// src/client/store.ts —— 面板的快照取数 store：fetch GET /zcode-executor/stream 流式读
-// （ReadableStream + TextDecoder 按行切，逐行过归约器），流断开或 fetch 异常退化为
-// GET /zcode-executor/snapshot 每 pollMs 轮询兜底，并按 retryMs 重试流，流恢复即停轮询。
-// 对外 getState / subscribe（useSyncExternalStore 兼容）/ start / stop / setScopeRepo；
-// 内部状态 = 归约器三键（table/baseline/synced，src/client/reducer.ts）+ 连接态 link/message
-// + 过滤仓库 scopeRepo（过滤本身由消费方做，store 只存）。
+// src/client/store.ts — the pane's snapshot data store: fetch GET /zcode-executor/stream and read it as a stream
+// (ReadableStream + TextDecoder splitting by line, each line run through the reducer); when the stream drops or fetch throws, degrade to
+// GET /zcode-executor/snapshot polling every pollMs as a fallback, retry the stream every retryMs, and stop polling as soon as the stream recovers.
+// Public surface: getState / subscribe (useSyncExternalStore compatible) / start / stop / setScopeRepo;
+// internal state = the reducer's three keys (table/baseline/synced, src/client/reducer.ts) + connection state link/message
+// + the repo filter scopeRepo (the filtering itself is done by the consumer; the store only stores it).
 //
-// 浏览器目标：不 import node:*，fetch/ReadableStream/TextDecoder/AbortController 全局即得。
-// 因此 stream/snapshot 两条路径常量在本文件复制（src/routes.ts 带 node:child_process 等，
-// 客户端不能引，构建内联会炸）；两边不一致时以 routes.ts 为准。
+// Browser target: no node:* imports; fetch/ReadableStream/TextDecoder/AbortController are all available as globals.
+// So the stream/snapshot path constants are duplicated in this file (src/routes.ts pulls in node:child_process etc.,
+// which the client cannot import; inlining it at build time would blow up); when the two disagree, routes.ts wins.
 //
-// snapshot 的喂法与流等价：先照响应体喂一条 connection 事件，已同步再走一轮
-// hello + 表 + synced（routes.ts stream 路由对已同步新客户端的回放形状）——归约器语义
-// 下这正好是「整表换血 + 回到已同步」，断流期间错过的一切由此对齐。
+// Feeding a snapshot is equivalent to the stream: first feed one connection event from the response body, then, once synced, run a full
+// hello + table + synced round (the replay shape routes.ts's stream route uses for a new client that is already synced) — under the reducer's semantics
+// this is exactly "replace the whole table + return to synced", aligning everything missed while the stream was down.
 //
-// 连接态语义：link/message 只由服务端事件驱动（流的 connection 行、snapshot 响应体），
-// 照归约器语义进状态；唯传递层自己出问题时 store 合成连接行，且三种病因分开表达：
-// 连 snapshot 都拉不到 → down「实时连接中断」（服务端已报 failed 时不覆盖——起不来的诊断优先）；
-// snapshot 回 401/403 → down「无权访问（admit 拒绝）」（传输是通的，病根在鉴权，不说「连接中断」）。
-// fetch 首响应限时 firstResponseMs：服务器收 TCP 不回时 fetch 永久挂起，
-// 超时按连接失败走退化；响应头到达即拆闹钟，流/正文的后续读取不限时（空闲是常态）。
-// 流挂、轮询挂这类退化各 console.warn 一条（去重位拦周期性重复，恢复即复位），其余全程静默。
+// Connection-state semantics: link/message are driven only by server events (the stream's connection line, the snapshot response body),
+// entering state per the reducer's semantics; only when the transport layer itself breaks does the store synthesize a connection line, and the three causes are expressed separately:
+// even snapshot unreachable → down "Live stream connection lost" (not overwritten when the server already reported failed — the cannot-start diagnosis wins);
+// snapshot returns 401/403 → down "Access denied (admit rejected)" (the transport works, the root cause is auth, so no "connection lost" wording).
+// fetch gets a first-response deadline of firstResponseMs: when the server accepts the TCP connection but never answers, fetch hangs forever,
+// on timeout treat it as a connection failure and degrade; the alarm is disarmed as soon as response headers arrive, and later stream/body reads are unlimited (idleness is normal).
+// Degradations such as a hung stream or hung polling each console.warn once (a dedupe flag blocks periodic repeats, reset on recovery); everything else stays silent.
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.REPO_PATH = exports.SNAPSHOT_PATH = exports.STREAM_PATH = void 0;
 exports.isUnbridgedResponse = isUnbridgedResponse;
@@ -186,101 +203,101 @@ exports.unbridgedMessageOf = unbridgedMessageOf;
 exports.createSnapshotStore = createSnapshotStore;
 const reducer_ts_1 = require("./client/reducer.js");
 const session_cwd_ts_1 = require("./client/session-cwd.js");
-/** 与 src/routes.ts 的 STREAM_ROUTE 一致（那边 import node:*，客户端不能引；测试断言两边相等防漂移）。 */
+/** Matches STREAM_ROUTE in src/routes.ts (that file imports node:*, which the client cannot import; tests assert the two stay equal to prevent drift). */
 exports.STREAM_PATH = '/zcode-executor/stream';
-/** 与 src/routes.ts 的 SNAPSHOT_ROUTE 一致（同上，测试断言相等）。 */
+/** Matches SNAPSHOT_ROUTE in src/routes.ts (same as above; tests assert equality). */
 exports.SNAPSHOT_PATH = '/zcode-executor/snapshot';
-/** 与 src/routes.ts 的 REPO_ROUTE 一致（同上；GET /…?cwd=… 返回 { repo }）。 */
+/** Matches REPO_ROUTE in src/routes.ts (same as above; GET /…?cwd=… returns { repo }). */
 exports.REPO_PATH = '/zcode-executor/repo';
 const LINKS = ['starting', 'live', 'down', 'failed'];
-/** admit 拒绝（snapshot 回 401/403）时合成的连接说明：传输是通的，病根在鉴权。 */
-const AUTH_DENIED_MESSAGE = '无权访问（admit 拒绝）：本机登录态可能已失效，重新登录 DSH 后自动恢复';
-/** 子客户端 zen-remote 拦截层回未桥接时的响应标记：503 + 这个响应头（decisions D28）。 */
+/** Connection note synthesized when admit rejects (snapshot returns 401/403): the transport works, the root cause is auth. */
+const AUTH_DENIED_MESSAGE = 'Access denied (admit rejected): your local login may have expired; it recovers automatically once you sign in to DSH again';
+/** Response marker when the child client's zen-remote interception layer answers unbridged: 503 + this header (decisions D28). */
 const UNBRIDGED_HEADER = 'x-zen-remote';
 const UNBRIDGED_HEADER_VALUE = 'unbridged';
-/** 未桥接体的错误码（协议定死；头是简写、体带 reason 细分）。 */
+/** Error code in the unbridged body (fixed by the protocol; the header is the shorthand, the body carries the finer reason). */
 const UNBRIDGED_CODE = 'zr-plugin-unbridged';
-/** 响应是不是子客户端拦截层回的「未桥接」。store 的取数路径与 index.tsx 的 repo 路径共用这一个判定。 */
+/** Whether the response is the child client interception layer's "unbridged". The store's fetch paths and index.tsx's repo path share this one check. */
 function isUnbridgedResponse(res) {
     return res.status === 503 && res.headers.get(UNBRIDGED_HEADER) === UNBRIDGED_HEADER_VALUE;
 }
 /**
- * 未桥接 reason → 面板横幅的中文原因（四类专名 + 其他附原文）。导出供测试对表。
- * not-on-server 与 version-mismatch 都归「服务端未安装同版本插件」——前者没装、后者装
- * 的不是同一版，对用户是同一件事：两端装同版本。
+ * Unbridged reason → the banner reason shown in the pane (four named kinds + others carry the raw reason). Exported for tests to compare against.
+ * not-on-server and version-mismatch both map to "the server does not have the same version installed" — the former is not installed at all, the latter
+ * is installed at a different version; to the user it is the same thing: have the same version on both ends.
  */
 function unbridgedMessageOf(reason) {
     switch (reason) {
         case 'not-on-server':
         case 'version-mismatch':
-            return '远程面板暂不可用：主服务端未安装同版本的本插件（两端装同版本后自动恢复）。';
+            return 'Remote pane temporarily unavailable: the server does not have the same version installed (it recovers automatically once both ends run the same version of this plugin).';
         case 'consent-off':
-            return '远程面板暂不可用：主服务端未允许转发整机数据（主服务端主人在 zen-remote 设置里同意后自动恢复）。';
+            return 'Remote pane temporarily unavailable: the server has not allowed forwarding whole-machine data (it recovers automatically once the primary server owner consents in zen-remote settings).';
         case 'offline':
-            return '远程面板暂不可用：中继离线（远程链路恢复后自动重试）。';
+            return 'Remote pane temporarily unavailable: the relay is offline (it retries automatically once the remote link is back).';
         case 'server-too-old':
-            return '远程面板暂不可用：主服务端的 zen-remote 版本过旧（升级服务端后自动恢复）。';
+            return 'Remote pane temporarily unavailable: the server version is too old (upgrade zen-remote on the server to recover automatically).';
         default:
-            return `远程面板暂不可用（插件桥未桥接，原因：${reason}），恢复后自动重试。`;
+            return `Remote pane temporarily unavailable (Plugin bridge not bridged, reason: ${reason}); it retries automatically once service is restored.`;
     }
 }
-/** 连接态守卫：JSON 来的字段不受类型标注约束，先认值再存。 */
+/** Connection-state guard: fields arriving as JSON are not bound by type annotations; check the value before storing. */
 function isLink(value) {
     return typeof value === 'string' && LINKS.includes(value);
 }
 function isRecord(value) {
     return typeof value === 'object' && value !== null;
 }
-/** 把未知抛出物变成一行可读文字（console 提示用）。 */
+/** Turns an unknown thrown value into one readable line (for console notes). */
 function describeError(err) {
     return err instanceof Error ? err.message : String(err);
 }
 /**
- * 建一个快照 store。构造后不取数，start() 才连；stop() 后可再 start() 从头连。
- * @param options - baseUrl 与两个注入计时（测试给小值）。
- * @returns store。
+ * Build a snapshot store. It does not fetch at construction; start() connects; after stop(), start() can connect again from scratch.
+ * @param options - baseUrl plus the two injectable timers (tests pass small values).
+ * @returns The store.
  */
 function createSnapshotStore(options) {
-    // 尾斜杠剥一次：调用方传 'http://host/' 时拼出 //zcode-executor/stream 会静默 404
+    // Strip the trailing slash once: if the caller passes 'http://host/', concatenation would yield //zcode-executor/stream, which silently 404s
     const baseUrl = options.baseUrl.replace(/\/+$/, '');
     const pollMs = options.pollMs ?? 1000;
     const retryMs = options.retryMs ?? 3000;
-    // 0 或负数的间隔会让轮询/重试变成紧密循环打爆服务器，构造时就拒绝
+    // Zero or negative intervals turn polling/retries into a tight loop that hammers the server; reject at construction
     if (!Number.isFinite(pollMs) || pollMs <= 0) {
-        throw new Error(`createSnapshotStore：pollMs 必须是正的有限数，收到 ${pollMs}`);
+        throw new Error(`createSnapshotStore: pollMs must be a positive finite number, got ${pollMs}`);
     }
     if (!Number.isFinite(retryMs) || retryMs <= 0) {
-        throw new Error(`createSnapshotStore：retryMs 必须是正的有限数，收到 ${retryMs}`);
+        throw new Error(`createSnapshotStore: retryMs must be a positive finite number, got ${retryMs}`);
     }
     const firstResponseMs = options.firstResponseMs ?? 15_000;
     if (!Number.isFinite(firstResponseMs) || firstResponseMs <= 0) {
-        throw new Error(`createSnapshotStore：firstResponseMs 必须是正的有限数，收到 ${firstResponseMs}`);
+        throw new Error(`createSnapshotStore: firstResponseMs must be a positive finite number, got ${firstResponseMs}`);
     }
     const safetyPollMs = options.safetyPollMs ?? 2_000;
     if (!Number.isFinite(safetyPollMs) || safetyPollMs < 0) {
-        throw new Error(`createSnapshotStore：safetyPollMs 必须是非负有限数（0 关闭），收到 ${safetyPollMs}`);
+        throw new Error(`createSnapshotStore: safetyPollMs must be a non-negative finite number (0 disables), got ${safetyPollMs}`);
     }
     const unbridgedRetryMs = options.unbridgedRetryMs ?? 5_000;
     if (!Number.isFinite(unbridgedRetryMs) || unbridgedRetryMs <= 0) {
-        throw new Error(`createSnapshotStore：unbridgedRetryMs 必须是正的有限数，收到 ${unbridgedRetryMs}`);
+        throw new Error(`createSnapshotStore: unbridgedRetryMs must be a positive finite number, got ${unbridgedRetryMs}`);
     }
     let state = { ...(0, reducer_ts_1.emptyState)(), link: 'starting', message: null, scopeRepo: null, dataAt: 0 };
     const listeners = new Set();
     let running = false;
     let polling = false;
     /**
-     * 当前主会话 id（setSession 存的）：stream/snapshot 请求带 `?sessionId=<id>`，null 不带
-     * （本机行为）。远程会话的 id 是 `zr~<serverId>~<id>` 虚拟形式，由桥改道。
+     * Current primary session id (stored by setSession): stream/snapshot requests carry `?sessionId=<id>`, null omits it
+     * (local behavior). A remote session's id is the virtual `zr~<serverId>~<id>` form, rerouted by the bridge.
      */
     let sessionId = null;
-    /** 正在跑的取数连接的侧（连接发起时记下）：侧变化重开的判据。null = 还没连过。 */
+    /** Side of the currently running fetch connection (recorded at connection time): the criterion for reopening on a side change. null = never connected. */
     let liveSide = null;
-    /** 上次响应是否「未桥接」（503 + x-zen-remote: unbridged）：重试节奏放宽 + 横幅换文案。 */
+    /** Whether the last response was "unbridged" (503 + x-zen-remote: unbridged): widens the retry cadence + switches the banner text. */
     let unbridged = false;
-    /** 退化提示去重位：每次退化只 console 一条，流恢复即复位（别让轮询/重试的周期性失败刷屏）。 */
+    /** Dedupe flag for degradation notices: only one console line per degradation, reset when the stream recovers (don't let polling/retry's periodic failures flood the console). */
     let warnedDegraded = false;
-    /** 安全网失败的独立去重位：安全网失败不改变连接态（流还活着），但一行告警必须有——
-     *  2026-10-07 真机教训：静默失败让「流被缓冲且安全网也挂」的组合完全不可见。 */
+    /** Separate dedupe flag for safety-net failures: a safety-net failure does not change connection state (the stream is still alive), but a warning line is a must —
+     *  2026-10-07 on-device lesson: silent failure made the "stream buffered and safety net also failing" combination completely invisible. */
     let warnedSafety = false;
     let streamController = null;
     let pollController = null;
@@ -288,18 +305,18 @@ function createSnapshotStore(options) {
     let retryTimer = null;
     let safetyTimer = null;
     const notify = () => {
-        // 遍历快照：某个回调里退订（或新订）不影响本轮（dsh-zen-remote compat/store.ts 同款）
+        // Iterate a snapshot: unsubscribing (or subscribing) inside a callback does not affect this round (same as dsh-zen-remote compat/store.ts)
         for (const fn of [...listeners])
             fn();
     };
-    /** 取数请求的会话参数：有主会话才带（桥凭它改道；本机路由的 sessionId 分支也认它）。 */
+    /** Session parameter for fetch requests: carried only when there is a primary session (the bridge reroutes by it; the local route's sessionId branch also honors it). */
     const sessionQuery = () => (sessionId !== null ? `?sessionId=${encodeURIComponent(sessionId)}` : '');
-    /** 未桥接时节奏放宽到不短于 unbridgedRetryMs（「不疯狂重试」），平时照常规。 */
+    /** While unbridged, widen the cadence to no shorter than unbridgedRetryMs ("no frantic retries"); otherwise the regular cadence. */
     const retryDelayNow = () => (unbridged ? Math.max(retryMs, unbridgedRetryMs) : retryMs);
     const pollDelayNow = () => (unbridged ? Math.max(pollMs, unbridgedRetryMs) : pollMs);
-    /** 响应是不是子客户端拦截层回的「未桥接」（503 + x-zen-remote: unbridged）。 */
+    /** Whether the response is the child client interception layer's "unbridged" (503 + x-zen-remote: unbridged). */
     const isUnbridged = isUnbridgedResponse;
-    /** 未桥接体里的 reason（协议形状 {"ok":false,"error":{"code","reason"}}），读不出回 'unknown'。 */
+    /** The reason in the unbridged body (protocol shape {"ok":false,"error":{"code","reason"}}); returns 'unknown' when it cannot be read. */
     const reasonOfUnbridged = async (res) => {
         try {
             const body = (await res.json());
@@ -308,26 +325,26 @@ function createSnapshotStore(options) {
             }
         }
         catch {
-            // 体不是 JSON / 已被消费：头已证明是未桥接，reason 未知
+            // Body is not JSON / already consumed: the header already proved unbridged, reason unknown
         }
         return 'unknown';
     };
-    /** 未桥接进面板：合成 down + 中文原因（沿用横幅位置），不喂 503 体（它不是快照数据）。 */
+    /** Unbridged into the pane: synthesize down + a human-readable reason (reusing the banner slot); do not feed the 503 body (it is not snapshot data). */
     const noteUnbridged = (reason) => {
         unbridged = true;
         const message = unbridgedMessageOf(reason);
         if (state.link === 'down' && state.message === message)
-            return; // 同原因不重复打扰订阅者
+            return; // same reason: don't disturb subscribers again
         const before = state;
         accept({ type: 'connection', link: 'down', message });
         if (state !== before)
             notify();
     };
     /**
-     * 首响应闹钟：给一次 fetch 挂上「多久没等到响应头就 abort」的计时。
-     * 响应头一到必须 disarm（之后的正文/流读不限时——流空闲本来就可能很久）；超时的 abort
-     * 与 stop() 的主动 abort 都让 fetch 以 rejection 收场，靠 timedOut() 区分：前者算连接失败
-     * 走退化，后者是主动停、静默。
+     * First-response alarm: arms a per-fetch timer for "how long to wait for response headers before aborting".
+     * It must be disarmed as soon as headers arrive (later body/stream reads are unlimited — stream idleness can legitimately last long); a timed-out abort
+     * and stop()'s deliberate abort both end fetch with a rejection; timedOut() tells them apart: the former counts as a connection failure
+     * and degrades, the latter is a deliberate stop and stays silent.
      */
     const armFirstResponse = (controller) => {
         let timedOut = false;
@@ -343,15 +360,15 @@ function createSnapshotStore(options) {
         };
     };
     /**
-     * 一条事件进归约器（静默，不通知）。connection 行顺带把 link/message 存进状态
-     * （归约器只管同步语义，展示用的连接态归 store）。无事发生时不换引用。
+     * Feed one event into the reducer (silently, no notify). A connection line also stores link/message into state
+     * (the reducer only handles sync semantics; the display-facing connection state belongs to the store). No reference change when nothing happened.
      */
     const accept = (msg) => {
         const prev = state;
         const core = (0, reducer_ts_1.applyEvent)(prev, msg);
         let link = prev.link;
         let message = prev.message;
-        // link 不认识就整行不认：非法 connection 行连 message 都不更新（归约器对它同样零副作用）
+        // An unrecognized link invalidates the whole line: a malformed connection line does not update even message (the reducer likewise has zero side effects on it)
         if (isRecord(msg) && msg.type === 'connection' && isLink(msg.link)) {
             link = msg.link;
             message = typeof msg.message === 'string' ? msg.message : null;
@@ -360,7 +377,7 @@ function createSnapshotStore(options) {
             return;
         state = { ...core, link, message, scopeRepo: prev.scopeRepo, dataAt: Date.now() };
     };
-    /** snapshot 响应体走与流等价的归约路径：connection 事件 +（已同步时）hello+表+synced 回放。 */
+    /** The snapshot response body takes the same reducer path as the stream: connection event + (when synced) a hello+table+synced replay. */
     const acceptSnapshot = (body) => {
         if (!isRecord(body))
             return;
@@ -378,7 +395,7 @@ function createSnapshotStore(options) {
         if (state !== before)
             notify();
     };
-    /** 流断开：进轮询兜底，并按 retryMs 重试流（未桥接时放宽节奏）。 */
+    /** Stream down: fall back to polling and retry the stream every retryMs (cadence widened while unbridged). */
     const onStreamDown = () => {
         if (!running)
             return;
@@ -394,7 +411,7 @@ function createSnapshotStore(options) {
         polling = true;
         pollTimer = setTimeout(() => void runPoll('degraded'), pollDelayNow());
     };
-    /** 流活着时的安全网轮询：低频拉 snapshot，防传输层把流缓冲住（见 options.safetyPollMs 注）。 */
+    /** Safety-net polling while the stream is alive: pull snapshot at low frequency so the transport layer cannot buffer the stream shut (see options.safetyPollMs). */
     const startSafetyPoll = () => {
         if (safetyPollMs <= 0 || safetyTimer !== null || !running)
             return;
@@ -408,10 +425,10 @@ function createSnapshotStore(options) {
         }
     };
     /**
-     * 一轮 snapshot 轮询：拉得到喂归约器，拉不到/超时合成 down；degraded（流断的兜底，按 pollMs
-     * 连轴转）与 safety（流活着的安全网，按 safetyPollMs 低频）共用本体，只在「响应要不要收」与
-     * 「下一轮要不要排」上分叉：degraded 在流恢复后丢弃晚到响应（不倒拨新状态），safety 只要还
-     * 在跑就收（响应取自服务端当前状态，与服务端发给流的是同一份，回环毫秒级的在途差不构成倒拨）。
+     * One round of snapshot polling: feed the reducer on success, synthesize down on failure/timeout; degraded (the stream-down fallback, spinning
+     * every pollMs) and safety (the stream-alive safety net, low-frequency per safetyPollMs) share this body and differ only in
+     * "whether to accept the response" and "whether to schedule the next round": degraded discards late responses after the stream recovers (no rolling state backward), while safety accepts
+     * as long as it is still running (the response reflects the server's current state, the same data the server would send on the stream; a millisecond-scale in-flight skew is not a rollback).
      */
     const runPoll = async (mode) => {
         if (mode === 'degraded') {
@@ -430,22 +447,22 @@ function createSnapshotStore(options) {
         try {
             const res = await fetch(`${baseUrl}${exports.SNAPSHOT_PATH}${sessionQuery()}`, {
                 signal: controller.signal,
-                cache: 'no-store', // 防任何 HTTP 缓存层扣下 GET 响应（2026-10-07 真机排查加）
+                cache: 'no-store', // keep any HTTP caching layer from holding the GET response (added during 2026-10-07 on-device debugging)
             });
-            alarm.disarm(); // 响应头到了：本轮不再限时
+            alarm.disarm(); // headers arrived: this round is no longer time-limited
             if (isUnbridged(res)) {
-                // 插件桥没桥上（远程会话）：横幅说原因、节奏放宽，绝不退化成本机数据
-                //（请求始终带 sessionId，桥恢复后自动接上）
+                // The plugin bridge is not bridged (remote session): the banner explains why, the cadence widens, and it never degrades to local data
+                //(requests always carry sessionId; it reconnects automatically once the bridge recovers)
                 noteUnbridged(await reasonOfUnbridged(res));
             }
             else if (res.status === 401 || res.status === 403) {
-                // 服务端明确拒了鉴权：传输其实是通的，「连接中断」会误导排障
+                // The server explicitly rejected auth: the transport actually works, "connection lost" would mislead debugging
                 noteAuthDenied();
             }
             else {
                 if (!res.ok)
                     throw new Error(`snapshot HTTP ${res.status}`);
-                unbridged = false; // 正常响应：未桥接解除（如主人刚在服务端点了同意），节奏回常规
+                unbridged = false; // normal response: unbridged cleared (e.g. the owner just consented on the server), cadence back to regular
                 const body = await res.json();
                 if (running && (mode === 'safety' || polling))
                     acceptSnapshot(body);
@@ -453,20 +470,20 @@ function createSnapshotStore(options) {
         }
         catch (err) {
             alarm.disarm();
-            // stop 的主动 abort（running 已为 false）静默；超时的 abort 算连接失败，不吞
+            // stop's deliberate abort (running already false) stays silent; a timed-out abort counts as a connection failure, not swallowed
             if (!running || (controller.signal.aborted && !alarm.timedOut()))
                 return;
-            // 安全网的失败不打扰连接态（流还活着），但各病因打一条告警（去重）：静默失败曾让
-            // 「流被缓冲 + 安全网也挂」的组合整整一天不可见（2026-10-07 教训）
+            // Safety-net failures don't disturb connection state (the stream is still alive), but each cause gets one warning (deduped): silent failure once made
+            // the "stream buffered + safety net also down" combination invisible for a whole day (2026-10-07 lesson)
             if (mode === 'safety' && !warnedSafety) {
                 warnedSafety = true;
-                console.warn(`[zcode-executor] 安全网 snapshot 拉取失败（流仍连着，中途输出可能不刷新）：${alarm.timedOut() ? `${firstResponseMs}ms 没等到响应` : describeError(err)}`);
+                console.warn(`[zcode-executor] Safety-net snapshot fetch failed (stream still connected, mid-stream output may not refresh): ${alarm.timedOut() ? `no response within ${firstResponseMs}ms` : describeError(err)}`);
             }
             if (mode === 'degraded') {
-                // 每次退化只提示一条：去重位拦住之后轮询周期的重复失败，别刷屏
+                // One notice per degradation: the dedupe flag blocks repeated failures from later polling cycles, avoiding console flooding
                 if (!warnedDegraded) {
                     warnedDegraded = true;
-                    console.warn(`[zcode-executor] snapshot 轮询不可达，连接态转 down：${alarm.timedOut() ? `${firstResponseMs}ms 没等到响应` : describeError(err)}`);
+                    console.warn(`[zcode-executor] snapshot polling unreachable, connection state going down: ${alarm.timedOut() ? `no response within ${firstResponseMs}ms` : describeError(err)}`);
                 }
                 noteTransportDown();
             }
@@ -480,27 +497,27 @@ function createSnapshotStore(options) {
                 pollTimer = setTimeout(() => void runPoll('degraded'), pollDelayNow());
         }
         else if (running && !polling) {
-            // 退化轮询接管期间安全网不排；流恢复（stopPolling）后由恢复点重排
+            // The safety net doesn't schedule while degraded polling owns the loop; the recovery point reschedules after the stream recovers (stopPolling)
             safetyTimer = setTimeout(() => void runPoll('safety'), safetyPollMs);
         }
     };
-    /** 连 snapshot 都不可达：整个数据源看不见了，合成 down（已在 down / failed 不重复打扰订阅者）。 */
+    /** Even snapshot unreachable: the whole data source is gone, synthesize down (no repeat disturbance when already down / failed). */
     const noteTransportDown = () => {
-        // failed 是服务端自己的诊断（watch 起不来 + 原因），transport 全断盖不掉它——
-        // 「起不来」比「看不见」更接近病根，覆盖掉会误导排障
+        // failed is the server's own diagnosis (watch failed to start + reason); a full transport outage must not erase it —
+        // "cannot start" is closer to the root cause than "cannot see"; overwriting it would mislead debugging
         if (state.link === 'down' || state.link === 'failed')
             return;
         const before = state;
-        accept({ type: 'connection', link: 'down', message: '实时连接中断，正在重试' });
+        accept({ type: 'connection', link: 'down', message: 'Live stream connection lost, retrying' });
         if (state !== before)
             notify();
     };
-    /** admit 拒绝（401/403）：连接态仍记 down（横幅位置不变），message 把病根与出路说清；
-     *  轮询照常继续，用户重新登录后下一轮自动恢复。
-     *  与 noteTransportDown 的守卫不对称是有意的：401/403 是服务端的权威响应而非本函数合成的
-     *  down——响应能回来本身就证明传输是通的，病根在鉴权；所以它允许更新 failed（「起不来」的
-     *  旧诊断在服务端亲口改判「请求被拒」时让位于更接近病根的说法），而 transport 全断只是
-     *  「看不见」，那个猜测盖不掉服务端自己的 failed 诊断。 */
+    /** Admit rejection (401/403): connection state still records down (banner slot unchanged), and message explains the root cause and the way out;
+     *  polling continues as usual, and the next round recovers automatically after the user signs in again.
+     *  The guard asymmetry vs noteTransportDown is intentional: 401/403 is the server's authoritative response, not a down synthesized by this
+     *  function — a response coming back at all proves the transport works and the root cause is auth; so it may update failed (the stale
+     *  "cannot start" diagnosis yields to the truer account when the server itself re-judges it as "request rejected"), while a full transport outage is only
+     *  "cannot see", a guess that must not erase the server's own failed diagnosis. */
     const noteAuthDenied = () => {
         if (state.link === 'down' && state.message === AUTH_DENIED_MESSAGE)
             return;
@@ -509,29 +526,29 @@ function createSnapshotStore(options) {
         if (state !== before)
             notify();
     };
-    /** 连一次流：逐行喂归约器；任何形状的收场（读到底、报错、被掐、首响应超时）都走断流处理。 */
+    /** Connect the stream once: feed the reducer line by line; every kind of ending (read to EOF, error, aborted, first-response timeout) goes through stream-down handling. */
     const connectStream = async () => {
         if (!running)
             return;
         const controller = new AbortController();
         streamController = controller;
         const alarm = armFirstResponse(controller);
-        liveSide = (0, session_cwd_ts_1.sideOfSessionId)(sessionId); // 本连接的侧：之后 setSession 的侧变化据此判重开
+        liveSide = (0, session_cwd_ts_1.sideOfSessionId)(sessionId); // this connection's side: later setSession side changes are judged against it for reopening
         try {
             const res = await fetch(`${baseUrl}${exports.STREAM_PATH}${sessionQuery()}`, {
                 signal: controller.signal,
                 headers: { accept: 'application/x-ndjson' },
-                cache: 'no-store', // 同上：流请求也不许任何缓存层介入
+                cache: 'no-store', // same as above: no caching layer may touch the stream request either
             });
-            alarm.disarm(); // 响应头到了：之后的流读不限时（watch 空闲时长时间无行是常态）
+            alarm.disarm(); // headers arrived: later stream reads are unlimited (long gaps between lines are normal while watch is idle)
             if (isUnbridged(res))
                 noteUnbridged(await reasonOfUnbridged(res));
             if (!res.ok || res.body === null)
                 throw new Error(`stream HTTP ${res.status}`);
-            unbridged = false; // 流接上了：未桥接解除，节奏回常规
-            stopPolling(); // 流恢复即停退化轮询；若刚连上又断，onStreamDown 会再排
-            startSafetyPoll(); // 安全网回到低频节奏（退化期间它让位）
-            warnedDegraded = false; // 流活了：退化提示位复位，下次再退化才再提示
+            unbridged = false; // stream connected: unbridged cleared, cadence back to regular
+            stopPolling(); // stream recovered: stop degraded polling; if it drops again right away, onStreamDown reschedules
+            startSafetyPoll(); // the safety net returns to its low-frequency cadence (it yields during degradation)
+            warnedDegraded = false; // stream alive: reset the degradation notice flag; only a new degradation notifies again
             const reader = res.body.getReader();
             const decoder = new TextDecoder();
             let buffer = '';
@@ -554,7 +571,7 @@ function createSnapshotStore(options) {
                         parsed = JSON.parse(line);
                     }
                     catch {
-                        continue; // 坏行跳过（服务端对坏行同款容错）
+                        continue; // skip malformed lines (the server tolerates them the same way)
                     }
                     const before = state;
                     accept(parsed);
@@ -562,19 +579,19 @@ function createSnapshotStore(options) {
                         notify();
                 }
             }
-            // 正常读到底也是断流（服务端关了流）；残缺的末行没有换行符，视为截断丢弃
+            // Reading to EOF normally is also a stream drop (the server closed the stream); a truncated last line without a newline is treated as cut off and discarded
         }
         catch (err) {
             alarm.disarm();
-            // 连接已被换掉（侧切换重开 abort 旧流、新连接已顶上，streamController 不再是本
-            // 连接）或主动 stop：静默收场——旧连接的收场不代表数据源健康状况，且侧切换每次
-            // 都会踩一遍，「退化」warn 属误报（decisions D28）。其余（真失败与超时）各打一条，
-            // 去重位拦住重试期的周期性重复。
+            // The connection has already been replaced (a side switch aborted the old stream and a new connection has taken over, so streamController is no longer
+            // this connection) or stop() was called deliberately: end silently — an old connection's ending says nothing about the data source's health,
+            // and a side switch hits this every time, so a "degraded" warn would be a false positive (decisions D28). The rest (real failures and timeouts)
+            // each get one line, with the dedupe flag blocking periodic repeats during the retry window.
             if (streamController !== controller || !running)
                 return;
             if (!warnedDegraded) {
                 warnedDegraded = true;
-                console.warn(`[zcode-executor] 实时流连接失败，退化为 snapshot 轮询兜底：${alarm.timedOut() ? `${firstResponseMs}ms 没等到响应` : describeError(err)}`);
+                console.warn(`[zcode-executor] Live stream connection failed, falling back to snapshot polling: ${alarm.timedOut() ? `no response within ${firstResponseMs}ms` : describeError(err)}`);
             }
         }
         finally {
@@ -584,10 +601,10 @@ function createSnapshotStore(options) {
         if (!running)
             return;
         if (controller.signal.aborted && !alarm.timedOut())
-            return; // stop 的主动掐断不算退化
+            return; // stop()'s deliberate abort is not a degradation
         onStreamDown();
     };
-    /** 停掉在途取数（定时器与两个 abort），不动 running：stop 与侧切换重开共用。 */
+    /** Halt in-flight fetches (timers and both aborts) without touching running: shared by stop and side-switch restarts. */
     const halt = () => {
         stopPolling();
         if (retryTimer !== null) {
@@ -603,7 +620,7 @@ function createSnapshotStore(options) {
         pollController?.abort();
         pollController = null;
     };
-    /** 侧切换的清屏：表/基线/同步态归零、连接态回 starting；scopeRepo 是外层的过滤意图，保留。 */
+    /** The side-switch clear: table/baseline/synced reset to zero and connection state back to starting; scopeRepo is the outer filter intent and is kept. */
     const resetForSide = () => {
         state = { ...(0, reducer_ts_1.emptyState)(), link: 'starting', message: null, scopeRepo: state.scopeRepo, dataAt: 0 };
         unbridged = false;
@@ -630,15 +647,15 @@ function createSnapshotStore(options) {
         },
         setSession: (next) => {
             const side = (0, session_cwd_ts_1.sideOfSessionId)(next);
-            // 正在跑的连接与新的侧不同侧才重开（本机 ↔ 远程、或两台主服务端之间）；同侧内换
-            // 会话只换后续请求的参数，数据是整机的、流不动。liveSide 为 null（还没连过/已停）
-            // 时不重开：start 的下一次连接自然用新参数。
+            // Reopen only when the running connection's side differs from the new side (local ↔ remote, or between two primary servers); switching
+            // sessions within the same side only changes the parameter of later requests — the data is whole-machine, the stream stays untouched.
+            // When liveSide is null (never connected / stopped) no reopen: start's next connection naturally uses the new parameter.
             const restart = running && liveSide !== null && !(0, session_cwd_ts_1.sideEquals)(liveSide, side);
             sessionId = next;
             if (!restart)
                 return;
-            halt(); // 关掉当前流与兜底（在途的无参/旧侧请求作废）
-            resetForSide(); // 清空面板数据：旧侧的整机数据对新侧是错的
+            halt(); // shut the current stream and fallbacks (in-flight parameterless/old-side requests are voided)
+            resetForSide(); // clear the pane data: the old side's whole-machine data is wrong for the new side
             void connectStream();
         },
         setScopeRepo: (repo) => {
@@ -653,15 +670,21 @@ function createSnapshotStore(options) {
 __modules["client/view.js"] = function (require, module, exports) {
 "use strict";
 // SPDX-License-Identifier: Apache-2.0
-// 衍生自 zcode-executor（github.com/kyomio/zcode-executor）的 hooks/view.mjs（Apache-2.0），
-// 2026-10-07 搬入；本文件继续按 Apache-2.0 授权，许可证全文见上游仓库 LICENSE。
-// src/client/view.ts —— 观察面板的纯计算：按所属仓库过滤、分三段、结果与标题文案、时长角标、
-// 回复折叠判定。自 zcode-executor 的 hooks/view.mjs 逐字搬入（2026-10-07），只加 TypeScript
-// 类型不改逻辑；语义与其 test/view.test.mjs 对齐（本插件的 test/view.test.mjs 是等价改写）。
-// 不搬 CC mod 专属的 toastsFor / statusLine / applyLine / EMPTY_PANEL / startFailure；
-// scopeNote / repoName 也在搬运清单之外（由面板层自行处理）。
-// 输入是 watch --json 的快照，字段表见 zcode-executor PRD 第 4 节与 lib/snapshot.mjs:242-260。
-// 纯函数：不 import lib/（mod 运行环境没有 Node 的约定沿用），不碰 DOM、不 fetch。
+// Derived from zcode-executor (github.com/kyomio/zcode-executor) hooks/view.mjs (Apache-2.0);
+// moved here on 2026-10-07. This file remains under Apache-2.0; see the upstream LICENSE for the
+// full text.
+// src/client/view.ts — pure computations for the watch pane: filter by owning repo, split into
+// three sections, outcome and heading copy, elapsed badge, and the reply fold decision. Moved
+// verbatim from zcode-executor's hooks/view.mjs (2026-10-07), adding TypeScript types without
+// changing logic; semantics match its test/view.test.mjs (this plugin's test/view.test.mjs is an
+// equivalent rewrite).
+// CC mod-specific toastsFor / statusLine / applyLine / EMPTY_PANEL / startFailure were not
+// carried over; scopeNote / repoName were also left off the move list (the pane layer handles
+// those itself).
+// The input is a watch --json snapshot; see the field table in zcode-executor PRD section 4 and
+// lib/snapshot.mjs:242-260.
+// Pure functions: no lib/ imports (keeping the mod-runtime convention of assuming no Node), no
+// DOM access, no fetch.
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.filterByRepo = filterByRepo;
 exports.outcomeOf = outcomeOf;
@@ -671,67 +694,69 @@ exports.cornerOf = cornerOf;
 exports.sectionsOf = sectionsOf;
 exports.plainLine = plainLine;
 exports.replyFold = replyFold;
-// 已结束成卡片的窗口 30 分钟（2026-10-07 用户改规格，CC mod 原值 10 分钟）；已结束行可点开
-// 成卡片（交互在 pane/cards 层，本文件只管分段）。回复折叠阈值 replyFold 见其自身注释。
-const RECENT_MS = 30 * 60 * 1000; // 结束 30 分钟内的会话在「已结束」里以卡片显示
+// 30-minute window for an ended session to still render as a card (spec changed by the user on
+// 2026-10-07; the CC mod original was 10 minutes); ended rows can be expanded into a card (the
+// interaction lives in the pane/cards layer; this file only handles sectioning). For the reply
+// fold threshold see the replyFold comment.
+const RECENT_MS = 30 * 60 * 1000; // sessions ended within 30 minutes render as cards in the "ended" section
 const DONE_LIMIT = 5;
 const OUTCOMES = {
-    done: { glyph: '✓', label: '已完成', color: 'success' },
-    timeout: { glyph: '◷', label: '已超时', color: 'warning' },
-    failed: { glyph: '✕', label: '执行失败', color: 'error' },
-    exited: { glyph: '✕', label: '执行失败', color: 'error' },
-    cancelled: { glyph: '–', label: '已取消', color: 'inactive' },
+    done: { glyph: '✓', label: 'Done', color: 'success' },
+    timeout: { glyph: '◷', label: 'Timed out', color: 'warning' },
+    failed: { glyph: '✕', label: 'Failed', color: 'error' },
+    exited: { glyph: '✕', label: 'Failed', color: 'error' },
+    cancelled: { glyph: '–', label: 'Cancelled', color: 'inactive' },
 };
 const timeOf = (iso) => (iso ? Date.parse(iso) : NaN);
-/** 只留所属仓库等于 repo 的会话；repo 为 null（Claude 会话不在 git 仓库里）时全留。repo 为 null 的会话在过滤时隐藏。 */
+/** Keep only sessions whose owning repo equals repo; when repo is null (a session not inside a git repo), keep all. Sessions with a null repo are hidden by the filter. */
 function filterByRepo(sessions, repo) {
     if (repo === null || repo === undefined)
         return [...sessions];
     return sessions.filter((s) => s.repo === repo);
 }
-/** 已结束会话的结果文案：exited 没有结果记录时是「已退出」，idle 没有结果是「空闲」。 */
+/** Outcome copy for ended sessions: exited with no outcome record shows "Exited"; idle with no outcome shows "Idle". */
 function outcomeOf(session) {
     const known = OUTCOMES[session.lastOutcome ?? ''];
     if (known)
         return known;
     if (session.phase === 'idle')
-        return { glyph: '○', label: '空闲', color: 'inactive' };
+        return { glyph: '○', label: 'Idle', color: 'inactive' };
     if (session.lastOutcome === null || session.lastOutcome === undefined)
-        return { glyph: '–', label: '已退出', color: 'inactive' };
+        return { glyph: '–', label: 'Exited', color: 'inactive' };
     return { glyph: '?', label: String(session.lastOutcome), color: 'inactive' };
 }
-/** 卡片标题的状态文案与配色；kind 告诉布局用哪种图标（pulse 脉冲、wait 转圈、其余用 glyph）。 */
+/** Status copy and color for the card heading; kind tells the layout which icon to use (pulse, wait spinner, otherwise glyph). */
 function headOf(session) {
     if (session.phase === 'stale')
-        return { kind: 'glyph', glyph: '⚠', label: '执行进程已中断', color: 'error' };
+        return { kind: 'glyph', glyph: '⚠', label: 'Run interrupted', color: 'error' };
     if (session.phase === 'pending') {
         const p = session.pendingDetail;
         const label = p?.kind === 'question'
-            ? `挂起：提问 ${p.questionTexts?.length ?? 0} 条`
-            : `挂起：审批请求（${p?.toolName ?? '未知工具'}）`;
+            ? `Pending: ${p.questionTexts?.length ?? 0} question(s)`
+            : `Pending: approval request (${p?.toolName ?? 'unknown tool'})`;
         return { kind: 'glyph', glyph: '⏸', label, color: 'warning' };
     }
     const q = session.offpeakQueue;
     if (session.phase === 'running' && q?.phase === 'queued') {
-        return { kind: 'wait', label: q.position === null || q.position === undefined ? '闲时排队中' : `闲时排队中，第 ${q.position} 位`, color: 'suggestion' };
+        return { kind: 'wait', label: q.position === null || q.position === undefined ? 'Off-peak queued' : `Off-peak queued (#${q.position})`, color: 'suggestion' };
     }
     if (session.phase === 'running' && q?.phase === 'ready')
-        return { kind: 'wait', label: '闲时已就绪，等待开始', color: 'suggestion' };
-    return { kind: 'pulse', label: '执行中', color: 'success' };
+        return { kind: 'wait', label: 'Off-peak slot ready, waiting to start', color: 'suggestion' };
+    return { kind: 'pulse', label: 'Running', color: 'success' };
 }
-/** 「N 分钟」「N 小时 M 分」；since 为空或解析不了给 null（卡片右上角就不显示）。 */
+/** "N min" / "H h M min"; null when since is missing or unparseable (the card corner then shows nothing). */
 function elapsed(since, now) {
     const t = timeOf(since);
     if (Number.isNaN(t))
         return null;
     const m = Math.max(0, Math.floor((now - t) / 60000));
     if (m < 1)
-        return '不到 1 分钟';
+        return 'under 1 min';
     if (m < 60)
-        return `${m} 分钟`;
-    return `${Math.floor(m / 60)} 小时 ${m % 60} 分`;
+        return `${m} min`;
+    return `${Math.floor(m / 60)} h ${m % 60} min`;
 }
-/** 卡片右上角：执行中「已运行」、挂起「已等待」、排队「已排」、中断只写时长。 */
+/** Card corner: running shows "Running <span>", pending "Waited <span>", queued "Queued <span>"; stale shows just the duration. */
 function cornerOf(session, now) {
     const span = elapsed(session.since, now);
     if (span === null)
@@ -739,16 +764,17 @@ function cornerOf(session, now) {
     if (session.phase === 'stale')
         return span;
     if (session.phase === 'pending')
-        return `已等待 ${span}`;
+        return `Waited ${span}`;
     if (headOf(session).kind === 'wait')
-        return `已排 ${span}`;
-    return `已运行 ${span}`;
+        return `Queued ${span}`;
+    return `Running ${span}`;
 }
 /**
- * 分三段：待处理（挂起、中断）、执行中（含闲时排队）、已结束（exited、idle）。
- * 已结束按 since 新的在前、没有 since 的排最后，只留前 limit 条（面板传 20，不传保持
- * CC mod 的 5 条）；其中结束 30 分钟内的进 recent（卡片），其余进 rows（一行，可点开成卡片）。
- * counts.done 是已结束的总数，不受 limit 限制。
+ * Split into three sections: todo (pending, stale), doing (running, including off-peak queued),
+ * ended (exited, idle). Ended sessions sort newest-first by since with missing-since last, and
+ * only the first limit are kept (the pane passes 20; leaving it out keeps the CC mod value of
+ * 5); those ended within 30 minutes go to recent (cards), the rest to rows (one line, expandable
+ * into a card). counts.done is the total number of ended sessions and ignores limit.
  */
 function sectionsOf(sessions, now, limit = DONE_LIMIT) {
     const newestFirst = (a, b) => {
@@ -779,29 +805,37 @@ function sectionsOf(sessions, now, limit = DONE_LIMIT) {
     };
 }
 /**
- * 回复的一行文字（收起时用）：只去掉纯排版的 Markdown 记号，内容里的符号一个不动。
- * 行首的标题 `# `、无序列表 `- ` `* ` `+ `、引用 `> `（记号后面必须跟空格才算）；表格行（以 `|` 开头）首尾的竖线；
- * 反引号代码以外成对的 `**加粗**` 记号。有序列表的编号保留（表示步骤顺序）；`__` 一律不动（常是 `__init__` 这类内容）。
- * 纯排版的行返回 ''：空行、`…`、代码块围栏、表格分隔行、整行分隔线（`---` `***` `___`）。
+ * One line of a reply (used when collapsed): strips only layout-only Markdown markers and leaves
+ * every content symbol untouched. Line-leading headings `# `, unordered list `- ` `* ` `+ `,
+ * quote `> ` (the marker must be followed by a space to count); leading and trailing pipes on
+ * table rows (lines starting with `|`); paired `**bold**` markers outside backtick code. Ordered
+ * list numbers are kept (they express step order); `__` is never touched (often content like
+ * `__init__`).
+ * Layout-only lines return '': blank lines, `…`, code fences, table separator rows, and full-line
+ * rules (`---` `***` `___`).
  */
 function plainLine(raw) {
     const line = String(raw ?? '').trim();
     if (!line || line === '…' || /^(```|~~~)/.test(line))
         return '';
     if (line.startsWith('|') && /^[\s|:-]+$/.test(line))
-        return ''; // 表格分隔行 | --- | :-: |
+        return ''; // table separator row | --- | :-: |
     if (/^([-*_])(\s*\1){2,}\s*$/.test(line))
-        return ''; // 分隔线
+        return ''; // horizontal rule
     let text = line.replace(/^(#{1,6}|[-*+]|>)\s+/, '');
     if (line.startsWith('|'))
         text = text.replace(/^\|/, '').replace(/\|$/, '');
     return text.split(/(`[^`]*`)/).map((part, i) => (i % 2 === 1 ? part : part.replace(/\*\*(?=\S)(.+?)(?<=\S)\*\*/g, '$1'))).join('').trim();
 }
 /**
- * 回复要不要折叠：按原文里有内容的行（plainLine 非空）数，超过 limit 行才折叠。
- * 返回 { fold, lines }：fold 为 false 时整段按 Markdown 显示、不出按钮；为 true 时 lines 是收起时显示的前 limit 行。
- * limit = 2 复刻 CC mod 原值（2026-10-07 晚间定案：当日早先改的 1 行是在「不折叠分支被 CSS
- * 藏死、短回复整段不可见」的坏行为下定的；回到 CC mod 语义——≤2 行整段显示、>2 行收两行加展开）。
+ * Whether to fold a reply: counts content-bearing lines of the raw text (plainLine non-empty)
+ * and folds only past limit lines. Returns { fold, lines }: when fold is false the whole reply
+ * renders as Markdown with no button; when true, lines holds the first limit lines shown while
+ * collapsed.
+ * limit = 2 mirrors the CC mod original value (settled the evening of 2026-10-07: the earlier
+ * same-day change to 1 line was decided under the bad behavior where the non-fold branch was
+ * hidden by CSS and short replies became entirely invisible; back to CC mod semantics — ≤2 lines
+ * shown whole, >2 lines collapsed to two plus an expand button).
  */
 function replyFold(markdown, limit = 2) {
     const lines = String(markdown ?? '').split('\n').map(plainLine).filter(Boolean);
@@ -814,20 +848,21 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.pickComponent = pickComponent;
 exports.pickMarkdownText = pickMarkdownText;
 exports.hostModules = hostModules;
-/** 探测到的 primitives 模块（null = 模块表没有它，全部自绘/自渲）。 */
+/** The probed primitives module (null = the module table lacks it; everything self-drawn/self-rendered). */
 let hostPrimitives = null;
 try {
     hostPrimitives = require('@deepseek-ai/dsh-client-ui-primitives');
 }
 catch {
-    hostPrimitives = null; // 老宿主没有 primitives：面板退化为自绘图标与自绘 Markdown
+    hostPrimitives = null; // older hosts lack primitives: the pane degrades to self-drawn icons and self-drawn Markdown
 }
 /**
- * 从模块对象里认一个「可渲染成 React 元素」的组件：函数组件直接认；
- * React.memo 的返回是带 $$typeof 的对象，认它的 type 是函数。
- * @param mod - 模块对象（可能是 null 或任何未知形状）。
- * @param name - 导出名。
- * @returns 组件本体，认不出时 null。
+ * Recognize a "renderable as a React element" component inside a module object: a function
+ * component is accepted directly; React.memo's return is an object with $$typeof — accept it
+ * when its type is a function.
+ * @param mod - The module object (possibly null or any unknown shape).
+ * @param name - The export name.
+ * @returns The component itself, or null when not recognized.
  */
 function pickComponent(mod, name) {
     if (typeof mod !== 'object' || mod === null)
@@ -843,14 +878,14 @@ function pickComponent(mod, name) {
     return null;
 }
 /**
- * 探测宿主 MarkdownText（memo 包装的导出）。
- * @param mod - 待探测的模块对象。
- * @returns 组件，拿不到时 null（调用方走自绘轻量渲染）。
+ * Probe the host MarkdownText (a memo-wrapped export).
+ * @param mod - The module object to probe.
+ * @returns The component, or null when unavailable (the caller falls back to the self-drawn lightweight renderer).
  */
 function pickMarkdownText(mod) {
     return pickComponent(mod, 'MarkdownText');
 }
-/** 当前宿主环境探测到的 primitives 模块（可能为 null）。 */
+/** The primitives module probed in the current host environment (possibly null). */
 function hostModules() {
     return hostPrimitives;
 }
@@ -863,7 +898,7 @@ exports.PulseIcon = PulseIcon;
 exports.QueueIcon = QueueIcon;
 exports.TabGlyph = TabGlyph;
 const jsx_runtime_1 = require("react/jsx-runtime");
-/** 20×20 视箱的公共描边属性（mockup symbol 的 g 属性）。 */
+/** Common stroke attributes of the 20x20 viewBox (the mockup symbol's g attributes). */
 const STROKE = {
     fill: 'none',
     stroke: 'currentColor',
@@ -871,7 +906,7 @@ const STROKE = {
     strokeLinecap: 'round',
     strokeLinejoin: 'round',
 };
-/** 自绘形状表：mockup/pane.html 的 <symbol> 内容（viewBox 0 0 20 20），done/idle 两处按真机反馈归一。 */
+/** Self-drawn shape table: the <symbol> contents of mockup/pane.html (viewBox 0 0 20 20), with the done/idle entries normalized per live-device feedback. */
 const SELF_DRAWN = {
     pause: ((0, jsx_runtime_1.jsxs)("g", { ...STROKE, children: [(0, jsx_runtime_1.jsx)("circle", { cx: "10", cy: "10", r: "7.2" }), (0, jsx_runtime_1.jsx)("path", { d: "M8 7.7v4.6M12 7.7v4.6" })] })),
     question: ((0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [(0, jsx_runtime_1.jsxs)("g", { ...STROKE, children: [(0, jsx_runtime_1.jsx)("circle", { cx: "10", cy: "10", r: "7.2" }), (0, jsx_runtime_1.jsx)("path", { d: "M7.6 7.9c.2-1.5 1.2-2.4 2.5-2.4 1.4 0 2.4.9 2.4 2.1 0 .8-.4 1.3-1.1 1.8-.7.5-1 1-1 1.7" })] }), (0, jsx_runtime_1.jsx)("circle", { cx: "10", cy: "13.9", r: "1", fill: "currentColor" })] })),
@@ -884,27 +919,29 @@ const SELF_DRAWN = {
     exited: ((0, jsx_runtime_1.jsxs)("g", { ...STROKE, children: [(0, jsx_runtime_1.jsx)("circle", { cx: "10", cy: "10", r: "7.2" }), (0, jsx_runtime_1.jsx)("path", { d: "M7.7 12.3l4.6-4.6M8.5 7.7h3.8v3.8" })] })),
 };
 /**
- * 静态状态图标：统一自绘族（宿主映射已撤，见文件头注）。颜色随 currentColor（外层 .zxe-sticon/.zxe-row 定色）。
- * @param props - k 状态键；size 像素边长，默认 16。
+ * Static status icon: the unified self-drawn family (the host mapping was removed, see the file
+ * header note). Color follows currentColor (the outer .zxe-sticon/.zxe-row sets it).
+ * @param props - k is the status key; size is the pixel edge, default 16.
  */
 function StatusIcon(props) {
     const size = props.size ?? 16;
     return ((0, jsx_runtime_1.jsx)("svg", { className: "zxe-icon", width: size, height: size, viewBox: "0 0 20 20", "aria-hidden": "true", children: SELF_DRAWN[props.k] }));
 }
 /**
- * 执行中的动态脉冲（呼吸点 + 扩散环，绿色）：卡片头 16、摘要实时指示 12 都用它。
- * 动画在 styles.ts 的 .zxe-apulse 段，prefers-reduced-motion 时停用。
+ * The running state's dynamic pulse (breathing dot + expanding ring, green): the card head at 16
+ * and the summary live indicator at 12 both use it. The animation lives in the .zxe-apulse
+ * section of styles.ts and is disabled under prefers-reduced-motion.
  */
 function PulseIcon(props) {
     const size = props.size ?? 16;
     return ((0, jsx_runtime_1.jsxs)("svg", { className: "zxe-apulse", width: size, height: size, viewBox: "0 0 20 20", "aria-hidden": "true", children: [(0, jsx_runtime_1.jsx)("circle", { className: "zxe-p-ring", cx: "10", cy: "10", r: "4.4" }), (0, jsx_runtime_1.jsx)("circle", { className: "zxe-p-dot", cx: "10", cy: "10", r: "4" })] }));
 }
-/** 闲时排队的动态转弧（蓝色匀速弧线 + 淡轨道圈）；动画同上受 prefers-reduced-motion 管制。 */
+/** The off-peak queue's dynamic spinner arc (a blue constant-speed arc + a faint track ring); the animation is likewise governed by prefers-reduced-motion. */
 function QueueIcon(props) {
     const size = props.size ?? 16;
     return ((0, jsx_runtime_1.jsxs)("svg", { className: "zxe-aqueue", width: size, height: size, viewBox: "0 0 20 20", "aria-hidden": "true", children: [(0, jsx_runtime_1.jsx)("circle", { className: "zxe-q-track", cx: "10", cy: "10", r: "6.6" }), (0, jsx_runtime_1.jsx)("circle", { className: "zxe-q-arc", cx: "10", cy: "10", r: "6.6", strokeDasharray: "10.4 31" })] }));
 }
-/** 右栏 guide 条目的自绘 glyph（宿主 Icon* 无同款方形拉手形；mockup 的 #i-tab）。 */
+/** Self-drawn glyph for the right-sidebar guide entry (no matching square-handle shape among the host Icon* icons; the mockup's #i-tab). */
 function TabGlyph(props) {
     const size = props.size ?? 16;
     return ((0, jsx_runtime_1.jsx)("svg", { className: "zxe-icon", width: size, height: size, viewBox: "0 0 20 20", "aria-hidden": "true", children: (0, jsx_runtime_1.jsxs)("g", { ...STROKE, children: [(0, jsx_runtime_1.jsx)("rect", { x: "3.5", y: "3.5", width: "13", height: "13", rx: "3" }), (0, jsx_runtime_1.jsx)("path", { d: "M7 12.5V10c0-1.7 1.3-3 3-3s3 1.3 3 3v2.5" })] }) }));
@@ -923,20 +960,24 @@ exports.RunningCard = RunningCard;
 exports.RecentCard = RecentCard;
 exports.EndedRow = EndedRow;
 const jsx_runtime_1 = require("react/jsx-runtime");
-// src/client/pane/cards.tsx —— 面板的卡片族与回复渲染。信息架构与文案出自 view.ts 的纯函数
-// （headOf/outcomeOf/cornerOf/replyFold），版式对照 mockup/pane.html 的卡片段；样式类见 styles.ts。
-// 回复两条渲染路：宿主 MarkdownText（pane/host-modules.ts 探测，优先）与自绘轻量渲染
-// （段落/加粗/行内码/列表/围栏代码块），replyMarkdown 缺失回退 reply 逐行（view.ts 已有语义）。
-// 面板只看不应答：任何卡片都不得出现 approve/deny/answer 控件（AGENTS.md 硬边界）。
+// src/client/pane/cards.tsx — the pane's card family and reply rendering. The information
+// architecture and copy come from view.ts's pure functions (headOf/outcomeOf/cornerOf/replyFold);
+// layout follows the card section of mockup/pane.html; style classes live in styles.ts.
+// Replies have two render paths: the host MarkdownText (probed in pane/host-modules.ts,
+// preferred) and a self-drawn lightweight renderer (paragraphs/bold/inline code/lists/fenced
+// code blocks); when replyMarkdown is missing, fall back to reply line-by-line (semantics
+// already defined in view.ts).
+// The pane watches only and never answers: no card may show approve/deny/answer controls (a
+// hard boundary from AGENTS.md).
 const react_1 = require("react");
 const view_ts_1 = require("./client/view.js");
 const host_modules_ts_1 = require("./client/pane/host-modules.js");
 const icons_tsx_1 = require("./client/pane/icons.js");
-/** meta 行：会话 id 与任务单名，缺谁跳谁。 */
+/** meta line: session id and task-sheet name; whichever is missing is skipped. */
 function metaOf(s) {
     return [s.id, s.task].filter((part) => typeof part === 'string' && part !== '').join(' · ');
 }
-/** 标题行的显示文字：会话 title 优先（人写的任务名），task 次之（任务单文件名）；空串不算命中，两者皆缺返回 undefined（CardHead 不画）。 */
+/** Display text of the heading line: session title first (a human-written task name), task second (the task-sheet file name); an empty string does not count as a hit, and undefined is returned when both are missing (CardHead draws nothing). */
 function headTitleOf(s) {
     if (typeof s.title === 'string' && s.title !== '')
         return s.title;
@@ -944,14 +985,14 @@ function headTitleOf(s) {
         return s.task;
     return undefined;
 }
-/** 所属仓库的显示名：路径最后一段。 */
+/** Display name of the owning repo: the last path segment. */
 function repoNameOf(repo) {
     if (typeof repo !== 'string' || repo === '')
         return '';
     const parts = repo.split('/').filter(Boolean);
     return parts.length > 0 ? (parts[parts.length - 1] ?? repo) : repo;
 }
-/** 结束时刻的 HH:MM（卡片右上角与已结束行）；解析不了返回 null（不显示）。 */
+/** HH:MM of the end time (card corner and ended rows); null when unparseable (not shown). */
 function endClockOf(iso) {
     const t = typeof iso === 'string' ? Date.parse(iso) : NaN;
     if (Number.isNaN(t))
@@ -960,21 +1001,21 @@ function endClockOf(iso) {
     const two = (n) => String(n).padStart(2, '0');
     return `${two(d.getHours())}:${two(d.getMinutes())}`;
 }
-/** 结果 → 图标键：与 outcomeOf 的文案一一对应，认不出的按已退出画。 */
+/** Outcome to icon key: one-to-one with outcomeOf's copy; unrecognized outcomes draw as exited. */
 function outcomeIconOf(outcome) {
-    if (outcome.label === '已完成')
+    if (outcome.label === 'Done')
         return 'done';
-    if (outcome.label === '已超时')
+    if (outcome.label === 'Timed out')
         return 'timeout';
-    if (outcome.label === '执行失败')
+    if (outcome.label === 'Failed')
         return 'fail';
-    if (outcome.label === '已取消')
+    if (outcome.label === 'Cancelled')
         return 'cancel';
-    if (outcome.label === '空闲')
+    if (outcome.label === 'Idle')
         return 'idle';
     return 'exited';
 }
-/** 结果 → 卡片 data-outcome / 行类名（styles.ts 按它染状态色）。 */
+/** Outcome to card data-outcome / row class name (styles.ts colors the status from it). */
 function outcomeAttrOf(outcome) {
     if (outcome.color === 'success')
         return 'done';
@@ -982,20 +1023,20 @@ function outcomeAttrOf(outcome) {
         return 'timeout';
     if (outcome.color === 'error')
         return 'failed';
-    if (outcome.label === '空闲')
+    if (outcome.label === 'Idle')
         return 'idle';
-    if (outcome.label === '已取消')
+    if (outcome.label === 'Cancelled')
         return 'cancel';
     return 'exited';
 }
-// ---- 回复渲染 ----
-/** 宿主 MarkdownText 的探测结果与固定文案：模块加载时探测一次，labels 引用稳定（官方要求）。 */
+// ---- Reply rendering ----
+/** Probe result of the host MarkdownText plus fixed copy: probed once at module load; labels has a stable reference (an official requirement). */
 const HOST_MARKDOWN = (0, host_modules_ts_1.pickMarkdownText)((0, host_modules_ts_1.hostModules)());
 const MARKDOWN_LABELS = {
-    code: { copyLabel: '复制', copiedLabel: '已复制' },
-    footnotes: '脚注',
+    code: { copyLabel: 'Copy', copiedLabel: 'Copied' },
+    footnotes: 'Footnotes',
 };
-/** 行内记号的最小切分：反引号代码与加粗，其余原样。 */
+/** Minimal split of inline markers: backtick code and bold; everything else verbatim. */
 function renderInline(text, keyBase) {
     const parts = text.split(/(`[^`]*`|\*\*[^*]+\*\*)/g).filter((part) => part !== '');
     return parts.map((part, i) => {
@@ -1007,7 +1048,7 @@ function renderInline(text, keyBase) {
         return part;
     });
 }
-/** 自绘轻量 Markdown：段落、加粗、行内码、列表、围栏代码块——宿主拿不到时的降级路。 */
+/** Self-drawn lightweight Markdown: paragraphs, bold, inline code, lists, fenced code blocks — the fallback path when the host is unavailable. */
 function SelfMarkdown(props) {
     const blocks = (0, react_1.useMemo)(() => {
         const out = [];
@@ -1043,7 +1084,7 @@ function SelfMarkdown(props) {
                 fence.push(line);
                 continue;
             }
-            // 列表行：`- `/`* ` 无序、`N. `/`N) ` 有序（`*` 后必须空白，不吞 `**加粗**` 行）；同类行聚进当前列表
+            // List lines: `- `/`* ` unordered, `N. `/`N) ` ordered (whitespace must follow `*`, so `**bold**` lines are not swallowed); same-kind lines group into the current list
             const ulItem = /^(?:-|\*)\s+(.+)$/.exec(line);
             const olItem = ulItem === null ? /^\d+[.)]\s+(.+)$/.exec(line) : null;
             const listMatch = ulItem ?? olItem;
@@ -1075,17 +1116,17 @@ function SelfMarkdown(props) {
     }, [props.text]);
     return ((0, jsx_runtime_1.jsx)(jsx_runtime_1.Fragment, { children: blocks.map((block, i) => {
             if (block.kind === 'pre') {
-                // 内容是纯文本节点，React 转义；不存在 HTML 注入面
+                // The content is a plain text node, escaped by React; there is no HTML injection surface
                 return ((0, jsx_runtime_1.jsx)("pre", { className: "zxe-mono", children: (0, jsx_runtime_1.jsx)("code", { children: block.text }) }, i));
             }
             if (block.kind === 'p')
                 return (0, jsx_runtime_1.jsx)("p", { children: renderInline(block.text, String(i)) }, i);
-            // 剩下 ul | ol（pre 与 p 已在上面 return）
+            // What remains is ul | ol (pre and p already returned above)
             const items = block.items.map((item, j) => (0, jsx_runtime_1.jsx)("li", { children: renderInline(item, `${i}-${j}`) }, j));
             return block.kind === 'ul' ? (0, jsx_runtime_1.jsx)("ul", { children: items }, i) : (0, jsx_runtime_1.jsx)("ol", { children: items }, i);
         }) }));
 }
-/** 全文按 Markdown 渲染：宿主 MarkdownText 优先，探测不到退 SelfMarkdown。 */
+/** Render the full text as Markdown: host MarkdownText first, falling back to SelfMarkdown when not detected. */
 function MarkdownBody(props) {
     if (HOST_MARKDOWN === null)
         return (0, jsx_runtime_1.jsx)(SelfMarkdown, { text: props.text });
@@ -1093,14 +1134,18 @@ function MarkdownBody(props) {
     return ((0, jsx_runtime_1.jsx)("div", { className: "zxe-md", children: (0, jsx_runtime_1.jsx)(HostMarkdownText, { text: props.text, labels: MARKDOWN_LABELS, variant: "compact" }) }));
 }
 /**
- * 回复的取值（2026-10-07 真机排障定案）：快照的 replyMarkdown 是「最新一条消息」，工具消息
- * 穿插或消息切换的空窗里会短暂为空——面板若照单全收就会把已显示的中途回复顶掉。这里取
- * 「快照里最新的非空值（replyMarkdown 优先，空则 reply 行拼），仍空则沿用该会话上一次的
- * 非空值」（粘滞）；两条都没有且无缓存才不画回复区。模块级缓存随面板活，超上限清空防膨胀。
+ * Where the reply value comes from (settled during live debugging on 2026-10-07): the snapshot's
+ * replyMarkdown is "the latest message" and can briefly go empty while tool messages interleave
+ * or between message switches — if the pane accepted that verbatim it would wipe out an
+ * already-shown mid-turn reply. This takes "the latest non-empty value in the snapshot
+ * (replyMarkdown first, the reply lines joined when empty), and if still empty keeps that
+ * session's previous non-empty value" (sticky). Only when both are absent and there is no cache
+ * does the reply area go undrawn. The module-level cache lives with the pane and is cleared past
+ * its cap to prevent bloat.
  */
 const lastReplyOf = new Map();
 const REPLY_CACHE_CAP = 200;
-/** 会话 → 当前应显示的回复全文；null = 不画回复区。 */
+/** Session to the reply full text that should currently show; null = draw no reply area. */
 function resolveReply(s) {
     const md = typeof s.replyMarkdown === 'string' && s.replyMarkdown.trim() !== '' ? s.replyMarkdown : null;
     const lines = Array.isArray(s.reply) && s.reply.length > 0 ? s.reply.join('\n') : null;
@@ -1114,12 +1159,16 @@ function resolveReply(s) {
     return lastReplyOf.get(s.id) ?? null;
 }
 /**
- * 回复区：复刻 CC mod replyOf 的折叠语义——有内容的行 ≤2（replyFold 判定）整段按 Markdown
- * 显示、不出按钮（zxe-flat，CSS 里与展开态同显全文）；超过 2 行默认收起成前两行 +「展开回复」，
- * 展开后全文 +「收起」。fold=false 整段显示是 CC mod 的原行为，2026-10-07 晚间修复：此前该
- * 分支渲染进 .zxe-full 却被 CSS 无条件藏死、又没有展开按钮——单段无换行的回复（真实数据约
- * 一成）与执行中每条新消息的开头整段不可见。
- * 来源 resolveReply（replyMarkdown 优先、空窗粘滞上一条；缺失回退 reply 逐行）。
+ * Reply area: mirrors CC mod replyOf's fold semantics — with at most 2 content-bearing lines
+ * (decided by replyFold) the whole text renders as Markdown with no button (zxe-flat, CSS shows
+ * it the same as the expanded state); past 2 lines it defaults to collapsed as the first two
+ * lines + "Expand reply", and expanded shows the full text + "Collapse". fold=false showing the
+ * whole text is CC mod's original behavior, fixed the evening of 2026-10-07: before that the
+ * branch rendered into .zxe-full but was unconditionally hidden by CSS with no expand button —
+ * single-paragraph replies without line breaks (about a tenth of real data) and the start of
+ * each new message while running were entirely invisible.
+ * Source is resolveReply (replyMarkdown first, sticky to the previous value across gaps;
+ * falls back to reply line-by-line when missing).
  */
 function ReplyView(props) {
     const [open, setOpen] = (0, react_1.useState)(false);
@@ -1131,16 +1180,16 @@ function ReplyView(props) {
     if (!fold) {
         return ((0, jsx_runtime_1.jsx)("div", { className: "zxe-reply zxe-flat", children: (0, jsx_runtime_1.jsx)("div", { className: "zxe-full", children: (0, jsx_runtime_1.jsx)(MarkdownBody, { text: markdown }) }) }));
     }
-    return ((0, jsx_runtime_1.jsxs)("div", { className: open ? 'zxe-reply zxe-open' : 'zxe-reply', children: [(0, jsx_runtime_1.jsx)("div", { className: "zxe-peek", children: lines.map((line, i) => ((0, jsx_runtime_1.jsx)("p", { children: line }, i))) }), (0, jsx_runtime_1.jsx)("div", { className: "zxe-full", children: (0, jsx_runtime_1.jsx)(MarkdownBody, { text: markdown }) }), (0, jsx_runtime_1.jsx)("button", { className: "zxe-fold", type: "button", onClick: () => setOpen(!open), children: open ? '收起' : '展开回复' })] }));
+    return ((0, jsx_runtime_1.jsxs)("div", { className: open ? 'zxe-reply zxe-open' : 'zxe-reply', children: [(0, jsx_runtime_1.jsx)("div", { className: "zxe-peek", children: lines.map((line, i) => ((0, jsx_runtime_1.jsx)("p", { children: line }, i))) }), (0, jsx_runtime_1.jsx)("div", { className: "zxe-full", children: (0, jsx_runtime_1.jsx)(MarkdownBody, { text: markdown }) }), (0, jsx_runtime_1.jsx)("button", { className: "zxe-fold", type: "button", onClick: () => setOpen(!open), children: open ? 'Collapse' : 'Expand reply' })] }));
 }
-// ---- 工具行 ----
-/** 一行工具：▸ 正在执行（绿）/ ✓ 完成 / ✕ 失败；摘要超长省略。 */
+// ---- Tool rows ----
+/** One tool row: ▸ running (green) / ✓ done / ✕ failed; overlong summaries are ellipsized. */
 function ToolRow(props) {
     const bad = props.tool.ok === false;
     const cls = props.active ? 'zxe-tool zxe-active' : bad ? 'zxe-tool zxe-bad' : 'zxe-tool zxe-ok';
-    return ((0, jsx_runtime_1.jsxs)("div", { className: cls, children: [(0, jsx_runtime_1.jsx)("span", { className: "zxe-g", children: props.active ? '▸' : bad ? '✕' : '✓' }), (0, jsx_runtime_1.jsx)("span", { className: "zxe-tn", children: props.tool.toolName ?? '未知工具' }), typeof props.tool.summary === 'string' && props.tool.summary !== '' ? ((0, jsx_runtime_1.jsx)("span", { className: "zxe-ts zxe-mono", children: props.tool.summary })) : null] }));
+    return ((0, jsx_runtime_1.jsxs)("div", { className: cls, children: [(0, jsx_runtime_1.jsx)("span", { className: "zxe-g", children: props.active ? '▸' : bad ? '✕' : '✓' }), (0, jsx_runtime_1.jsx)("span", { className: "zxe-tn", children: props.tool.toolName ?? 'unknown tool' }), typeof props.tool.summary === 'string' && props.tool.summary !== '' ? ((0, jsx_runtime_1.jsx)("span", { className: "zxe-ts zxe-mono", children: props.tool.summary })) : null] }));
 }
-/** 执行中卡片的工具区：正在执行的一行 + 最近完成的至多五行（快照 recentTools 上限 5）；两者皆空则整块不画。 */
+/** The tools area of a running card: the running row plus at most five recently finished ones (snapshot recentTools caps at 5); when both are empty the whole area goes undrawn. */
 function ToolsView(props) {
     const { activeTool, recentTools } = props.s;
     const recent = Array.isArray(recentTools) ? recentTools.slice(0, 5) : [];
@@ -1148,12 +1197,12 @@ function ToolsView(props) {
         return null;
     return ((0, jsx_runtime_1.jsxs)("div", { className: "zxe-tools", children: [activeTool !== undefined && activeTool !== null ? (0, jsx_runtime_1.jsx)(ToolRow, { tool: activeTool, active: true }) : null, recent.map((tool, i) => ((0, jsx_runtime_1.jsx)(ToolRow, { tool: tool, active: false }, `${tool.toolName ?? 'tool'}-${i}`)))] }));
 }
-// ---- 卡片 ----
-/** 卡片头：状态图标芯片 + 文案（headOf）+ 标题 + 时长角标（cornerOf）。 */
+// ---- Cards ----
+/** Card head: status icon chip + copy (headOf) + title + elapsed badge (cornerOf). */
 function CardHead(props) {
     return ((0, jsx_runtime_1.jsxs)("div", { className: "zxe-chead", children: [(0, jsx_runtime_1.jsx)("span", { className: "zxe-sticon", children: props.icon }), (0, jsx_runtime_1.jsx)("span", { className: "zxe-clabel", children: props.label }), typeof props.title === 'string' && props.title !== '' ? (0, jsx_runtime_1.jsx)("span", { className: "zxe-ctitle", children: props.title }) : null, props.corner !== null ? (0, jsx_runtime_1.jsx)("span", { className: "zxe-corner", children: props.corner }) : null] }));
 }
-/** 挂起卡片（待处理段）：审批请求带工具名与命令全文，提问带条数与问题文本；下方最新回复（2026-10-07 用户要求补，原版无）。 */
+/** Pending card (todo section): approval requests carry the tool name and full command, questions the count and question texts; the latest reply below (added at the user's request on 2026-10-07; the original had none). */
 function PendingCard(props) {
     const { s, now } = props;
     const head = (0, view_ts_1.headOf)(s);
@@ -1163,36 +1212,37 @@ function PendingCard(props) {
         ? (p?.questionTexts ?? []).filter((t) => typeof t === 'string' && t !== '').join('\n')
         : (typeof p?.summary === 'string' ? p.summary : '');
     const reason = typeof p?.reason === 'string' && p.reason !== '' ? p.reason : null;
-    return ((0, jsx_runtime_1.jsxs)("article", { className: "zxe-card zxe-k-pend", children: [(0, jsx_runtime_1.jsx)(CardHead, { icon: (0, jsx_runtime_1.jsx)(icons_tsx_1.StatusIcon, { k: isQuestion ? 'question' : 'pause', size: 16 }), label: head.label, corner: (0, view_ts_1.cornerOf)(s, now) }), (0, jsx_runtime_1.jsx)("div", { className: "zxe-meta", children: metaOf(s) }), body !== '' ? ((0, jsx_runtime_1.jsxs)("div", { className: "zxe-pend-body", children: [(0, jsx_runtime_1.jsx)("pre", { className: "zxe-mono", children: body }), reason !== null ? (0, jsx_runtime_1.jsxs)("div", { className: "zxe-reason", children: ["\u539F\u56E0\uFF1A", reason] }) : null] })) : null, (0, jsx_runtime_1.jsx)(ReplyView, { s: s }), (0, jsx_runtime_1.jsx)("div", { className: "zxe-hint", children: "\u7531\u6D3E\u5355\u667A\u80FD\u4F53\u5728\u5BF9\u8BDD\u4E2D\u5904\u7406" })] }));
+    return ((0, jsx_runtime_1.jsxs)("article", { className: "zxe-card zxe-k-pend", children: [(0, jsx_runtime_1.jsx)(CardHead, { icon: (0, jsx_runtime_1.jsx)(icons_tsx_1.StatusIcon, { k: isQuestion ? 'question' : 'pause', size: 16 }), label: head.label, corner: (0, view_ts_1.cornerOf)(s, now) }), (0, jsx_runtime_1.jsx)("div", { className: "zxe-meta", children: metaOf(s) }), body !== '' ? ((0, jsx_runtime_1.jsxs)("div", { className: "zxe-pend-body", children: [(0, jsx_runtime_1.jsx)("pre", { className: "zxe-mono", children: body }), reason !== null ? (0, jsx_runtime_1.jsxs)("div", { className: "zxe-reason", children: ["Reason: ", reason] }) : null] })) : null, (0, jsx_runtime_1.jsx)(ReplyView, { s: s }), (0, jsx_runtime_1.jsx)("div", { className: "zxe-hint", children: "Handled by the dispatching agent in the conversation" })] }));
 }
-/** 中断卡片（待处理段）：回合没有正常收尾，重投或取消仍由派单智能体在对话里处理。 */
+/** Stale card (todo section): the turn did not finish cleanly; re-dispatch or cancel remains handled by the dispatching agent in the conversation. */
 function StaleCard(props) {
     const { s, now } = props;
-    return ((0, jsx_runtime_1.jsxs)("article", { className: "zxe-card zxe-k-stale", children: [(0, jsx_runtime_1.jsx)(CardHead, { icon: (0, jsx_runtime_1.jsx)(icons_tsx_1.StatusIcon, { k: "warn", size: 16 }), label: (0, view_ts_1.headOf)(s).label, title: headTitleOf(s), corner: (0, view_ts_1.cornerOf)(s, now) }), (0, jsx_runtime_1.jsx)("div", { className: "zxe-meta", children: metaOf(s) }), (0, jsx_runtime_1.jsx)(ReplyView, { s: s }), (0, jsx_runtime_1.jsx)("div", { className: "zxe-hint", children: "\u56DE\u5408\u6CA1\u6709\u6B63\u5E38\u6536\u5C3E\uFF1B\u91CD\u6295\u6216\u53D6\u6D88\u7531\u6D3E\u5355\u667A\u80FD\u4F53\u5728\u5BF9\u8BDD\u91CC\u5904\u7406" })] }));
+    return ((0, jsx_runtime_1.jsxs)("article", { className: "zxe-card zxe-k-stale", children: [(0, jsx_runtime_1.jsx)(CardHead, { icon: (0, jsx_runtime_1.jsx)(icons_tsx_1.StatusIcon, { k: "warn", size: 16 }), label: (0, view_ts_1.headOf)(s).label, title: headTitleOf(s), corner: (0, view_ts_1.cornerOf)(s, now) }), (0, jsx_runtime_1.jsx)("div", { className: "zxe-meta", children: metaOf(s) }), (0, jsx_runtime_1.jsx)(ReplyView, { s: s }), (0, jsx_runtime_1.jsx)("div", { className: "zxe-hint", children: "The turn did not finish cleanly; re-dispatch or cancel is handled by the dispatching agent in the conversation" })] }));
 }
-/** 闲时排队卡片（执行中段）：转弧动态图标 + 排位，就绪后文案换「闲时已就绪」。 */
+/** Off-peak queue card (doing section): spinner icon + queue position; once ready the copy switches to "Off-peak slot ready". */
 function QueueCard(props) {
     const { s, now } = props;
     const head = (0, view_ts_1.headOf)(s);
     const queued = s.offpeakQueue?.phase === 'queued';
-    return ((0, jsx_runtime_1.jsxs)("article", { className: "zxe-card zxe-k-queue", children: [(0, jsx_runtime_1.jsx)(CardHead, { icon: (0, jsx_runtime_1.jsx)(icons_tsx_1.QueueIcon, { size: 16 }), label: head.label, corner: (0, view_ts_1.cornerOf)(s, now) }), (0, jsx_runtime_1.jsxs)("div", { className: "zxe-meta", children: [[s.id, s.task, queued ? '等服务器放出闲时算力' : ''].filter((part) => typeof part === 'string' && part !== '').join(' · '), (0, jsx_runtime_1.jsx)("span", { className: "zxe-repotag", children: s.repo ? ` · ${repoNameOf(s.repo)}` : '' })] })] }));
+    return ((0, jsx_runtime_1.jsxs)("article", { className: "zxe-card zxe-k-queue", children: [(0, jsx_runtime_1.jsx)(CardHead, { icon: (0, jsx_runtime_1.jsx)(icons_tsx_1.QueueIcon, { size: 16 }), label: head.label, corner: (0, view_ts_1.cornerOf)(s, now) }), (0, jsx_runtime_1.jsxs)("div", { className: "zxe-meta", children: [[s.id, s.task, queued ? 'waiting for the server to free off-peak capacity' : ''].filter((part) => typeof part === 'string' && part !== '').join(' · '), (0, jsx_runtime_1.jsx)("span", { className: "zxe-repotag", children: s.repo ? ` · ${repoNameOf(s.repo)}` : '' })] })] }));
 }
-/** 执行中卡片：脉冲图标、回复（Markdown + 折叠）、正在执行与最近完成的工具。 */
+/** Running card: pulse icon, reply (Markdown + fold), running and recently finished tools. */
 function RunningCard(props) {
     const { s, now } = props;
     return ((0, jsx_runtime_1.jsxs)("article", { className: "zxe-card zxe-k-run", children: [(0, jsx_runtime_1.jsx)(CardHead, { icon: (0, jsx_runtime_1.jsx)(icons_tsx_1.PulseIcon, { size: 16 }), label: (0, view_ts_1.headOf)(s).label, title: headTitleOf(s), corner: (0, view_ts_1.cornerOf)(s, now) }), (0, jsx_runtime_1.jsx)("div", { className: "zxe-meta", children: metaOf(s) }), (0, jsx_runtime_1.jsx)(ReplyView, { s: s }), (0, jsx_runtime_1.jsx)(ToolsView, { s: s })] }));
 }
 /**
- * 刚结束的卡片（已结束段，30 分钟内；已结束行点开也复用它）：结果配色 + 最后回复（默认一行+展开）。
- * onCollapse 有值时多出「收起」按钮——已结束行点开成卡片的收回入口。
+ * Just-ended card (ended section, within 30 minutes; ended rows reuse it when expanded): outcome
+ * color + last reply (default one line + expand). When onCollapse is present an extra "Collapse"
+ * button appears — the collapse entry for an ended row expanded into a card.
  */
 function RecentCard(props) {
-    // now 只为与其它卡片同构的 props 签名存在（已结束卡片没有时长角标）
+    // now exists only for the props signature shared with the other cards (ended cards have no elapsed badge)
     const { s, onCollapse } = props;
     const outcome = (0, view_ts_1.outcomeOf)(s);
-    return ((0, jsx_runtime_1.jsxs)("article", { className: "zxe-card zxe-k-recent", "data-outcome": outcomeAttrOf(outcome), children: [(0, jsx_runtime_1.jsx)(CardHead, { icon: (0, jsx_runtime_1.jsx)(icons_tsx_1.StatusIcon, { k: outcomeIconOf(outcome), size: 16 }), label: outcome.label, title: headTitleOf(s), corner: endClockOf(s.since) }), (0, jsx_runtime_1.jsxs)("div", { className: "zxe-meta", children: [metaOf(s), (0, jsx_runtime_1.jsx)("span", { className: "zxe-repotag", children: s.repo ? ` · ${repoNameOf(s.repo)}` : '' })] }), (0, jsx_runtime_1.jsx)(ReplyView, { s: s }), onCollapse !== undefined ? ((0, jsx_runtime_1.jsx)("button", { className: "zxe-fold", type: "button", onClick: onCollapse, children: "\u6536\u8D77" })) : null] }));
+    return ((0, jsx_runtime_1.jsxs)("article", { className: "zxe-card zxe-k-recent", "data-outcome": outcomeAttrOf(outcome), children: [(0, jsx_runtime_1.jsx)(CardHead, { icon: (0, jsx_runtime_1.jsx)(icons_tsx_1.StatusIcon, { k: outcomeIconOf(outcome), size: 16 }), label: outcome.label, title: headTitleOf(s), corner: endClockOf(s.since) }), (0, jsx_runtime_1.jsxs)("div", { className: "zxe-meta", children: [metaOf(s), (0, jsx_runtime_1.jsx)("span", { className: "zxe-repotag", children: s.repo ? ` · ${repoNameOf(s.repo)}` : '' })] }), (0, jsx_runtime_1.jsx)(ReplyView, { s: s }), onCollapse !== undefined ? ((0, jsx_runtime_1.jsx)("button", { className: "zxe-fold", type: "button", onClick: onCollapse, children: "Collapse" })) : null] }));
 }
-/** 已结束的一行（超出 30 分钟的）：图标 + 结果 + 标题 +（全部项目时的仓库名，repo 缺失回退 cwd）+ 时刻；点行展开成卡片。 */
+/** One ended row (past the 30-minute window): icon + outcome + title + (repo name when showing all projects, falling back to cwd when repo is missing) + time; click the row to expand into a card. */
 function EndedRow(props) {
     const { s, onToggle } = props;
     const outcome = (0, view_ts_1.outcomeOf)(s);
@@ -1213,19 +1263,23 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.PANE_DONE_LIMIT = void 0;
 exports.Body = Body;
 const jsx_runtime_1 = require("react/jsx-runtime");
-// src/client/pane/index.tsx —— 观察面板 Body：右栏 tab 的组件本体（register-tab.ts 挂它进
-// sidebar.right.pane.tab 槽）。信息架构照 view.ts 的三段语义与 mockup/pane.html 的版式：
-// 摘要计数行（可点跳分段）+ 实时指示 + 时钟、范围切换（本项目/全部项目，chip 态组件内自持）、
-// 断连横幅、三段（吸顶标题、计数；挂起/中断/执行中/闲时排队/刚结束成卡片、其余一行一条且
-// 点行展开成卡片看回复、上限 20 条）、空态文案。数据来自 store，过滤与文案全部走 view.ts 纯函数。
-// 面板只看不应答：全树没有任何 approve/deny/answer 控件（AGENTS.md 硬边界）。
+// src/client/pane/index.tsx — the watch pane Body: the component body of the right-sidebar tab
+// (register-tab.ts mounts it into the sidebar.right.pane.tab slot). The information architecture
+// follows view.ts's three-section semantics and the layout of mockup/pane.html: a summary count
+// row (clickable to jump to a section) + live indicator + clock, scope switch (this project / all
+// projects, chip state held inside the component), disconnect banner, three sections (sticky
+// headers with counts; pending/stale/running/off-peak queued/just ended become cards, the rest
+// one row each, click a row to expand into a card with the reply, capped at 20), and empty-state
+// copy. Data comes from the store; filtering and copy all go through view.ts pure functions.
+// The pane watches only and never answers: the whole tree has no approve/deny/answer controls (a
+// hard boundary from AGENTS.md).
 const react_1 = require("react");
 const view_ts_1 = require("./client/view.js");
 const cards_tsx_1 = require("./client/pane/cards.js");
 const icons_tsx_1 = require("./client/pane/icons.js");
-/** 面板的「已结束」条数上限（CC mod 是 5，面板放宽到 20；SPEC 用户故事 13）。 */
+/** The pane's cap on the "ended" count (CC mod is 5, the pane widens it to 20; SPEC user story 13). */
 exports.PANE_DONE_LIMIT = 20;
-/** 每隔 tickMs 跳一次的当前时间：时长角标（已运行 N 分钟）的燃料。 */
+/** Current time ticking every tickMs: the fuel for elapsed badges ("Running N min"). */
 function useNow(tickMs) {
     const [now, setNow] = (0, react_1.useState)(() => Date.now());
     (0, react_1.useEffect)(() => {
@@ -1239,14 +1293,16 @@ function useNow(tickMs) {
     return now;
 }
 const twoDigits = (n) => String(n).padStart(2, '0');
-/** 实时时钟 HH:MM:SS，每秒一跳（独立小组件，整面板不必跟着每秒重渲）。 */
+/** Live clock HH:MM:SS, ticking every second (an isolated widget so the whole pane need not re-render each second). */
 function LiveClock() {
     const now = useNow(1000);
     const d = new Date(now);
     return ((0, jsx_runtime_1.jsxs)("span", { className: "zxe-mono", children: [twoDigits(d.getHours()), ":", twoDigits(d.getMinutes()), ":", twoDigits(d.getSeconds())] }));
 }
-/** 摘要行：三段计数（点击滚动到对应分段）+ 实时指示（连接态着色，live 带脉冲点与时钟）+
- * 数据时钟（最后一次数据变化的时刻——与走秒的本地钟对比即可看出数据流是否停格，2026-10-07 排障加）。 */
+/** Summary row: three section counts (click to scroll to the section) + live indicator (colored by
+ * connection state, live with a pulse dot and clock) + data clock (the moment of the last data
+ * change — compare it against the ticking local clock to see whether the data stream has stalled;
+ * added while debugging on 2026-10-07). */
 function SummaryRow(props) {
     const { counts, link, dataAt, onJump } = props;
     const chip = (key, cls, label, n) => ((0, jsx_runtime_1.jsxs)("button", { type: "button", className: `zxe-count ${cls}`, onClick: () => onJump(key), children: [(0, jsx_runtime_1.jsx)("span", { className: "zxe-dot" }), label, " ", (0, jsx_runtime_1.jsx)("b", { children: n })] }));
@@ -1254,50 +1310,52 @@ function SummaryRow(props) {
     const dataClock = d
         ? `${twoDigits(d.getHours())}:${twoDigits(d.getMinutes())}:${twoDigits(d.getSeconds())}`
         : '--:--:--';
-    return ((0, jsx_runtime_1.jsxs)("div", { className: "zxe-summary", children: [chip('todo', 'zxe-c-todo', '待处理', counts.todo), chip('doing', 'zxe-c-doing', '执行中', counts.doing), chip('done', 'zxe-c-done', '已结束', counts.done), (0, jsx_runtime_1.jsxs)("span", { className: "zxe-live", "data-link": link, title: "\u300C\u6570\u636E\u300D\u662F\u6700\u540E\u4E00\u6B21\u6570\u636E\u5230\u8FBE\u7684\u65F6\u523B\uFF1A\u548C\u53F3\u4FA7\u8D70\u79D2\u7684\u672C\u5730\u949F\u5DEE\u8DDD\u53D8\u5927\uFF0C\u8BF4\u660E\u6570\u636E\u6D41\u505C\u683C", children: [(0, jsx_runtime_1.jsxs)("span", { className: "zxe-dclock", children: ["\u6570\u636E ", dataClock] }), (0, jsx_runtime_1.jsx)(icons_tsx_1.PulseIcon, { size: 12 }), (0, jsx_runtime_1.jsx)(LiveClock, {})] })] }));
+    return ((0, jsx_runtime_1.jsxs)("div", { className: "zxe-summary", children: [chip('todo', 'zxe-c-todo', 'Pending', counts.todo), chip('doing', 'zxe-c-doing', 'Running', counts.doing), chip('done', 'zxe-c-done', 'Ended', counts.done), (0, jsx_runtime_1.jsxs)("span", { className: "zxe-live", "data-link": link, title: '"Data" is the moment the last data arrived: if the gap to the second-ticking local clock on the right grows, the data stream has stalled', children: [(0, jsx_runtime_1.jsxs)("span", { className: "zxe-dclock", children: ["Data ", dataClock] }), (0, jsx_runtime_1.jsx)(icons_tsx_1.PulseIcon, { size: 12 }), (0, jsx_runtime_1.jsx)(LiveClock, {})] })] }));
 }
-/** 范围切换：本项目 / 全部项目（chip 态在 Body 自持）；旁注当前仓库名或「显示全部项目」。 */
+/** Scope switch: this project / all projects (chip state held in Body); a side note with the current repo name or "showing all projects". */
 function ScopeBar(props) {
     const { scope, scopeRepo, onChange } = props;
-    const note = scope === 'all' ? '显示全部项目' : scopeRepo !== null ? (0, cards_tsx_1.repoNameOf)(scopeRepo) : '未识别当前项目，显示全部';
-    return ((0, jsx_runtime_1.jsxs)("div", { className: "zxe-scopebar", children: [(0, jsx_runtime_1.jsxs)("span", { className: "zxe-seg", role: "group", "aria-label": "\u663E\u793A\u8303\u56F4", children: [(0, jsx_runtime_1.jsx)("button", { type: "button", "aria-pressed": scope === 'proj', onClick: () => onChange('proj'), children: "\u672C\u9879\u76EE" }), (0, jsx_runtime_1.jsx)("button", { type: "button", "aria-pressed": scope === 'all', onClick: () => onChange('all'), children: "\u5168\u90E8\u9879\u76EE" })] }), (0, jsx_runtime_1.jsx)("span", { className: "zxe-scope-note", children: note })] }));
+    const note = scope === 'all' ? 'Showing all projects' : scopeRepo !== null ? (0, cards_tsx_1.repoNameOf)(scopeRepo) : 'Current project not recognized, showing all';
+    return ((0, jsx_runtime_1.jsxs)("div", { className: "zxe-scopebar", children: [(0, jsx_runtime_1.jsxs)("span", { className: "zxe-seg", role: "group", "aria-label": "Display scope", children: [(0, jsx_runtime_1.jsx)("button", { type: "button", "aria-pressed": scope === 'proj', onClick: () => onChange('proj'), children: "This project" }), (0, jsx_runtime_1.jsx)("button", { type: "button", "aria-pressed": scope === 'all', onClick: () => onChange('all'), children: "All projects" })] }), (0, jsx_runtime_1.jsx)("span", { className: "zxe-scope-note", children: note })] }));
 }
-/** 分段：吸顶标题（可被摘要行计数点跳过来）+ 计数 + 内容。 */
+/** Section: sticky title (jump targets of the summary row counts) + count + content. */
 function Section(props) {
     return ((0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [(0, jsx_runtime_1.jsxs)("section", { className: "zxe-sechead", ref: props.innerRef, children: [props.title, " ", (0, jsx_runtime_1.jsx)("span", { className: "zxe-n", children: props.count })] }), props.isEmpty ? (0, jsx_runtime_1.jsx)("div", { className: "zxe-empty", children: props.empty }) : props.children] }));
 }
-/** 断连 / 启动失败横幅的文案：down 用服务端带来的原因，failed 指向 execPath 配置。 */
+/** Copy of the disconnected / start-failed banner: down uses the reason from the server, failed points at the execPath setting. */
 function bannerOf(state) {
     if (state.link === 'down')
-        return state.message ?? '实时连接中断，正在重连。重连完成前的变化不补提示。';
+        return state.message ?? 'Live connection lost, reconnecting. Changes made before the reconnect completes are not backfilled.';
     if (state.link === 'failed')
-        return state.message ?? 'watch 进程启动失败：请检查插件设置里的 execPath（zcode-executor 可执行文件路径）。';
+        return state.message ?? 'watch process failed to start: check execPath in the plugin settings (the zcode-executor executable path).';
     return null;
 }
-/** 卡片选择：待处理段挂起 → PendingCard、中断 → StaleCard。 */
+/** Card selection for the todo section: pending renders PendingCard, stale renders StaleCard. */
 function TodoCard(props) {
     return props.s.phase === 'stale' ? (0, jsx_runtime_1.jsx)(cards_tsx_1.StaleCard, { s: props.s, now: props.now }) : (0, jsx_runtime_1.jsx)(cards_tsx_1.PendingCard, { s: props.s, now: props.now });
 }
-/** 执行中段：闲时排队 → QueueCard，其余 → RunningCard。 */
+/** The doing section: off-peak queued renders QueueCard, the rest renders RunningCard. */
 function DoingCard(props) {
     return props.s.offpeakQueue !== undefined && props.s.offpeakQueue !== null ? ((0, jsx_runtime_1.jsx)(cards_tsx_1.QueueCard, { s: props.s, now: props.now })) : ((0, jsx_runtime_1.jsx)(cards_tsx_1.RunningCard, { s: props.s, now: props.now }));
 }
 /**
- * 面板 Body。props 的其余成员是槽位框架注入的（hooks/useSession 等），这里只用得到 store；
- * inject 工厂由 register-tab.ts 提供 { store }。
- * @param props - store 与槽位框架的标准注入。
+ * The pane Body. The other props members are injected by the slot framework (hooks/useSession
+ * etc.); only the store is used here. The inject factory is provided by register-tab.ts as
+ * { store }.
+ * @param props - The store plus the slot framework's standard injections.
  */
 function Body(props) {
     const { store } = props;
-    // 第三参 getServerSnapshot 只在服务端渲染取快照时用（scripts/preview.mjs 的静态预览走这条
-    // 路，缺它 react-dom/server 直接抛「Missing getServerSnapshot」）；客户端挂载后仍只用第二
-    // 参，行为不变——两参是同一个 getState。
+    // The third getServerSnapshot argument is only used when server rendering takes a snapshot
+    // (scripts/preview.mjs's static preview goes down that path; without it react-dom/server
+    // throws "Missing getServerSnapshot"); after client mount only the second argument is used and
+    // behavior is unchanged — both are the same getState.
     const state = (0, react_1.useSyncExternalStore)(store.subscribe, store.getState, store.getState);
-    // 时长角标的走字（每分钟）；时钟的每秒跳在 LiveClock 自持
+    // Elapsed badges tick once a minute; the clock's once-per-second tick lives in LiveClock
     const now = useNow(60_000);
-    // 范围 chip：本项目（按所属仓库过滤）/ 全部项目（旁路过滤并标注仓库名）
+    // Scope chip: this project (filtered by owning repo) / all projects (bypasses the filter and annotates the repo name)
     const [scope, setScope] = (0, react_1.useState)('proj');
-    // 已结束行点开的会话 id 集合：点行展开成卡片（看回复），卡片上「收起」收回成行
+    // Set of session ids expanded from ended rows: click a row to expand into a card (to see the reply), "Collapse" on the card folds it back into a row
     const [expandedEnded, setExpandedEnded] = (0, react_1.useState)(() => new Set());
     const toggleEnded = (id) => {
         setExpandedEnded((prev) => {
@@ -1318,20 +1376,20 @@ function Body(props) {
         sectionRefs[key].current?.scrollIntoView();
     };
     const sessions = Object.values(state.table);
-    // 本项目 chip 且识别到了过滤仓库才过滤；范围仓库 null（未识别）时显示全部并注明
+    // Filter only when the this-project chip is active and a filter repo was recognized; when the scope repo is null (unrecognized), show all and say so
     const repoActive = scope === 'proj' && state.scopeRepo !== null;
     const visible = repoActive ? (0, view_ts_1.filterByRepo)(sessions, state.scopeRepo) : sessions;
     const sections = (0, view_ts_1.sectionsOf)(visible, now, exports.PANE_DONE_LIMIT);
     const shownDone = sections.recent.length + sections.rows.length;
     const banner = bannerOf(state);
     const isEmptyPane = visible.length === 0;
-    return ((0, jsx_runtime_1.jsxs)("div", { className: "zxe-pane", "data-scope": scope, "data-link": state.link, children: [(0, jsx_runtime_1.jsx)(SummaryRow, { counts: sections.counts, link: state.link, dataAt: state.dataAt, onJump: jumpTo }), (0, jsx_runtime_1.jsxs)("div", { className: "zxe-scroll", children: [(0, jsx_runtime_1.jsx)(ScopeBar, { scope: scope, scopeRepo: state.scopeRepo, onChange: setScope }), banner !== null ? (0, jsx_runtime_1.jsx)("div", { className: "zxe-banner", children: banner }) : null, isEmptyPane ? ((0, jsx_runtime_1.jsx)("div", { className: "zxe-empty", children: "\u6CA1\u6709 zcode \u4F1A\u8BDD\u3002" })) : ((0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [(0, jsx_runtime_1.jsx)(Section, { title: "\u5F85\u5904\u7406", count: String(sections.counts.todo), innerRef: (el) => {
+    return ((0, jsx_runtime_1.jsxs)("div", { className: "zxe-pane", "data-scope": scope, "data-link": state.link, children: [(0, jsx_runtime_1.jsx)(SummaryRow, { counts: sections.counts, link: state.link, dataAt: state.dataAt, onJump: jumpTo }), (0, jsx_runtime_1.jsxs)("div", { className: "zxe-scroll", children: [(0, jsx_runtime_1.jsx)(ScopeBar, { scope: scope, scopeRepo: state.scopeRepo, onChange: setScope }), banner !== null ? (0, jsx_runtime_1.jsx)("div", { className: "zxe-banner", children: banner }) : null, isEmptyPane ? ((0, jsx_runtime_1.jsx)("div", { className: "zxe-empty", children: "No zcode sessions." })) : ((0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [(0, jsx_runtime_1.jsx)(Section, { title: "Pending", count: String(sections.counts.todo), innerRef: (el) => {
                                     sectionRefs.todo.current = el;
-                                }, isEmpty: sections.todo.length === 0, empty: "\u6CA1\u6709\u6302\u8D77\u7684\u56DE\u5408\u3002", children: (0, jsx_runtime_1.jsx)("div", { className: "zxe-cards", children: sections.todo.map((s) => ((0, jsx_runtime_1.jsx)(TodoCard, { s: s, now: now }, s.id))) }) }), (0, jsx_runtime_1.jsx)(Section, { title: "\u6267\u884C\u4E2D", count: String(sections.counts.doing), innerRef: (el) => {
+                                }, isEmpty: sections.todo.length === 0, empty: "No pending turns.", children: (0, jsx_runtime_1.jsx)("div", { className: "zxe-cards", children: sections.todo.map((s) => ((0, jsx_runtime_1.jsx)(TodoCard, { s: s, now: now }, s.id))) }) }), (0, jsx_runtime_1.jsx)(Section, { title: "Running", count: String(sections.counts.doing), innerRef: (el) => {
                                     sectionRefs.doing.current = el;
-                                }, isEmpty: sections.doing.length === 0, empty: "\u6CA1\u6709\u6267\u884C\u4E2D\u7684\u56DE\u5408\u3002", children: (0, jsx_runtime_1.jsx)("div", { className: "zxe-cards", children: sections.doing.map((s) => ((0, jsx_runtime_1.jsx)(DoingCard, { s: s, now: now }, s.id))) }) }), (0, jsx_runtime_1.jsx)(Section, { title: "\u5DF2\u7ED3\u675F", count: shownDone > 0 ? `最近 ${shownDone} 条` : '0', innerRef: (el) => {
+                                }, isEmpty: sections.doing.length === 0, empty: "No running turns.", children: (0, jsx_runtime_1.jsx)("div", { className: "zxe-cards", children: sections.doing.map((s) => ((0, jsx_runtime_1.jsx)(DoingCard, { s: s, now: now }, s.id))) }) }), (0, jsx_runtime_1.jsx)(Section, { title: "Ended", count: shownDone > 0 ? `last ${shownDone}` : '0', innerRef: (el) => {
                                     sectionRefs.done.current = el;
-                                }, isEmpty: shownDone === 0, empty: "\u8FD8\u6CA1\u6709\u7ED3\u675F\u7684\u56DE\u5408\u3002", children: (0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [sections.recent.length > 0 ? ((0, jsx_runtime_1.jsx)("div", { className: "zxe-cards", children: sections.recent.map((s) => ((0, jsx_runtime_1.jsx)(cards_tsx_1.RecentCard, { s: s, now: now }, s.id))) })) : null, sections.rows.length > 0 ? ((0, jsx_runtime_1.jsx)("div", { className: "zxe-rows", children: sections.rows.map((s) => expandedEnded.has(s.id) ? ((0, jsx_runtime_1.jsx)(cards_tsx_1.RecentCard, { s: s, now: now, onCollapse: () => toggleEnded(s.id) }, s.id)) : ((0, jsx_runtime_1.jsx)(cards_tsx_1.EndedRow, { s: s, now: now, onToggle: () => toggleEnded(s.id) }, s.id))) })) : null] }) })] }))] })] }));
+                                }, isEmpty: shownDone === 0, empty: "No ended turns yet.", children: (0, jsx_runtime_1.jsxs)(jsx_runtime_1.Fragment, { children: [sections.recent.length > 0 ? ((0, jsx_runtime_1.jsx)("div", { className: "zxe-cards", children: sections.recent.map((s) => ((0, jsx_runtime_1.jsx)(cards_tsx_1.RecentCard, { s: s, now: now }, s.id))) })) : null, sections.rows.length > 0 ? ((0, jsx_runtime_1.jsx)("div", { className: "zxe-rows", children: sections.rows.map((s) => expandedEnded.has(s.id) ? ((0, jsx_runtime_1.jsx)(cards_tsx_1.RecentCard, { s: s, now: now, onCollapse: () => toggleEnded(s.id) }, s.id)) : ((0, jsx_runtime_1.jsx)(cards_tsx_1.EndedRow, { s: s, now: now, onToggle: () => toggleEnded(s.id) }, s.id))) })) : null] }) })] }))] })] }));
 }
 };
 __modules["client/tab-def.js"] = function (require, module, exports) {
@@ -1340,19 +1398,20 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.TAB_GUIDE_ORDER = exports.TAB_DESCRIPTION = exports.TAB_TITLE = exports.TAB_KIND = exports.TAB_ID = void 0;
 exports.tabDefinition = tabDefinition;
 exports.missingServiceNote = missingServiceNote;
-/** 右栏 tab 的实现 id（官方要求跨注册唯一，包名前缀）；kind 同 id（页面类型按 kind 打开）。 */
+/** Implementation id of the right-sidebar tab (must be unique across registrations per the official requirement, prefixed with the package name); kind matches the id (pages open by kind). */
 exports.TAB_ID = 'zcode-executor:tasks';
 exports.TAB_KIND = 'zcode-executor:tasks';
-/** tab 标题与菜单条目文案。 */
-exports.TAB_TITLE = 'zcode 任务';
-exports.TAB_DESCRIPTION = '本机 zcode-executor 会话的实时观察面板';
-/** guide 条目在菜单里的位置：排在宿主自己的条目（files/changes 等 10–30 段）之后。 */
+/** The tab title and menu-entry copy. */
+exports.TAB_TITLE = 'zcode tasks';
+exports.TAB_DESCRIPTION = 'Live watch pane for local zcode-executor sessions';
+/** Where the guide entry sits in the menu: after the host's own entries (the files/changes 10–30 band). */
 exports.TAB_GUIDE_ORDER = 50;
 /**
- * tab 类型定义（纯数据）：页面类型（无 patterns，按 kind 打开），extension 段最高优先。
- * guide 条目的 id 按官方要求在提供方内唯一（DSH 0.1.6-alpha.2 起必填）。
- * @param icon - 菜单条目的 glyph（接线层给 TabGlyph；测试可不传，条目退宿主方块占位）。
- * @returns 可直接交给 sidebarRightTabs.register 的定义。
+ * The tab type definition (pure data): page type (no patterns, opened by kind), extension band
+ * highest priority. The guide entry's id must be unique within the provider per the official
+ * requirement (required since DSH 0.1.6-alpha.2).
+ * @param icon - The menu entry's glyph (the wiring layer supplies TabGlyph; tests may omit it, the entry falls back to the host's square placeholder).
+ * @returns The definition ready to hand to sidebarRightTabs.register.
  */
 function tabDefinition(icon) {
     return {
@@ -1372,14 +1431,15 @@ function tabDefinition(icon) {
     };
 }
 /**
- * 到点仍未注册上时的说明行：true（已注册）给 null，false 给一行 console 说明。
- * @param registered - sidebarRightTabs 服务到点前是否完成过注册。
- * @returns 说明文字或 null。
+ * The note line when registration has still not happened by the deadline: true (registered) gives
+ * null, false gives one console note.
+ * @param registered - Whether the sidebarRightTabs service completed registration before the deadline.
+ * @returns The note text or null.
  */
 function missingServiceNote(registered) {
     if (registered)
         return null;
-    return '[dsh-zcode-executor] 到点仍未出现 sidebarRightTabs 服务（宿主版本过旧或仍在加载），右侧栏「zcode 任务」不挂载';
+    return '[dsh-zcode-executor] sidebarRightTabs service still absent when the deadline passed (host too old or still loading); the right-sidebar "zcode tasks" tab is not mounted';
 }
 };
 __modules["client/register-tab.js"] = function (require, module, exports) {
@@ -1390,15 +1450,17 @@ const index_tsx_1 = require("./client/pane/index.js");
 const icons_tsx_1 = require("./client/pane/icons.js");
 const tab_def_ts_1 = require("./client/tab-def.js");
 /**
- * 注册右栏 tab 与本体槽位。挂载失败（比如插件重载时上下文已失活）把类型注册一并回滚，
- * 不留占死 id 的半挂载（better-sidebar 同款防守）。
- * @param ctx - 客户端根上下文。
- * @param store - 面板数据 store，作为 Body 的业务面经槽位 inject 工厂下发。
+ * Register the right-sidebar tab and the body slot. On mount failure (e.g. the context is
+ * already disposed during plugin reload) the type registration is rolled back too, leaving no
+ * half-mounted state occupying the id (the same defensive measure as better-sidebar).
+ * @param ctx - The client root context.
+ * @param store - The pane data store, handed to Body as its business surface via the slot inject factory.
  */
 function registerTasksTab(ctx, store) {
     let registered = false;
     ctx.inject(['sidebarRightTabs'], (inner) => {
-        // inject 已等到了服务；运行时值仍不受类型标注约束，先认值再存（better-sidebar 同款镜像法）
+        // inject has already waited for the service; the runtime value is still not bound by type
+        // annotations, so verify the value before storing (the better-sidebar mirror approach)
         const tabs = inner.get('sidebarRightTabs');
         if (tabs === undefined)
             return;
@@ -1407,16 +1469,18 @@ function registerTasksTab(ctx, store) {
             disposeType = tabs.register((0, tab_def_ts_1.tabDefinition)(icons_tsx_1.TabGlyph));
         }
         catch (error) {
-            // register 抛错只 console 一行、不 rethrow：cordis 会吞掉 fiber 里的异常，rethrow 等于
-            // 无声失败；标志也不翻真，与下方 slots.inject 的 rollback 防守同款
-            console.error('[dsh-zcode-executor] sidebarRightTabs.register 抛错，右侧栏「zcode 任务」不挂载', error);
+            // A register throw only logs one console line and is not rethrown: cordis swallows
+            // exceptions inside the fiber, so rethrowing equals failing silently; the flag is also
+            // not flipped, matching the rollback defensive measure in slots.inject below
+            console.error('[dsh-zcode-executor] sidebarRightTabs.register threw; the right-sidebar "zcode tasks" tab is not mounted', error);
             return;
         }
         registered = true;
         let disposeSlots = null;
         try {
-            // keyed 槽：key = 类型 id（官方两段注册的第二段）；slots.inject 的效果活在
-            // 本 inject 子 fiber 里，插件卸载自动级联；register 的业务面把 store 交给 Body。
+            // Keyed slot: key = type id (stage two of the official two-stage registration); the
+            // slots.inject effect lives inside this inject child fiber and is cascaded away on plugin
+            // unload; the register business surface hands the store to Body.
             disposeSlots = inner.slots.inject('sidebar.right.pane.tab', () => inner.slots.register({
                 name: 'sidebar.right.pane.tab',
                 key: tab_def_ts_1.TAB_ID,
@@ -1432,8 +1496,10 @@ function registerTasksTab(ctx, store) {
             disposeType();
         };
     });
-    // 到点说明：到点前 registered 已翻真（服务出现并注册上）就不打印；说明措辞用「仍未出现」
-    // 而非「宿主未提供」——慢宿主 10-15 秒才供上服务时，这行只是到点那刻的快照，不是版本确诊
+    // Deadline note: skipped when registered was already flipped true before the deadline (the
+    // service appeared and registered); the wording is "still absent" rather than "host does not
+    // provide" — when a slow host supplies the service only after 10-15 seconds, this line is
+    // just a snapshot at the deadline moment, not a version verdict
     const timer = setTimeout(() => {
         const note = (0, tab_def_ts_1.missingServiceNote)(registered);
         if (note !== null)
@@ -1446,30 +1512,44 @@ function registerTasksTab(ctx, store) {
 };
 __modules["client/pane/styles.js"] = function (require, module, exports) {
 "use strict";
-// src/client/pane/styles.ts —— 观察面板的全部样式，模板字符串 CSS 由 client/index.tsx 的
-// apply 一次注入 <style data-plugin="dsh-zcode-executor">（zen-remote 同款机制）。
-// 版式与颜色逐段对照 mockup/pane.html（2026-10-06 用户确认的视觉基准）搬运，两处系统化改动：
-//   1. 类名全部加 zxe- 前缀——面板挂在宿主页面的 DOM 树里，mockup 的 .pane/.card/.row 这类
-//      裸名会与宿主样式互相误伤；
-//   2. 颜色只写 var(--dsw-alias-*) 官方令牌（取值由宿主提供；名字以 2026-10-07 宿主 app.asar 实测
-//      名单为准——状态色是 state-*-primary 三段式，无后缀短名不存在），状态派生色 --zxe-* 定义在
-//      面板根类上、全部别名到状态令牌并带字面量兜底——深浅主题随
-//      body[data-ds-dark-theme] 的令牌翻转自动生效，不需要第二套取值（mockup 里自带取值
-//      只是为了独立打开预览）。唯一离开令牌的取值是 mockup 也用的 rgba/白影微调，照搬。
-// 与 mockup 的有意差异（2026-10-07 真机反馈三轮）：摘要行不放进滚动容器（mockup 里它 sticky 在
-// 滚动容器顶），改为 flex 列里的固定行——屏上效果相同（摘要常驻顶部），分段标题才能在自己的
-// 滚动容器里吸顶可见（mockup 里两层 sticky 同为 top:0，分段标题会被摘要盖住）；
-// 横向内边距 12→14px（真机贴窗口边缘显得局促）；弱化灰 label-dimmed 全部升为 label-tertiary
-// （深色底上 dimmed 对比不足）；图标芯片 6px 方圆角改 50% 圆形（方形底衬在真机上显突兀）。
-// 图标族 2026-10-07 起统一自绘（见 icons.tsx 头注），mockup 仍是历史基准、不再逐值同步。
+// src/client/pane/styles.ts — the watch pane's entire stylesheet, a template-string CSS injected
+// once by client/index.tsx's apply into <style data-plugin="dsh-zcode-executor"> (the same
+// mechanism as zen-remote). Layout and colors were ported section by section against
+// mockup/pane.html (the visual baseline confirmed by the user on 2026-10-06), with two
+// systematic changes:
+//   1. All class names get the zxe- prefix — the pane mounts inside the host page's DOM tree, so
+//      the mockup's bare names like .pane/.card/.row would collide with host styles in both
+//      directions;
+//   2. Colors use only the official var(--dsw-alias-*) tokens (values provided by the host; the
+//      names follow the list measured in the 2026-10-07 host app.asar — status colors are the
+//      three-part state-*-primary form, no suffixed-free short names exist); the status-derived
+//      colors --zxe-* are defined on the pane root class, all aliased to the status tokens with
+//      literal fallbacks — dark/light themes follow automatically when the tokens flip under
+//      body[data-ds-dark-theme], no second set of values needed (the values carried in the
+//      mockup exist only so it can be opened standalone). The only values that leave the token
+//      system are the rgba/white shadow tweaks the mockup also uses, copied as-is.
+// Intentional differences from the mockup (three rounds of live-device feedback, 2026-10-07): the
+// summary row does not go inside the scroll container (in the mockup it is sticky at the top of
+// the scroll container) but becomes a fixed row in the flex column — the on-screen effect is the
+// same (the summary stays at the top) and section headers can stick visibly at the top of their
+// own scroll container (in the mockup both sticky layers sit at top:0, so section headers would
+// be covered by the summary); horizontal padding 12 -> 14px (real devices felt cramped against
+// the window edge); the muted gray label-dimmed was upgraded to label-tertiary throughout
+// (dimmed lacks contrast on dark backgrounds); the icon chip's 6px square radius became a 50%
+// circle (the square backing looked jarring on real devices).
+// Icons have been uniformly self-drawn since 2026-10-07 (see the icons.tsx header note); the
+// mockup remains the historical baseline and is no longer synced value by value.
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.PANE_CSS = void 0;
-/** 面板样式全文；apply 时整段挂一次，dispose 时随 style 标签一起走。 */
+/** The pane stylesheet in full; mounted in one piece by apply, removed with the style tag on dispose. */
 exports.PANE_CSS = `
 .zxe-pane {
-  /* 状态色：宿主令牌真名带 -primary 后缀（2026-10-07 从宿主 app.asar 实测：state-success-primary /
-     warn-primary / error-primary / idle-primary / business-primary——无后缀短名不存在，用错时整个
-     声明作废、颜色回落成黑，真机出过一次全灰阶）；兜底字面量取 mockup 调色板，宿主将来改名只回落不糊黑 */
+  /* Status colors: the host tokens' real names carry a -primary suffix (measured from the host
+     app.asar on 2026-10-07: state-success-primary / warn-primary / error-primary / idle-primary /
+     business-primary — the short names without a suffix do not exist; using one voids the whole
+     declaration and the color falls back to black, which once produced an all-grayscale pane on
+     a real device); the fallback literals come from the mockup palette, so a future host rename
+     degrades to the fallback instead of smearing black */
   --zxe-ok: var(--dsw-alias-state-success-primary, #1a7f37);
   --zxe-warn: var(--dsw-alias-state-warn-primary, #9a6700);
   --zxe-err: var(--dsw-alias-state-error-primary, #cf222e);
@@ -1485,7 +1565,7 @@ exports.PANE_CSS = `
 }
 .zxe-pane .zxe-mono { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 11.5px; }
 
-/* ---- 滚动区：摘要行之下的一切 ---- */
+/* ---- Scroll area: everything below the summary row ---- */
 .zxe-scroll {
   flex: 1;
   min-height: 0;
@@ -1495,21 +1575,21 @@ exports.PANE_CSS = `
 .zxe-scroll::-webkit-scrollbar { width: 8px; }
 .zxe-scroll::-webkit-scrollbar-thumb { background: var(--dsw-alias-border-l2); border-radius: 4px; }
 
-/* ---- 摘要行：三段计数 + 实时指示 ---- */
+/* ---- Summary row: three section counts + live indicator ---- */
 .zxe-summary {
   flex: none;
   display: flex;
   align-items: center;
   gap: 6px;
   padding: 10px 16px 8px;
-  flex-wrap: wrap; /* 侧栏窄时计数与时钟整体换行，不挤扁 chip（文字竖排的根因） */
+  flex-wrap: wrap; /* when the sidebar is narrow the counts and clock wrap as a whole instead of squeezing the chips flat (the root cause of vertically stacked text) */
   row-gap: 6px;
   background: var(--dsw-alias-bg-layer-1);
   border-bottom: 1px solid var(--dsw-alias-border-l1);
 }
 .zxe-count {
   display: inline-flex;
-  flex: none; /* 不参与压缩：压缩会把「待处理 1」挤成竖排 */
+  flex: none; /* excluded from shrinking: shrinking would squeeze "Pending 1" into vertical text */
   white-space: nowrap;
   align-items: center;
   gap: 5px;
@@ -1544,7 +1624,7 @@ exports.PANE_CSS = `
 .zxe-dclock { white-space: nowrap; }
 .zxe-live[data-link="down"], .zxe-live[data-link="failed"] { color: var(--zxe-err); }
 
-/* ---- 范围切换（本项目 / 全部项目） ---- */
+/* ---- Scope switch (this project / all projects) ---- */
 .zxe-scopebar {
   display: flex;
   gap: 8px;
@@ -1576,7 +1656,7 @@ exports.PANE_CSS = `
 }
 .zxe-scope-note { font-size: 11px; color: var(--dsw-alias-label-tertiary); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-/* ---- 断连 / 失败横幅 ---- */
+/* ---- Disconnect / failure banner ---- */
 .zxe-banner {
   display: none;
   margin: 8px 16px 0;
@@ -1589,7 +1669,7 @@ exports.PANE_CSS = `
 }
 .zxe-pane[data-link="down"] .zxe-banner, .zxe-pane[data-link="failed"] .zxe-banner { display: block; }
 
-/* ---- 分段标题（吸顶，吸在自己的滚动区顶） ---- */
+/* ---- Section headers (sticky, stuck to the top of their own scroll area) ---- */
 .zxe-sechead {
   position: sticky;
   top: 0;
@@ -1607,10 +1687,10 @@ exports.PANE_CSS = `
 }
 .zxe-sechead .zxe-n { color: var(--dsw-alias-label-tertiary); font-weight: 400; }
 
-/* ---- 空态 ---- */
+/* ---- Empty state ---- */
 .zxe-empty { padding: 10px 16px 14px; font-size: 11.5px; color: var(--dsw-alias-label-tertiary); }
 
-/* ---- 卡片 ---- */
+/* ---- Cards ---- */
 .zxe-cards { padding: 8px 16px 4px; display: flex; flex-direction: column; gap: 8px; }
 .zxe-card {
   --c: var(--zxe-dim);
@@ -1629,10 +1709,10 @@ exports.PANE_CSS = `
 .zxe-card.zxe-k-recent[data-outcome="done"]    { --c: var(--zxe-ok); }
 .zxe-card.zxe-k-recent[data-outcome="timeout"] { --c: var(--zxe-warn); }
 .zxe-card.zxe-k-recent[data-outcome="failed"]  { --c: var(--zxe-err); }
-/* exited（无结果记录/认不出）不单独覆盖：回落上面 .zxe-k-recent 的默认 dim，与行侧 zxe-r-exited 同色 */
+/* exited (no outcome record / unrecognized) gets no separate override: it falls back to the default dim of .zxe-k-recent above, matching the row-side zxe-r-exited */
 
 .zxe-chead { display: flex; align-items: center; gap: 7px; min-width: 0; }
-/* 图标底衬 2026-10-07 按用户反馈移除（先方后圆都不要）：只留 22px 槽位对齐图标，着色随 --c */
+/* The icon backing was removed on 2026-10-07 per user feedback (neither square nor round wanted): only the 22px slot remains to align the icon, colored via --c */
 .zxe-sticon {
   flex: none;
   width: 22px;
@@ -1669,7 +1749,7 @@ exports.PANE_CSS = `
 .zxe-repotag { display: none; }
 .zxe-pane[data-scope="all"] .zxe-repotag { display: inline; }
 
-/* 挂起正文：命令/参数代码块 */
+/* Pending body: command/parameter code block */
 .zxe-pend-body { margin-top: 7px; }
 .zxe-pend-body pre {
   margin: 0;
@@ -1684,8 +1764,10 @@ exports.PANE_CSS = `
 .zxe-reason { margin-top: 6px; font-size: 11.5px; color: var(--dsw-alias-label-secondary); }
 .zxe-hint { margin-top: 6px; font-size: 11px; color: var(--dsw-alias-label-tertiary); }
 
-/* 回复区（Markdown）：≤2 行整段平铺（zxe-flat，复刻 CC mod 的不折叠整显）；超过则默认收起
-   前两行、点「展开回复」看全文。zxe-full 只在展开态与平铺态显示——折叠态藏（按钮在 cards 层） */
+/* Reply area (Markdown): at most 2 lines render flat as a whole (zxe-flat, mirroring CC mod's
+   no-fold full display); beyond that the first two lines show collapsed by default and the
+   "Expand reply" button reveals the full text. zxe-full is visible only in the expanded and flat
+   states — hidden while folded (the button lives in the cards layer) */
 .zxe-reply { margin-top: 8px; border-left: 2px solid color-mix(in srgb, var(--zxe-ok) 45%, transparent); padding-left: 9px; }
 .zxe-reply .zxe-peek, .zxe-reply .zxe-full { color: var(--dsw-alias-label-secondary); font-size: 12px; }
 .zxe-reply .zxe-peek p { margin: 0 0 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1727,7 +1809,7 @@ exports.PANE_CSS = `
 .zxe-fold:hover { color: var(--dsw-alias-label-primary); text-decoration: underline; }
 .zxe-fold:focus-visible { outline: 2px solid var(--dsw-focus-ring-color); outline-offset: 1px; border-radius: 4px; }
 
-/* 工具行 */
+/* Tool rows */
 .zxe-tools { margin-top: 7px; display: flex; flex-direction: column; gap: 2px; }
 .zxe-tool { display: flex; gap: 7px; align-items: baseline; min-width: 0; font-size: 11.5px; }
 .zxe-tool .zxe-g { flex: none; width: 14px; text-align: center; font-weight: 700; }
@@ -1739,7 +1821,7 @@ exports.PANE_CSS = `
 .zxe-tool.zxe-bad .zxe-g, .zxe-tool.zxe-bad .zxe-tn { color: var(--zxe-err); }
 .zxe-tool.zxe-active .zxe-ts { color: var(--dsw-alias-label-secondary); }
 
-/* 已结束：一行一条；点行展开成卡片（看回复），卡片带「收起」收回 */
+/* Ended: one row each; click a row to expand into a card (to see the reply), the card carries "Collapse" to fold back */
 .zxe-rows { padding: 4px 16px 14px; display: flex; flex-direction: column; }
 .zxe-rows .zxe-card { margin: 6px 0; }
 .zxe-row {
@@ -1769,15 +1851,15 @@ exports.PANE_CSS = `
 .zxe-row.zxe-r-idle .zxe-ric, .zxe-row.zxe-r-idle .zxe-rl,
 .zxe-row.zxe-r-exited .zxe-ric, .zxe-row.zxe-r-exited .zxe-rl { color: var(--zxe-dim); }
 
-/* ---- 图标族 ---- */
+/* ---- Icon family ---- */
 .zxe-icon { display: block; }
 
-/* 动态图标：执行中脉冲（呼吸点 + 扩散环，绿色） */
+/* Dynamic icon: running pulse (breathing dot + expanding ring, green) */
 .zxe-apulse .zxe-p-dot { animation: zxe-breathe 1.6s ease-in-out infinite; }
 .zxe-apulse .zxe-p-ring { transform-origin: 10px 10px; animation: zxe-ring 1.6s ease-out infinite; }
 @keyframes zxe-breathe { 0%, 100% { opacity: 1; } 50% { opacity: .6; } }
 @keyframes zxe-ring { 0% { transform: scale(1); opacity: .5; } 75%, 100% { transform: scale(2.05); opacity: 0; } }
-/* 动态图标：闲时排队（匀速转弧，蓝色） */
+/* Dynamic icon: off-peak queue (constant-speed spinner arc, blue) */
 .zxe-aqueue .zxe-q-arc { transform-origin: 10px 10px; animation: zxe-spin 1.4s linear infinite; }
 @keyframes zxe-spin { to { transform: rotate(360deg); } }
 .zxe-apulse .zxe-p-ring { fill: none; stroke: var(--zxe-ok); stroke-width: 1.6; }
@@ -1793,18 +1875,23 @@ exports.PANE_CSS = `
 __modules["client/index.js"] = function (require, module, exports) {
 "use strict";
 /**
- * dsh-zcode-executor，浏览器半场。
+ * dsh-zcode-executor, the browser half.
  *
- * apply 里四件事（生命周期全部挂本 fiber，插件卸载级联清掉）：
- * 1. 样式：模板字符串 CSS 一次注入 <style data-plugin="dsh-zcode-executor">（zen-remote 同款）；
- * 2. 数据：createSnapshotStore（baseUrl 同源根，路由常量与 store.ts 对齐）并 start；
- * 3. 范围与侧：订阅 ctx.sessions.list / ctx.workspaces.list，派生当前主会话 id 与
- *    cwd——id 交给 store.setSession（侧变化在 store 内部重开流：远程会话的取数带
- *    `?sessionId=` 由 zen-remote 插件桥改道到主服务端，本机/无会话不带）；repo 路由主会话
- *    存在时按 sessionId 解析（服务端用会话 cwd 判仓库），无主会话退工作区路径 `?cwd=`——
- *    失败或 repo 为 null 时 scope 为 null = 显示全部并在面板注明；
- * 4. 右栏：registerTasksTab 挂官方「zcode 任务」tab（register-tab.ts，含老宿主降级）。
- * 面板只看不应答：本半场不注册任何 approve/deny/answer 控件（AGENTS.md 硬边界）。
+ * Four things happen in apply (all lifecycles hang off this fiber and are cleared by cascade on
+ * plugin unload):
+ * 1. Styles: the template-string CSS is injected once into <style data-plugin="dsh-zcode-executor"> (same as zen-remote);
+ * 2. Data: createSnapshotStore (baseUrl is the same-origin root, route constants aligned with store.ts) and start it;
+ * 3. Scope and side: subscribe to ctx.sessions.list / ctx.workspaces.list and derive the current
+ *    main session id and cwd — the id goes to store.setSession (a side change reopens the stream
+ *    inside the store: remote sessions' fetches carry `?sessionId=` which the zen-remote plugin
+ *    bridge reroutes to the main server; local/no session omits it); the repo route resolves by
+ *    sessionId when a main session exists (the server uses that session's cwd to decide the
+ *    repo), and falls back to the workspace path `?cwd=` when there is no main session —
+ *    on failure or a null repo the scope is null = show all and note it in the pane;
+ * 4. Right sidebar: registerTasksTab mounts the official "zcode tasks" tab (register-tab.ts,
+ *    including the old-host fallback).
+ * The pane watches only and never answers: this half registers no approve/deny/answer controls
+ * (a hard boundary from AGENTS.md).
  */
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.inject = exports.name = void 0;
@@ -1813,19 +1900,21 @@ const store_ts_1 = require("./client/store.js");
 const session_cwd_ts_1 = require("./client/session-cwd.js");
 const register_tab_ts_1 = require("./client/register-tab.js");
 const styles_ts_1 = require("./client/pane/styles.js");
-/** 客户端半场插件名（与 host 半场同名的包标识，自研插件惯例）。 */
+/** Client-half plugin name (same-named package identifier as the host half, per in-house plugin convention). */
 exports.name = 'dsh-zcode-executor';
-/** 需要的客户端服务：slots 挂槽位；sessions/workspaces 派生当前项目的过滤仓库。 */
+/** Required client services: slots mounts the slot; sessions/workspaces derive the current project's filter repo. */
 exports.inject = ['slots', 'sessions', 'workspaces'];
-/** 同源根：路由常量都以前导斜杠写死（store.ts 与 src/routes.ts 两处复制，测试防漂移）。 */
+/** Same-origin root: route constants are all hardcoded with a leading slash (duplicated in store.ts and src/routes.ts; tests guard against drift). */
 const BASE_URL = '';
 /**
- * 「当前项目」变化时的换仓动作：调 repo 路由解析所属仓库进 store。主会话存在时
- * 按 `?sessionId=<主会话 id>` 解析（服务端用该会话的 cwd 判仓库；远程会话由插件桥转发到
- * 主服务端解析，本地会话 id 原样到本机路由），无主会话退回工作区路径 `?cwd=`。
- * 解析失败 / 不是 git 仓（repo null）/ 两者都没有 → scopeRepo 置 null，
- * 面板显示全部并注明（SPEC 用户故事 14 的另一面）。
- * @param isCurrent - 代际守卫：dispose 或换了新会话之后，旧回应不得倒拨新 scope。
+ * The repo-swap action when "the current project" changes: call the repo route to resolve the
+ * owning repo into the store. When a main session exists, resolve via
+ * `?sessionId=<main session id>` (the server uses that session's cwd to decide the repo; remote
+ * sessions are forwarded to the main server by the plugin bridge, local session ids reach the
+ * local routes as-is); without a main session, fall back to the workspace path `?cwd=`.
+ * On resolution failure / not a git repo (repo null) / neither present, scopeRepo is set to
+ * null and the pane shows all with a note (the other side of SPEC user story 14).
+ * @param isCurrent - Generation guard: after dispose or a session switch, an older response must not roll the new scope back.
  */
 async function routeScopeRepo(store, target, isCurrent) {
     if (target === null) {
@@ -1839,8 +1928,10 @@ async function routeScopeRepo(store, target, isCurrent) {
     try {
         const res = await fetch(`${BASE_URL}${store_ts_1.REPO_PATH}?${query}`);
         if ((0, store_ts_1.isUnbridgedResponse)(res)) {
-            // 未桥接：面板横幅已有原因文案（store 侧合成），repo 解析不到是同一件事的另一半，
-            // 不再打「解析失败」warn 重复报障；scope 照失败路径落到「显示全部」。
+            // Unbridged: the pane banner already carries the reason copy (synthesized on the store
+            // side); the unresolvable repo is the other half of the same story, so no extra
+            // "resolution failed" warn is logged to duplicate the report; scope falls through the
+            // failure path to "show all".
             if (isCurrent())
                 store.setScopeRepo(null);
             return;
@@ -1856,21 +1947,26 @@ async function routeScopeRepo(store, target, isCurrent) {
         if (!isCurrent())
             return;
         const message = error instanceof Error ? error.message : String(error);
-        console.warn(`[zcode-executor] 解析当前项目所属仓库失败，面板显示全部：${message}`);
+        console.warn(`[zcode-executor] failed to resolve the current project's repo; the pane shows all: ${message}`);
         store.setScopeRepo(null);
     }
 }
 /**
- * 浏览器半场入口。ctx.slots 由 renderer 提供、ctx.sessions/ctx.workspaces 由宿主控制器提供
- * （类型来自两个 controller 包的 /client 声明，文件尾的纯类型引入）。
- * @param ctx - 客户端根上下文。
+ * Browser-half entry point. ctx.slots is provided by the renderer, and ctx.sessions /
+ * ctx.workspaces by the host controllers (types come from the two controller packages' /client
+ * declarations, type-only imports at the end of the file).
+ * @param ctx - The client root context.
  */
 function apply(ctx) {
-    // 构建号：真机排障用（宿主模块缓存按应用会话发旧 bundle，2026-10-07 连续两轮踩坑）——
-    // devtools Console 里一眼核对跑的是哪版；改动记号见 git/构建时间，格式 YYYYMMDD-HHMM。
-    console.info('[zcode-executor] 面板构建 20261128-0535（适配 DSH 0.2.3-alpha.3 / React 19）');
-    // 面板数据 store：每插件激活一份；start/stop 跟 fiber 走，状态不清（重载后面板保留旧数据
-    // 直到流重连，重连首轮按基线对齐——归约器语义）。侧切换的清屏重开在 store.setSession 里。
+    // Build number: for live debugging (the host module cache serves a stale bundle per app
+    // session; two rounds of stumbling over this on 2026-10-07) — in the devtools Console one can
+    // see at a glance which version is running; change markers live in git/build time, format
+    // YYYYMMDD-HHMM.
+    console.info('[zcode-executor] pane build 20261128-0535 (targets DSH 0.2.3-alpha.3 / React 19)');
+    // Pane data store: one per plugin activation; start/stop follow the fiber and state is not
+    // cleared (after a reload the pane keeps the old data until the stream reconnects, and the
+    // first reconnect round aligns against the baseline — reducer semantics). The side switch's
+    // clear-and-reopen lives in store.setSession.
     const store = (0, store_ts_1.createSnapshotStore)({ baseUrl: BASE_URL });
     ctx.effect(() => {
         store.start();
@@ -1878,7 +1974,7 @@ function apply(ctx) {
             store.stop();
         };
     }, 'zcode-executor: snapshot store');
-    // 样式：apply 时一次注入（ zen-remote 同款）；dispose 时随 style 标签移除。
+    // Styles: injected once at apply (same as zen-remote); removed with the style tag on dispose.
     ctx.effect(() => {
         const tag = document.createElement('style');
         tag.dataset.plugin = 'dsh-zcode-executor';
@@ -1888,25 +1984,29 @@ function apply(ctx) {
             tag.remove();
         };
     }, 'zcode-executor: pane styles');
-    // 当前项目 → 数据侧与过滤仓库：两个目录都可观察，任一变化就重派生。主会话 id 变化时
-    // store.setSession（侧变化重开流、同侧只换参数）；repo 的变化检测键是「主会话 id，无
-    // 主会话退工作区路径」——repo 路由进程内有缓存，但这挡得住客户端侧的重复请求。
+    // Current project -> data side and filter repo: both directories are observable, and any
+    // change re-derives. When the main session id changes, store.setSession (a side change reopens
+    // the stream; the same side only swaps the parameter); the change-detection key for repo is
+    // "the main session id, or the workspace path when there is no main session" — the repo route
+    // has an in-process cache, but this guards against duplicate requests on the client side.
     ctx.effect(() => {
         let lastKey = null;
-        let routed = false; // 首轮即使键是 null 也要把 scope 落到「显示全部」
-        let sequence = 0; // 在途请求的代际号：dispose 或换会话后，旧回应不得倒拨新 scope
+        let routed = false; // even when the key is null the first round must still settle the scope to "show all"
+        let sequence = 0; // generation number of in-flight requests: after dispose or a session switch, an older response must not roll the new scope back
         const rederive = () => {
-            // 直接传参（不提中间变量）：rows 的宿主类型经参数位置的上下文推断对上 SessionRowLike
+            // Pass arguments directly (no intermediate variables): the rows' host type lines up with SessionRowLike via contextual inference at the parameter position
             const sessionId = (0, session_cwd_ts_1.mainSessionIdOf)(Object.values(ctx.sessions.list.getSnapshot().byId));
-            // 侧判定与重开在 store 内部（与本 effect 的 repo 代际互不干扰）
+            // Side detection and reopening live inside the store (they do not interfere with this effect's repo generations)
             store.setSession(sessionId);
-            // repo 的目标：主会话在 → sessionId 分支（服务端按会话 cwd 判仓库）；不在 → 退
-            // 现有的工作区路径 cwd 分支。变化检测键同理：主会话 id 优先，无主会话用工作区路径。
+            // The repo target: with a main session the sessionId branch (the server decides the repo
+            // by the session's cwd); without one, fall back to the existing workspace path cwd branch.
+            // The change-detection key follows the same logic: main session id first, workspace path
+            // when there is no main session.
             const workspaceCwd = sessionId !== null ? null : (0, session_cwd_ts_1.pickWorkspacePath)(ctx.workspaces.list.getSnapshot().items);
             const target = sessionId !== null ? { sessionId } : workspaceCwd !== null ? { cwd: workspaceCwd } : null;
             const key = sessionId ?? workspaceCwd;
             if (routed && key === lastKey)
-                return; // 无变化不重路由，也不作废在途请求
+                return; // no change means no re-route, and in-flight requests are not invalidated either
             const mine = ++sequence;
             lastKey = key;
             routed = true;
@@ -1916,12 +2016,13 @@ function apply(ctx) {
         const unsubscribeWorkspaces = ctx.workspaces.list.subscribe(rederive);
         rederive();
         return () => {
-            sequence++; // 在途的 routeScopeRepo 回应作废
+            sequence++; // invalidate in-flight routeScopeRepo responses
             unsubscribeSessions();
             unsubscribeWorkspaces();
         };
     }, 'zcode-executor: scope repo');
-    // 官方右栏「zcode 任务」tab（两段注册 + 老宿主降级说明，见 register-tab.ts）。
+    // The official right-sidebar "zcode tasks" tab (two-stage registration + the old-host fallback
+    // note; see register-tab.ts).
     (0, register_tab_ts_1.registerTasksTab)(ctx, store);
 }
 };

@@ -1,26 +1,40 @@
-// src/client/pane/styles.ts —— 观察面板的全部样式，模板字符串 CSS 由 client/index.tsx 的
-// apply 一次注入 <style data-plugin="dsh-zcode-executor">（zen-remote 同款机制）。
-// 版式与颜色逐段对照 mockup/pane.html（2026-10-06 用户确认的视觉基准）搬运，两处系统化改动：
-//   1. 类名全部加 zxe- 前缀——面板挂在宿主页面的 DOM 树里，mockup 的 .pane/.card/.row 这类
-//      裸名会与宿主样式互相误伤；
-//   2. 颜色只写 var(--dsw-alias-*) 官方令牌（取值由宿主提供；名字以 2026-10-07 宿主 app.asar 实测
-//      名单为准——状态色是 state-*-primary 三段式，无后缀短名不存在），状态派生色 --zxe-* 定义在
-//      面板根类上、全部别名到状态令牌并带字面量兜底——深浅主题随
-//      body[data-ds-dark-theme] 的令牌翻转自动生效，不需要第二套取值（mockup 里自带取值
-//      只是为了独立打开预览）。唯一离开令牌的取值是 mockup 也用的 rgba/白影微调，照搬。
-// 与 mockup 的有意差异（2026-10-07 真机反馈三轮）：摘要行不放进滚动容器（mockup 里它 sticky 在
-// 滚动容器顶），改为 flex 列里的固定行——屏上效果相同（摘要常驻顶部），分段标题才能在自己的
-// 滚动容器里吸顶可见（mockup 里两层 sticky 同为 top:0，分段标题会被摘要盖住）；
-// 横向内边距 12→14px（真机贴窗口边缘显得局促）；弱化灰 label-dimmed 全部升为 label-tertiary
-// （深色底上 dimmed 对比不足）；图标芯片 6px 方圆角改 50% 圆形（方形底衬在真机上显突兀）。
-// 图标族 2026-10-07 起统一自绘（见 icons.tsx 头注），mockup 仍是历史基准、不再逐值同步。
+// src/client/pane/styles.ts — the watch pane's entire stylesheet, a template-string CSS injected
+// once by client/index.tsx's apply into <style data-plugin="dsh-zcode-executor"> (the same
+// mechanism as zen-remote). Layout and colors were ported section by section against
+// mockup/pane.html (the visual baseline confirmed by the user on 2026-10-06), with two
+// systematic changes:
+//   1. All class names get the zxe- prefix — the pane mounts inside the host page's DOM tree, so
+//      the mockup's bare names like .pane/.card/.row would collide with host styles in both
+//      directions;
+//   2. Colors use only the official var(--dsw-alias-*) tokens (values provided by the host; the
+//      names follow the list measured in the 2026-10-07 host app.asar — status colors are the
+//      three-part state-*-primary form, no suffixed-free short names exist); the status-derived
+//      colors --zxe-* are defined on the pane root class, all aliased to the status tokens with
+//      literal fallbacks — dark/light themes follow automatically when the tokens flip under
+//      body[data-ds-dark-theme], no second set of values needed (the values carried in the
+//      mockup exist only so it can be opened standalone). The only values that leave the token
+//      system are the rgba/white shadow tweaks the mockup also uses, copied as-is.
+// Intentional differences from the mockup (three rounds of live-device feedback, 2026-10-07): the
+// summary row does not go inside the scroll container (in the mockup it is sticky at the top of
+// the scroll container) but becomes a fixed row in the flex column — the on-screen effect is the
+// same (the summary stays at the top) and section headers can stick visibly at the top of their
+// own scroll container (in the mockup both sticky layers sit at top:0, so section headers would
+// be covered by the summary); horizontal padding 12 -> 14px (real devices felt cramped against
+// the window edge); the muted gray label-dimmed was upgraded to label-tertiary throughout
+// (dimmed lacks contrast on dark backgrounds); the icon chip's 6px square radius became a 50%
+// circle (the square backing looked jarring on real devices).
+// Icons have been uniformly self-drawn since 2026-10-07 (see the icons.tsx header note); the
+// mockup remains the historical baseline and is no longer synced value by value.
 
-/** 面板样式全文；apply 时整段挂一次，dispose 时随 style 标签一起走。 */
+/** The pane stylesheet in full; mounted in one piece by apply, removed with the style tag on dispose. */
 export const PANE_CSS = `
 .zxe-pane {
-  /* 状态色：宿主令牌真名带 -primary 后缀（2026-10-07 从宿主 app.asar 实测：state-success-primary /
-     warn-primary / error-primary / idle-primary / business-primary——无后缀短名不存在，用错时整个
-     声明作废、颜色回落成黑，真机出过一次全灰阶）；兜底字面量取 mockup 调色板，宿主将来改名只回落不糊黑 */
+  /* Status colors: the host tokens' real names carry a -primary suffix (measured from the host
+     app.asar on 2026-10-07: state-success-primary / warn-primary / error-primary / idle-primary /
+     business-primary — the short names without a suffix do not exist; using one voids the whole
+     declaration and the color falls back to black, which once produced an all-grayscale pane on
+     a real device); the fallback literals come from the mockup palette, so a future host rename
+     degrades to the fallback instead of smearing black */
   --zxe-ok: var(--dsw-alias-state-success-primary, #1a7f37);
   --zxe-warn: var(--dsw-alias-state-warn-primary, #9a6700);
   --zxe-err: var(--dsw-alias-state-error-primary, #cf222e);
@@ -36,7 +50,7 @@ export const PANE_CSS = `
 }
 .zxe-pane .zxe-mono { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 11.5px; }
 
-/* ---- 滚动区：摘要行之下的一切 ---- */
+/* ---- Scroll area: everything below the summary row ---- */
 .zxe-scroll {
   flex: 1;
   min-height: 0;
@@ -46,21 +60,21 @@ export const PANE_CSS = `
 .zxe-scroll::-webkit-scrollbar { width: 8px; }
 .zxe-scroll::-webkit-scrollbar-thumb { background: var(--dsw-alias-border-l2); border-radius: 4px; }
 
-/* ---- 摘要行：三段计数 + 实时指示 ---- */
+/* ---- Summary row: three section counts + live indicator ---- */
 .zxe-summary {
   flex: none;
   display: flex;
   align-items: center;
   gap: 6px;
   padding: 10px 16px 8px;
-  flex-wrap: wrap; /* 侧栏窄时计数与时钟整体换行，不挤扁 chip（文字竖排的根因） */
+  flex-wrap: wrap; /* when the sidebar is narrow the counts and clock wrap as a whole instead of squeezing the chips flat (the root cause of vertically stacked text) */
   row-gap: 6px;
   background: var(--dsw-alias-bg-layer-1);
   border-bottom: 1px solid var(--dsw-alias-border-l1);
 }
 .zxe-count {
   display: inline-flex;
-  flex: none; /* 不参与压缩：压缩会把「待处理 1」挤成竖排 */
+  flex: none; /* excluded from shrinking: shrinking would squeeze "Pending 1" into vertical text */
   white-space: nowrap;
   align-items: center;
   gap: 5px;
@@ -95,7 +109,7 @@ export const PANE_CSS = `
 .zxe-dclock { white-space: nowrap; }
 .zxe-live[data-link="down"], .zxe-live[data-link="failed"] { color: var(--zxe-err); }
 
-/* ---- 范围切换（本项目 / 全部项目） ---- */
+/* ---- Scope switch (this project / all projects) ---- */
 .zxe-scopebar {
   display: flex;
   gap: 8px;
@@ -127,7 +141,7 @@ export const PANE_CSS = `
 }
 .zxe-scope-note { font-size: 11px; color: var(--dsw-alias-label-tertiary); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-/* ---- 断连 / 失败横幅 ---- */
+/* ---- Disconnect / failure banner ---- */
 .zxe-banner {
   display: none;
   margin: 8px 16px 0;
@@ -140,7 +154,7 @@ export const PANE_CSS = `
 }
 .zxe-pane[data-link="down"] .zxe-banner, .zxe-pane[data-link="failed"] .zxe-banner { display: block; }
 
-/* ---- 分段标题（吸顶，吸在自己的滚动区顶） ---- */
+/* ---- Section headers (sticky, stuck to the top of their own scroll area) ---- */
 .zxe-sechead {
   position: sticky;
   top: 0;
@@ -158,10 +172,10 @@ export const PANE_CSS = `
 }
 .zxe-sechead .zxe-n { color: var(--dsw-alias-label-tertiary); font-weight: 400; }
 
-/* ---- 空态 ---- */
+/* ---- Empty state ---- */
 .zxe-empty { padding: 10px 16px 14px; font-size: 11.5px; color: var(--dsw-alias-label-tertiary); }
 
-/* ---- 卡片 ---- */
+/* ---- Cards ---- */
 .zxe-cards { padding: 8px 16px 4px; display: flex; flex-direction: column; gap: 8px; }
 .zxe-card {
   --c: var(--zxe-dim);
@@ -180,10 +194,10 @@ export const PANE_CSS = `
 .zxe-card.zxe-k-recent[data-outcome="done"]    { --c: var(--zxe-ok); }
 .zxe-card.zxe-k-recent[data-outcome="timeout"] { --c: var(--zxe-warn); }
 .zxe-card.zxe-k-recent[data-outcome="failed"]  { --c: var(--zxe-err); }
-/* exited（无结果记录/认不出）不单独覆盖：回落上面 .zxe-k-recent 的默认 dim，与行侧 zxe-r-exited 同色 */
+/* exited (no outcome record / unrecognized) gets no separate override: it falls back to the default dim of .zxe-k-recent above, matching the row-side zxe-r-exited */
 
 .zxe-chead { display: flex; align-items: center; gap: 7px; min-width: 0; }
-/* 图标底衬 2026-10-07 按用户反馈移除（先方后圆都不要）：只留 22px 槽位对齐图标，着色随 --c */
+/* The icon backing was removed on 2026-10-07 per user feedback (neither square nor round wanted): only the 22px slot remains to align the icon, colored via --c */
 .zxe-sticon {
   flex: none;
   width: 22px;
@@ -220,7 +234,7 @@ export const PANE_CSS = `
 .zxe-repotag { display: none; }
 .zxe-pane[data-scope="all"] .zxe-repotag { display: inline; }
 
-/* 挂起正文：命令/参数代码块 */
+/* Pending body: command/parameter code block */
 .zxe-pend-body { margin-top: 7px; }
 .zxe-pend-body pre {
   margin: 0;
@@ -235,8 +249,10 @@ export const PANE_CSS = `
 .zxe-reason { margin-top: 6px; font-size: 11.5px; color: var(--dsw-alias-label-secondary); }
 .zxe-hint { margin-top: 6px; font-size: 11px; color: var(--dsw-alias-label-tertiary); }
 
-/* 回复区（Markdown）：≤2 行整段平铺（zxe-flat，复刻 CC mod 的不折叠整显）；超过则默认收起
-   前两行、点「展开回复」看全文。zxe-full 只在展开态与平铺态显示——折叠态藏（按钮在 cards 层） */
+/* Reply area (Markdown): at most 2 lines render flat as a whole (zxe-flat, mirroring CC mod's
+   no-fold full display); beyond that the first two lines show collapsed by default and the
+   "Expand reply" button reveals the full text. zxe-full is visible only in the expanded and flat
+   states — hidden while folded (the button lives in the cards layer) */
 .zxe-reply { margin-top: 8px; border-left: 2px solid color-mix(in srgb, var(--zxe-ok) 45%, transparent); padding-left: 9px; }
 .zxe-reply .zxe-peek, .zxe-reply .zxe-full { color: var(--dsw-alias-label-secondary); font-size: 12px; }
 .zxe-reply .zxe-peek p { margin: 0 0 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -278,7 +294,7 @@ export const PANE_CSS = `
 .zxe-fold:hover { color: var(--dsw-alias-label-primary); text-decoration: underline; }
 .zxe-fold:focus-visible { outline: 2px solid var(--dsw-focus-ring-color); outline-offset: 1px; border-radius: 4px; }
 
-/* 工具行 */
+/* Tool rows */
 .zxe-tools { margin-top: 7px; display: flex; flex-direction: column; gap: 2px; }
 .zxe-tool { display: flex; gap: 7px; align-items: baseline; min-width: 0; font-size: 11.5px; }
 .zxe-tool .zxe-g { flex: none; width: 14px; text-align: center; font-weight: 700; }
@@ -290,7 +306,7 @@ export const PANE_CSS = `
 .zxe-tool.zxe-bad .zxe-g, .zxe-tool.zxe-bad .zxe-tn { color: var(--zxe-err); }
 .zxe-tool.zxe-active .zxe-ts { color: var(--dsw-alias-label-secondary); }
 
-/* 已结束：一行一条；点行展开成卡片（看回复），卡片带「收起」收回 */
+/* Ended: one row each; click a row to expand into a card (to see the reply), the card carries "Collapse" to fold back */
 .zxe-rows { padding: 4px 16px 14px; display: flex; flex-direction: column; }
 .zxe-rows .zxe-card { margin: 6px 0; }
 .zxe-row {
@@ -320,15 +336,15 @@ export const PANE_CSS = `
 .zxe-row.zxe-r-idle .zxe-ric, .zxe-row.zxe-r-idle .zxe-rl,
 .zxe-row.zxe-r-exited .zxe-ric, .zxe-row.zxe-r-exited .zxe-rl { color: var(--zxe-dim); }
 
-/* ---- 图标族 ---- */
+/* ---- Icon family ---- */
 .zxe-icon { display: block; }
 
-/* 动态图标：执行中脉冲（呼吸点 + 扩散环，绿色） */
+/* Dynamic icon: running pulse (breathing dot + expanding ring, green) */
 .zxe-apulse .zxe-p-dot { animation: zxe-breathe 1.6s ease-in-out infinite; }
 .zxe-apulse .zxe-p-ring { transform-origin: 10px 10px; animation: zxe-ring 1.6s ease-out infinite; }
 @keyframes zxe-breathe { 0%, 100% { opacity: 1; } 50% { opacity: .6; } }
 @keyframes zxe-ring { 0% { transform: scale(1); opacity: .5; } 75%, 100% { transform: scale(2.05); opacity: 0; } }
-/* 动态图标：闲时排队（匀速转弧，蓝色） */
+/* Dynamic icon: off-peak queue (constant-speed spinner arc, blue) */
 .zxe-aqueue .zxe-q-arc { transform-origin: 10px 10px; animation: zxe-spin 1.4s linear infinite; }
 @keyframes zxe-spin { to { transform: rotate(360deg); } }
 .zxe-apulse .zxe-p-ring { fill: none; stroke: var(--zxe-ok); stroke-width: 1.6; }

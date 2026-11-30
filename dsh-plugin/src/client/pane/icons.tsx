@@ -1,16 +1,21 @@
-// src/client/pane/icons.tsx —— 面板的状态图标族：统一自绘一族。20×20 视箱、外圈 r=7.2、
-// 内芯收敛在约 5.2 宽的内芯框、1.6px 圆头描边（基准是 mockup/pane.html 的 <symbol> 表，
-// 2026-10-07 按真机反馈做了两处归一：done 对勾缩进内芯框、idle 外圈 6.4→7.2）。
+// src/client/pane/icons.tsx — the pane's status icon family, uniformly self-drawn as one set.
+// 20x20 viewBox, outer ring r=7.2, inner core confined to an inner frame about 5.2 wide, 1.6px
+// round-cap strokes (based on the <symbol> table in mockup/pane.html; two normalizations were
+// made from live-device feedback on 2026-10-07: the done checkmark was inset into the inner
+// frame, and the idle outer ring went 6.4 -> 7.2).
 //
-// 为什么不再用宿主 Icon*Regular 做静态映射：真机上两族并存光学大小不一（decisions D28）
-// ——宿主图标的视箱与描边是它自己的一套，与自绘的 fail/cancel/idle/exited 混排时「已完成」
-// 明显偏大（2026-10-07 用户真机反馈）；统一自绘换回 mockup 的整齐度，代价是不再自动跟随
-// 宿主图标改版。MarkdownText 的宿主探测不受影响（host-modules.ts 只剩那一个探测）。
-// 动态两个（执行中脉冲、闲时排队转弧）自绘 + CSS 关键帧（styles.ts 末段，
-// prefers-reduced-motion 时停用）。
+// Why the host Icon*Regular set is no longer used for the static mapping: on a real device the
+// two families coexist with mismatched optical sizes (decisions D28) — the host icons have their
+// own viewBox and stroke conventions, and mixed in with the self-drawn fail/cancel/idle/exited
+// the "Done" icon was visibly oversized (user feedback from a live device on 2026-10-07);
+// unifying on self-drawn shapes buys back the mockup's tidiness at the cost of no longer
+// automatically following host icon revisions. The MarkdownText host probe is unaffected
+// (host-modules.ts now has only that one probe).
+// The two dynamic ones (the running pulse, the off-peak queue spinner) are self-drawn + CSS key
+// frames (end of styles.ts; disabled under prefers-reduced-motion).
 import type { ReactElement } from 'react';
 
-/** 静态状态图标键（view.ts 的文案与配色在其外层组件选）。 */
+/** Static status icon keys (view.ts picks the copy and color in its outer components). */
 export type StatusIconKey =
   | 'pause'
   | 'question'
@@ -22,7 +27,7 @@ export type StatusIconKey =
   | 'idle'
   | 'exited';
 
-/** 20×20 视箱的公共描边属性（mockup symbol 的 g 属性）。 */
+/** Common stroke attributes of the 20x20 viewBox (the mockup symbol's g attributes). */
 const STROKE = {
   fill: 'none',
   stroke: 'currentColor',
@@ -31,7 +36,7 @@ const STROKE = {
   strokeLinejoin: 'round',
 } as const;
 
-/** 自绘形状表：mockup/pane.html 的 <symbol> 内容（viewBox 0 0 20 20），done/idle 两处按真机反馈归一。 */
+/** Self-drawn shape table: the <symbol> contents of mockup/pane.html (viewBox 0 0 20 20), with the done/idle entries normalized per live-device feedback. */
 const SELF_DRAWN: Record<StatusIconKey, ReactElement> = {
   pause: (
     <g {...STROKE}>
@@ -98,8 +103,9 @@ const SELF_DRAWN: Record<StatusIconKey, ReactElement> = {
 };
 
 /**
- * 静态状态图标：统一自绘族（宿主映射已撤，见文件头注）。颜色随 currentColor（外层 .zxe-sticon/.zxe-row 定色）。
- * @param props - k 状态键；size 像素边长，默认 16。
+ * Static status icon: the unified self-drawn family (the host mapping was removed, see the file
+ * header note). Color follows currentColor (the outer .zxe-sticon/.zxe-row sets it).
+ * @param props - k is the status key; size is the pixel edge, default 16.
  */
 export function StatusIcon(props: { k: StatusIconKey; size?: number | undefined }): ReactElement {
   const size = props.size ?? 16;
@@ -111,8 +117,9 @@ export function StatusIcon(props: { k: StatusIconKey; size?: number | undefined 
 }
 
 /**
- * 执行中的动态脉冲（呼吸点 + 扩散环，绿色）：卡片头 16、摘要实时指示 12 都用它。
- * 动画在 styles.ts 的 .zxe-apulse 段，prefers-reduced-motion 时停用。
+ * The running state's dynamic pulse (breathing dot + expanding ring, green): the card head at 16
+ * and the summary live indicator at 12 both use it. The animation lives in the .zxe-apulse
+ * section of styles.ts and is disabled under prefers-reduced-motion.
  */
 export function PulseIcon(props: { size?: number | undefined }): ReactElement {
   const size = props.size ?? 16;
@@ -124,7 +131,7 @@ export function PulseIcon(props: { size?: number | undefined }): ReactElement {
   );
 }
 
-/** 闲时排队的动态转弧（蓝色匀速弧线 + 淡轨道圈）；动画同上受 prefers-reduced-motion 管制。 */
+/** The off-peak queue's dynamic spinner arc (a blue constant-speed arc + a faint track ring); the animation is likewise governed by prefers-reduced-motion. */
 export function QueueIcon(props: { size?: number | undefined }): ReactElement {
   const size = props.size ?? 16;
   return (
@@ -135,7 +142,7 @@ export function QueueIcon(props: { size?: number | undefined }): ReactElement {
   );
 }
 
-/** 右栏 guide 条目的自绘 glyph（宿主 Icon* 无同款方形拉手形；mockup 的 #i-tab）。 */
+/** Self-drawn glyph for the right-sidebar guide entry (no matching square-handle shape among the host Icon* icons; the mockup's #i-tab). */
 export function TabGlyph(props: { size?: number | undefined }): ReactElement {
   const size = props.size ?? 16;
   return (

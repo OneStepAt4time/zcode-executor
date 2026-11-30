@@ -1,16 +1,21 @@
 /**
- * dsh-zcode-executor，浏览器半场。
+ * dsh-zcode-executor, the browser half.
  *
- * apply 里四件事（生命周期全部挂本 fiber，插件卸载级联清掉）：
- * 1. 样式：模板字符串 CSS 一次注入 <style data-plugin="dsh-zcode-executor">（zen-remote 同款）；
- * 2. 数据：createSnapshotStore（baseUrl 同源根，路由常量与 store.ts 对齐）并 start；
- * 3. 范围与侧：订阅 ctx.sessions.list / ctx.workspaces.list，派生当前主会话 id 与
- *    cwd——id 交给 store.setSession（侧变化在 store 内部重开流：远程会话的取数带
- *    `?sessionId=` 由 zen-remote 插件桥改道到主服务端，本机/无会话不带）；repo 路由主会话
- *    存在时按 sessionId 解析（服务端用会话 cwd 判仓库），无主会话退工作区路径 `?cwd=`——
- *    失败或 repo 为 null 时 scope 为 null = 显示全部并在面板注明；
- * 4. 右栏：registerTasksTab 挂官方「zcode 任务」tab（register-tab.ts，含老宿主降级）。
- * 面板只看不应答：本半场不注册任何 approve/deny/answer 控件（AGENTS.md 硬边界）。
+ * Four things happen in apply (all lifecycles hang off this fiber and are cleared by cascade on
+ * plugin unload):
+ * 1. Styles: the template-string CSS is injected once into <style data-plugin="dsh-zcode-executor"> (same as zen-remote);
+ * 2. Data: createSnapshotStore (baseUrl is the same-origin root, route constants aligned with store.ts) and start it;
+ * 3. Scope and side: subscribe to ctx.sessions.list / ctx.workspaces.list and derive the current
+ *    main session id and cwd — the id goes to store.setSession (a side change reopens the stream
+ *    inside the store: remote sessions' fetches carry `?sessionId=` which the zen-remote plugin
+ *    bridge reroutes to the main server; local/no session omits it); the repo route resolves by
+ *    sessionId when a main session exists (the server uses that session's cwd to decide the
+ *    repo), and falls back to the workspace path `?cwd=` when there is no main session —
+ *    on failure or a null repo the scope is null = show all and note it in the pane;
+ * 4. Right sidebar: registerTasksTab mounts the official "zcode tasks" tab (register-tab.ts,
+ *    including the old-host fallback).
+ * The pane watches only and never answers: this half registers no approve/deny/answer controls
+ * (a hard boundary from AGENTS.md).
  */
 
 import type { Context } from '@deepseek-ai/cordis'
@@ -19,22 +24,24 @@ import { mainSessionIdOf, pickWorkspacePath } from './session-cwd.ts'
 import { registerTasksTab } from './register-tab.ts'
 import { PANE_CSS } from './pane/styles.ts'
 
-/** 客户端半场插件名（与 host 半场同名的包标识，自研插件惯例）。 */
+/** Client-half plugin name (same-named package identifier as the host half, per in-house plugin convention). */
 export const name = 'dsh-zcode-executor'
 
-/** 需要的客户端服务：slots 挂槽位；sessions/workspaces 派生当前项目的过滤仓库。 */
+/** Required client services: slots mounts the slot; sessions/workspaces derive the current project's filter repo. */
 export const inject = ['slots', 'sessions', 'workspaces']
 
-/** 同源根：路由常量都以前导斜杠写死（store.ts 与 src/routes.ts 两处复制，测试防漂移）。 */
+/** Same-origin root: route constants are all hardcoded with a leading slash (duplicated in store.ts and src/routes.ts; tests guard against drift). */
 const BASE_URL = ''
 
 /**
- * 「当前项目」变化时的换仓动作：调 repo 路由解析所属仓库进 store。主会话存在时
- * 按 `?sessionId=<主会话 id>` 解析（服务端用该会话的 cwd 判仓库；远程会话由插件桥转发到
- * 主服务端解析，本地会话 id 原样到本机路由），无主会话退回工作区路径 `?cwd=`。
- * 解析失败 / 不是 git 仓（repo null）/ 两者都没有 → scopeRepo 置 null，
- * 面板显示全部并注明（SPEC 用户故事 14 的另一面）。
- * @param isCurrent - 代际守卫：dispose 或换了新会话之后，旧回应不得倒拨新 scope。
+ * The repo-swap action when "the current project" changes: call the repo route to resolve the
+ * owning repo into the store. When a main session exists, resolve via
+ * `?sessionId=<main session id>` (the server uses that session's cwd to decide the repo; remote
+ * sessions are forwarded to the main server by the plugin bridge, local session ids reach the
+ * local routes as-is); without a main session, fall back to the workspace path `?cwd=`.
+ * On resolution failure / not a git repo (repo null) / neither present, scopeRepo is set to
+ * null and the pane shows all with a note (the other side of SPEC user story 14).
+ * @param isCurrent - Generation guard: after dispose or a session switch, an older response must not roll the new scope back.
  */
 async function routeScopeRepo(
   store: ReturnType<typeof createSnapshotStore>,
@@ -52,8 +59,10 @@ async function routeScopeRepo(
   try {
     const res = await fetch(`${BASE_URL}${REPO_PATH}?${query}`);
     if (isUnbridgedResponse(res)) {
-      // 未桥接：面板横幅已有原因文案（store 侧合成），repo 解析不到是同一件事的另一半，
-      // 不再打「解析失败」warn 重复报障；scope 照失败路径落到「显示全部」。
+      // Unbridged: the pane banner already carries the reason copy (synthesized on the store
+      // side); the unresolvable repo is the other half of the same story, so no extra
+      // "resolution failed" warn is logged to duplicate the report; scope falls through the
+      // failure path to "show all".
       if (isCurrent()) store.setScopeRepo(null);
       return;
     }
@@ -64,22 +73,27 @@ async function routeScopeRepo(
   } catch (error) {
     if (!isCurrent()) return;
     const message = error instanceof Error ? error.message : String(error);
-    console.warn(`[zcode-executor] 解析当前项目所属仓库失败，面板显示全部：${message}`);
+    console.warn(`[zcode-executor] failed to resolve the current project's repo; the pane shows all: ${message}`);
     store.setScopeRepo(null);
   }
 }
 
 /**
- * 浏览器半场入口。ctx.slots 由 renderer 提供、ctx.sessions/ctx.workspaces 由宿主控制器提供
- * （类型来自两个 controller 包的 /client 声明，文件尾的纯类型引入）。
- * @param ctx - 客户端根上下文。
+ * Browser-half entry point. ctx.slots is provided by the renderer, and ctx.sessions /
+ * ctx.workspaces by the host controllers (types come from the two controller packages' /client
+ * declarations, type-only imports at the end of the file).
+ * @param ctx - The client root context.
  */
 export function apply(ctx: Context): void {
-  // 构建号：真机排障用（宿主模块缓存按应用会话发旧 bundle，2026-10-07 连续两轮踩坑）——
-  // devtools Console 里一眼核对跑的是哪版；改动记号见 git/构建时间，格式 YYYYMMDD-HHMM。
-  console.info('[zcode-executor] 面板构建 20261128-0535（适配 DSH 0.2.3-alpha.3 / React 19）');
-  // 面板数据 store：每插件激活一份；start/stop 跟 fiber 走，状态不清（重载后面板保留旧数据
-  // 直到流重连，重连首轮按基线对齐——归约器语义）。侧切换的清屏重开在 store.setSession 里。
+  // Build number: for live debugging (the host module cache serves a stale bundle per app
+  // session; two rounds of stumbling over this on 2026-10-07) — in the devtools Console one can
+  // see at a glance which version is running; change markers live in git/build time, format
+  // YYYYMMDD-HHMM.
+  console.info('[zcode-executor] pane build 20261128-0535 (targets DSH 0.2.3-alpha.3 / React 19)');
+  // Pane data store: one per plugin activation; start/stop follow the fiber and state is not
+  // cleared (after a reload the pane keeps the old data until the stream reconnects, and the
+  // first reconnect round aligns against the baseline — reducer semantics). The side switch's
+  // clear-and-reopen lives in store.setSession.
   const store = createSnapshotStore({ baseUrl: BASE_URL });
   ctx.effect(() => {
     store.start();
@@ -88,7 +102,7 @@ export function apply(ctx: Context): void {
     };
   }, 'zcode-executor: snapshot store');
 
-  // 样式：apply 时一次注入（ zen-remote 同款）；dispose 时随 style 标签移除。
+  // Styles: injected once at apply (same as zen-remote); removed with the style tag on dispose.
   ctx.effect(() => {
     const tag = document.createElement('style');
     tag.dataset.plugin = 'dsh-zcode-executor';
@@ -99,24 +113,28 @@ export function apply(ctx: Context): void {
     };
   }, 'zcode-executor: pane styles');
 
-  // 当前项目 → 数据侧与过滤仓库：两个目录都可观察，任一变化就重派生。主会话 id 变化时
-  // store.setSession（侧变化重开流、同侧只换参数）；repo 的变化检测键是「主会话 id，无
-  // 主会话退工作区路径」——repo 路由进程内有缓存，但这挡得住客户端侧的重复请求。
+  // Current project -> data side and filter repo: both directories are observable, and any
+  // change re-derives. When the main session id changes, store.setSession (a side change reopens
+  // the stream; the same side only swaps the parameter); the change-detection key for repo is
+  // "the main session id, or the workspace path when there is no main session" — the repo route
+  // has an in-process cache, but this guards against duplicate requests on the client side.
   ctx.effect(() => {
     let lastKey: string | null = null;
-    let routed = false; // 首轮即使键是 null 也要把 scope 落到「显示全部」
-    let sequence = 0; // 在途请求的代际号：dispose 或换会话后，旧回应不得倒拨新 scope
+    let routed = false; // even when the key is null the first round must still settle the scope to "show all"
+    let sequence = 0; // generation number of in-flight requests: after dispose or a session switch, an older response must not roll the new scope back
     const rederive = (): void => {
-      // 直接传参（不提中间变量）：rows 的宿主类型经参数位置的上下文推断对上 SessionRowLike
+      // Pass arguments directly (no intermediate variables): the rows' host type lines up with SessionRowLike via contextual inference at the parameter position
       const sessionId = mainSessionIdOf(Object.values(ctx.sessions.list.getSnapshot().byId));
-      // 侧判定与重开在 store 内部（与本 effect 的 repo 代际互不干扰）
+      // Side detection and reopening live inside the store (they do not interfere with this effect's repo generations)
       store.setSession(sessionId);
-      // repo 的目标：主会话在 → sessionId 分支（服务端按会话 cwd 判仓库）；不在 → 退
-      // 现有的工作区路径 cwd 分支。变化检测键同理：主会话 id 优先，无主会话用工作区路径。
+      // The repo target: with a main session the sessionId branch (the server decides the repo
+      // by the session's cwd); without one, fall back to the existing workspace path cwd branch.
+      // The change-detection key follows the same logic: main session id first, workspace path
+      // when there is no main session.
       const workspaceCwd = sessionId !== null ? null : pickWorkspacePath(ctx.workspaces.list.getSnapshot().items);
       const target = sessionId !== null ? { sessionId } : workspaceCwd !== null ? { cwd: workspaceCwd } : null;
       const key = sessionId ?? workspaceCwd;
-      if (routed && key === lastKey) return; // 无变化不重路由，也不作废在途请求
+      if (routed && key === lastKey) return; // no change means no re-route, and in-flight requests are not invalidated either
       const mine = ++sequence;
       lastKey = key;
       routed = true;
@@ -126,20 +144,23 @@ export function apply(ctx: Context): void {
     const unsubscribeWorkspaces = ctx.workspaces.list.subscribe(rederive);
     rederive();
     return () => {
-      sequence++; // 在途的 routeScopeRepo 回应作废
+      sequence++; // invalidate in-flight routeScopeRepo responses
       unsubscribeSessions();
       unsubscribeWorkspaces();
     };
   }, 'zcode-executor: scope repo');
 
-  // 官方右栏「zcode 任务」tab（两段注册 + 老宿主降级说明，见 register-tab.ts）。
+  // The official right-sidebar "zcode tasks" tab (two-stage registration + the old-host fallback
+  // note; see register-tab.ts).
   registerTasksTab(ctx, store);
 }
 
-// 纯类型引入，只把声明合并拉进本程序、不产生运行时代码：
-// renderer/client 把 ctx.slots（SlotRegistry）声明到 cordis Context 上；
-// sidebar-right/client 声明 sidebarRightTabs 服务与右栏槽位（register-tab.ts 也要）；
-// 两个 controller/client 分别声明 ctx.sessions 与 ctx.workspaces。
+// Type-only imports that only pull the declaration merging into this program without producing
+// runtime code:
+// renderer/client declares ctx.slots (SlotRegistry) on the cordis Context;
+// sidebar-right/client declares the sidebarRightTabs service and the right-sidebar slots
+// (register-tab.ts needs it too);
+// the two controller/client modules declare ctx.sessions and ctx.workspaces respectively.
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import type {} from '@deepseek-ai/dsh-api-session-controller/client'

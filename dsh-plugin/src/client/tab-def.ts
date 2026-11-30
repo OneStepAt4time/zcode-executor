@@ -1,27 +1,30 @@
-// src/client/tab-def.ts —— 右栏 tab 注册的纯数据面（register-tab.ts 的接线不掺 react，
-// 这一份不 import 任何运行时东西，node --test 直接喂数据断言：test/register-tab.test.mjs）。
-// 文案 v1 中文写死（SPEC 明确不做英文文案；locale 管线留接口不填字典）。
+// src/client/tab-def.ts — the pure data side of right-sidebar tab registration (register-tab.ts
+// does the wiring without mixing in react; this file imports nothing at runtime, so node --test
+// can feed data assertions directly: test/register-tab.test.mjs).
+// Copy v1 is English (as of the 2026-11-30 repo-wide translation; the SPEC originally pinned
+// Chinese copy); the locale-pipeline hook stays unfilled, with no dictionary wired in.
 import type { ReactNode } from 'react';
 
-/** 右栏 tab 的实现 id（官方要求跨注册唯一，包名前缀）；kind 同 id（页面类型按 kind 打开）。 */
+/** Implementation id of the right-sidebar tab (officially required to be unique across registrations; package-name prefixed); kind matches id (pages open by kind). */
 export const TAB_ID = 'zcode-executor:tasks';
 export const TAB_KIND = 'zcode-executor:tasks';
-/** tab 标题与菜单条目文案。 */
-export const TAB_TITLE = 'zcode 任务';
-export const TAB_DESCRIPTION = '本机 zcode-executor 会话的实时观察面板';
-/** guide 条目在菜单里的位置：排在宿主自己的条目（files/changes 等 10–30 段）之后。 */
+/** Tab title and menu entry copy. */
+export const TAB_TITLE = 'zcode tasks';
+export const TAB_DESCRIPTION = 'Live watch pane for local zcode-executor sessions';
+/** Position of the guide entry in the menu: after the host's own entries (the files/changes etc. 10-30 range). */
 export const TAB_GUIDE_ORDER = 50;
 
-/** guide 条目图标的结构镜像（primitives IconProps 的用到的子集；better-sidebar 同款镜像法）。 */
+/** Structural mirror of the guide entry icon (the used subset of primitives IconProps; the same mirror approach as better-sidebar). */
 export interface GuideIconLike {
   (props: { size?: number | undefined }): ReactNode;
 }
 
 /**
- * tab 类型定义（纯数据）：页面类型（无 patterns，按 kind 打开），extension 段最高优先。
- * guide 条目的 id 按官方要求在提供方内唯一（DSH 0.1.6-alpha.2 起必填）。
- * @param icon - 菜单条目的 glyph（接线层给 TabGlyph；测试可不传，条目退宿主方块占位）。
- * @returns 可直接交给 sidebarRightTabs.register 的定义。
+ * Tab type definition (pure data): page type (no patterns, opens by kind), the extension segment
+ * has top priority. The guide entry id must be unique within the provider per the official
+ * requirement (mandatory since DSH 0.1.6-alpha.2).
+ * @param icon - Glyph for the menu entry (the wiring layer passes a TabGlyph; tests may omit it and the entry falls back to the host's square placeholder).
+ * @returns A definition ready to hand to sidebarRightTabs.register.
  */
 export function tabDefinition(icon?: GuideIconLike): {
   id: string;
@@ -48,11 +51,12 @@ export function tabDefinition(icon?: GuideIconLike): {
 }
 
 /**
- * 到点仍未注册上时的说明行：true（已注册）给 null，false 给一行 console 说明。
- * @param registered - sidebarRightTabs 服务到点前是否完成过注册。
- * @returns 说明文字或 null。
+ * The explanatory note for when the deadline passes without registration: true (registered)
+ * yields null, false yields one console line.
+ * @param registered - Whether the sidebarRightTabs service completed registration before the deadline.
+ * @returns The note text or null.
  */
 export function missingServiceNote(registered: boolean): string | null {
   if (registered) return null;
-  return '[dsh-zcode-executor] 到点仍未出现 sidebarRightTabs 服务（宿主版本过旧或仍在加载），右侧栏「zcode 任务」不挂载';
+  return '[dsh-zcode-executor] sidebarRightTabs service still absent when the deadline passed (host too old or still loading); the right-sidebar "zcode tasks" tab is not mounted';
 }

@@ -1,22 +1,28 @@
 // SPDX-License-Identifier: Apache-2.0
-// 衍生自 zcode-executor（github.com/kyomio/zcode-executor）的 hooks/view.mjs（Apache-2.0），
-// 2026-10-07 搬入；本文件继续按 Apache-2.0 授权，许可证全文见上游仓库 LICENSE。
-// src/client/view.ts —— 观察面板的纯计算：按所属仓库过滤、分三段、结果与标题文案、时长角标、
-// 回复折叠判定。自 zcode-executor 的 hooks/view.mjs 逐字搬入（2026-10-07），只加 TypeScript
-// 类型不改逻辑；语义与其 test/view.test.mjs 对齐（本插件的 test/view.test.mjs 是等价改写）。
-// 不搬 CC mod 专属的 toastsFor / statusLine / applyLine / EMPTY_PANEL / startFailure；
-// scopeNote / repoName 也在搬运清单之外（由面板层自行处理）。
-// 输入是 watch --json 的快照，字段表见 zcode-executor PRD 第 4 节与 lib/snapshot.mjs:242-260。
-// 纯函数：不 import lib/（mod 运行环境没有 Node 的约定沿用），不碰 DOM、不 fetch。
+// Derived from zcode-executor (github.com/kyomio/zcode-executor) hooks/view.mjs (Apache-2.0);
+// moved here on 2026-10-07. This file remains under Apache-2.0; see the upstream LICENSE for the
+// full text.
+// src/client/view.ts — pure computations for the watch pane: filter by owning repo, split into
+// three sections, outcome and heading copy, elapsed badge, and the reply fold decision. Moved
+// verbatim from zcode-executor's hooks/view.mjs (2026-10-07), adding TypeScript types without
+// changing logic; semantics match its test/view.test.mjs (this plugin's test/view.test.mjs is an
+// equivalent rewrite).
+// CC mod-specific toastsFor / statusLine / applyLine / EMPTY_PANEL / startFailure were not
+// carried over; scopeNote / repoName were also left off the move list (the pane layer handles
+// those itself).
+// The input is a watch --json snapshot; see the field table in zcode-executor PRD section 4 and
+// lib/snapshot.mjs:242-260.
+// Pure functions: no lib/ imports (keeping the mod-runtime convention of assuming no Node), no
+// DOM access, no fetch.
 
-/** 工具调用的显示形状（真机快照 recentTools / activeTool 的成员）。 */
+/** Display shape of a tool call (a member of live-snapshot recentTools / activeTool). */
 export interface ToolCall {
   toolName: string;
   summary?: string | null;
   ok?: boolean;
 }
 
-/** 挂起详情（zcode-executor lib/snapshot.mjs:219-230 的两种 kind）。 */
+/** Pending detail (the two kinds in zcode-executor lib/snapshot.mjs:219-230). */
 export interface PendingDetail {
   kind: 'permission' | 'question';
   toolName?: string | null;
@@ -25,15 +31,16 @@ export interface PendingDetail {
   questionTexts?: Array<string | null>;
 }
 
-/** 闲时排队状态（zcode-executor lib/snapshot.mjs:205-206）。 */
+/** Off-peak queue status (zcode-executor lib/snapshot.mjs:205-206). */
 export interface OffpeakQueue {
   phase: 'queued' | 'ready';
   position?: number | null;
 }
 
 /**
- * watch --json 的一条会话快照。所有 id 之外的字段都可缺（旧版 CLI 与容错降级，SPEC 用户故事 24），
- * 视图函数按「没有」处理。
+ * One session snapshot from watch --json. Every field except id may be missing (older CLI
+ * versions and fault-tolerant degradation, SPEC user story 24); view functions treat
+ * "missing" accordingly.
  */
 export interface SessionSnapshot {
   id: string;
@@ -55,14 +62,14 @@ export interface SessionSnapshot {
   offpeakQueue?: OffpeakQueue | null;
 }
 
-/** 已结束会话的结果与卡片标题的文案 + 配色名（配色映射归渲染层）。 */
+/** Outcome and card heading copy for ended sessions + color name (color mapping belongs to the render layer). */
 export interface Outcome {
   glyph: string;
   label: string;
   color: 'success' | 'warning' | 'error' | 'inactive' | 'suggestion';
 }
 
-/** 卡片标题：kind 告诉布局用哪种图标（pulse 脉冲、wait 转圈、其余用 glyph）。 */
+/** Card heading: kind tells the layout which icon to use (pulse, wait spinner, otherwise glyph). */
 export interface Head {
   kind: 'glyph' | 'pulse' | 'wait';
   glyph?: string;
@@ -70,79 +77,82 @@ export interface Head {
   color: Outcome['color'];
 }
 
-// 已结束成卡片的窗口 30 分钟（2026-10-07 用户改规格，CC mod 原值 10 分钟）；已结束行可点开
-// 成卡片（交互在 pane/cards 层，本文件只管分段）。回复折叠阈值 replyFold 见其自身注释。
-const RECENT_MS = 30 * 60 * 1000; // 结束 30 分钟内的会话在「已结束」里以卡片显示
+// 30-minute window for an ended session to still render as a card (spec changed by the user on
+// 2026-10-07; the CC mod original was 10 minutes); ended rows can be expanded into a card (the
+// interaction lives in the pane/cards layer; this file only handles sectioning). For the reply
+// fold threshold see the replyFold comment.
+const RECENT_MS = 30 * 60 * 1000; // sessions ended within 30 minutes render as cards in the "ended" section
 const DONE_LIMIT = 5;
 
 const OUTCOMES: Record<string, Outcome> = {
-  done: { glyph: '✓', label: '已完成', color: 'success' },
-  timeout: { glyph: '◷', label: '已超时', color: 'warning' },
-  failed: { glyph: '✕', label: '执行失败', color: 'error' },
-  exited: { glyph: '✕', label: '执行失败', color: 'error' },
-  cancelled: { glyph: '–', label: '已取消', color: 'inactive' },
+  done: { glyph: '✓', label: 'Done', color: 'success' },
+  timeout: { glyph: '◷', label: 'Timed out', color: 'warning' },
+  failed: { glyph: '✕', label: 'Failed', color: 'error' },
+  exited: { glyph: '✕', label: 'Failed', color: 'error' },
+  cancelled: { glyph: '–', label: 'Cancelled', color: 'inactive' },
 };
 
 const timeOf = (iso?: string | null): number => (iso ? Date.parse(iso) : NaN);
 
-/** 只留所属仓库等于 repo 的会话；repo 为 null（Claude 会话不在 git 仓库里）时全留。repo 为 null 的会话在过滤时隐藏。 */
+/** Keep only sessions whose owning repo equals repo; when repo is null (a session not inside a git repo), keep all. Sessions with a null repo are hidden by the filter. */
 export function filterByRepo(sessions: SessionSnapshot[], repo: string | null | undefined): SessionSnapshot[] {
   if (repo === null || repo === undefined) return [...sessions];
   return sessions.filter((s) => s.repo === repo);
 }
 
-/** 已结束会话的结果文案：exited 没有结果记录时是「已退出」，idle 没有结果是「空闲」。 */
+/** Outcome copy for ended sessions: exited with no outcome record shows "Exited"; idle with no outcome shows "Idle". */
 export function outcomeOf(session: SessionSnapshot): Outcome {
   const known = OUTCOMES[session.lastOutcome ?? ''];
   if (known) return known;
-  if (session.phase === 'idle') return { glyph: '○', label: '空闲', color: 'inactive' };
-  if (session.lastOutcome === null || session.lastOutcome === undefined) return { glyph: '–', label: '已退出', color: 'inactive' };
+  if (session.phase === 'idle') return { glyph: '○', label: 'Idle', color: 'inactive' };
+  if (session.lastOutcome === null || session.lastOutcome === undefined) return { glyph: '–', label: 'Exited', color: 'inactive' };
   return { glyph: '?', label: String(session.lastOutcome), color: 'inactive' };
 }
 
-/** 卡片标题的状态文案与配色；kind 告诉布局用哪种图标（pulse 脉冲、wait 转圈、其余用 glyph）。 */
+/** Status copy and color for the card heading; kind tells the layout which icon to use (pulse, wait spinner, otherwise glyph). */
 export function headOf(session: SessionSnapshot): Head {
-  if (session.phase === 'stale') return { kind: 'glyph', glyph: '⚠', label: '执行进程已中断', color: 'error' };
+  if (session.phase === 'stale') return { kind: 'glyph', glyph: '⚠', label: 'Run interrupted', color: 'error' };
   if (session.phase === 'pending') {
     const p = session.pendingDetail;
     const label = p?.kind === 'question'
-      ? `挂起：提问 ${p.questionTexts?.length ?? 0} 条`
-      : `挂起：审批请求（${p?.toolName ?? '未知工具'}）`;
+      ? `Pending: ${p.questionTexts?.length ?? 0} question(s)`
+      : `Pending: approval request (${p?.toolName ?? 'unknown tool'})`;
     return { kind: 'glyph', glyph: '⏸', label, color: 'warning' };
   }
   const q = session.offpeakQueue;
   if (session.phase === 'running' && q?.phase === 'queued') {
-    return { kind: 'wait', label: q.position === null || q.position === undefined ? '闲时排队中' : `闲时排队中，第 ${q.position} 位`, color: 'suggestion' };
+    return { kind: 'wait', label: q.position === null || q.position === undefined ? 'Off-peak queued' : `Off-peak queued (#${q.position})`, color: 'suggestion' };
   }
-  if (session.phase === 'running' && q?.phase === 'ready') return { kind: 'wait', label: '闲时已就绪，等待开始', color: 'suggestion' };
-  return { kind: 'pulse', label: '执行中', color: 'success' };
+  if (session.phase === 'running' && q?.phase === 'ready') return { kind: 'wait', label: 'Off-peak slot ready, waiting to start', color: 'suggestion' };
+  return { kind: 'pulse', label: 'Running', color: 'success' };
 }
 
-/** 「N 分钟」「N 小时 M 分」；since 为空或解析不了给 null（卡片右上角就不显示）。 */
+/** "N min" / "H h M min"; null when since is missing or unparseable (the card corner then shows nothing). */
 export function elapsed(since: string | null | undefined, now: number): string | null {
   const t = timeOf(since);
   if (Number.isNaN(t)) return null;
   const m = Math.max(0, Math.floor((now - t) / 60000));
-  if (m < 1) return '不到 1 分钟';
-  if (m < 60) return `${m} 分钟`;
-  return `${Math.floor(m / 60)} 小时 ${m % 60} 分`;
+  if (m < 1) return 'under 1 min';
+  if (m < 60) return `${m} min`;
+  return `${Math.floor(m / 60)} h ${m % 60} min`;
 }
 
-/** 卡片右上角：执行中「已运行」、挂起「已等待」、排队「已排」、中断只写时长。 */
+/** Card corner: running shows "Running <span>", pending "Waited <span>", queued "Queued <span>"; stale shows just the duration. */
 export function cornerOf(session: SessionSnapshot, now: number): string | null {
   const span = elapsed(session.since, now);
   if (span === null) return null;
   if (session.phase === 'stale') return span;
-  if (session.phase === 'pending') return `已等待 ${span}`;
-  if (headOf(session).kind === 'wait') return `已排 ${span}`;
-  return `已运行 ${span}`;
+  if (session.phase === 'pending') return `Waited ${span}`;
+  if (headOf(session).kind === 'wait') return `Queued ${span}`;
+  return `Running ${span}`;
 }
 
 /**
- * 分三段：待处理（挂起、中断）、执行中（含闲时排队）、已结束（exited、idle）。
- * 已结束按 since 新的在前、没有 since 的排最后，只留前 limit 条（面板传 20，不传保持
- * CC mod 的 5 条）；其中结束 30 分钟内的进 recent（卡片），其余进 rows（一行，可点开成卡片）。
- * counts.done 是已结束的总数，不受 limit 限制。
+ * Split into three sections: todo (pending, stale), doing (running, including off-peak queued),
+ * ended (exited, idle). Ended sessions sort newest-first by since with missing-since last, and
+ * only the first limit are kept (the pane passes 20; leaving it out keeps the CC mod value of
+ * 5); those ended within 30 minutes go to recent (cards), the rest to rows (one line, expandable
+ * into a card). counts.done is the total number of ended sessions and ignores limit.
  */
 export function sectionsOf(sessions: SessionSnapshot[], now: number, limit: number = DONE_LIMIT): {
   todo: SessionSnapshot[];
@@ -177,26 +187,34 @@ export function sectionsOf(sessions: SessionSnapshot[], now: number, limit: numb
 }
 
 /**
- * 回复的一行文字（收起时用）：只去掉纯排版的 Markdown 记号，内容里的符号一个不动。
- * 行首的标题 `# `、无序列表 `- ` `* ` `+ `、引用 `> `（记号后面必须跟空格才算）；表格行（以 `|` 开头）首尾的竖线；
- * 反引号代码以外成对的 `**加粗**` 记号。有序列表的编号保留（表示步骤顺序）；`__` 一律不动（常是 `__init__` 这类内容）。
- * 纯排版的行返回 ''：空行、`…`、代码块围栏、表格分隔行、整行分隔线（`---` `***` `___`）。
+ * One line of a reply (used when collapsed): strips only layout-only Markdown markers and leaves
+ * every content symbol untouched. Line-leading headings `# `, unordered list `- ` `* ` `+ `,
+ * quote `> ` (the marker must be followed by a space to count); leading and trailing pipes on
+ * table rows (lines starting with `|`); paired `**bold**` markers outside backtick code. Ordered
+ * list numbers are kept (they express step order); `__` is never touched (often content like
+ * `__init__`).
+ * Layout-only lines return '': blank lines, `…`, code fences, table separator rows, and full-line
+ * rules (`---` `***` `___`).
  */
 export function plainLine(raw: string | null | undefined): string {
   const line = String(raw ?? '').trim();
   if (!line || line === '…' || /^(```|~~~)/.test(line)) return '';
-  if (line.startsWith('|') && /^[\s|:-]+$/.test(line)) return ''; // 表格分隔行 | --- | :-: |
-  if (/^([-*_])(\s*\1){2,}\s*$/.test(line)) return ''; // 分隔线
+  if (line.startsWith('|') && /^[\s|:-]+$/.test(line)) return ''; // table separator row | --- | :-: |
+  if (/^([-*_])(\s*\1){2,}\s*$/.test(line)) return ''; // horizontal rule
   let text = line.replace(/^(#{1,6}|[-*+]|>)\s+/, '');
   if (line.startsWith('|')) text = text.replace(/^\|/, '').replace(/\|$/, '');
   return text.split(/(`[^`]*`)/).map((part, i) => (i % 2 === 1 ? part : part.replace(/\*\*(?=\S)(.+?)(?<=\S)\*\*/g, '$1'))).join('').trim();
 }
 
 /**
- * 回复要不要折叠：按原文里有内容的行（plainLine 非空）数，超过 limit 行才折叠。
- * 返回 { fold, lines }：fold 为 false 时整段按 Markdown 显示、不出按钮；为 true 时 lines 是收起时显示的前 limit 行。
- * limit = 2 复刻 CC mod 原值（2026-10-07 晚间定案：当日早先改的 1 行是在「不折叠分支被 CSS
- * 藏死、短回复整段不可见」的坏行为下定的；回到 CC mod 语义——≤2 行整段显示、>2 行收两行加展开）。
+ * Whether to fold a reply: counts content-bearing lines of the raw text (plainLine non-empty)
+ * and folds only past limit lines. Returns { fold, lines }: when fold is false the whole reply
+ * renders as Markdown with no button; when true, lines holds the first limit lines shown while
+ * collapsed.
+ * limit = 2 mirrors the CC mod original value (settled the evening of 2026-10-07: the earlier
+ * same-day change to 1 line was decided under the bad behavior where the non-fold branch was
+ * hidden by CSS and short replies became entirely invisible; back to CC mod semantics — ≤2 lines
+ * render whole, >2 lines collapse to two lines plus an expand button).
  */
 export function replyFold(markdown: string | null | undefined, limit = 2): { fold: boolean; lines: string[] } {
   const lines = String(markdown ?? '').split('\n').map(plainLine).filter(Boolean);

@@ -1,20 +1,26 @@
 #!/usr/bin/env node
-// 可控的 `zcode-executor watch --json` 桩（watch-process.test.mjs 用）：argv 照真协议收
-// `watch --json`（原样忽略），行为由环境变量驱动——
-//   STUB_PLAN  JSON 计划文件的路径。计划有两种形状：
-//              步骤数组（每轮运行都照它演）或 { runs: [步骤数组, …] }（第 n 轮用第 n 个，
-//              超出的轮次沿用最后一个）。步骤：{ line: 对象或 JSON 字符串 }（吐一行 NDJSON）、
-//              { raw: 文本 }（原样吐一行，不保证是 JSON）、{ halfLine: 对象或文本, splitAt?: 字节 }
-//              （把一行按 UTF-8 字节切成两半分两次 write，测解码跨 chunk 的边界）、
-//              { delayMs: n }（等待）、{ stderr: 文本 }（写 stderr）、{ exitCode: n }（退出）；
-//              步骤走完就挂着不退（照真 watch 常驻），直到 SIGTERM/SIGINT。
-//   STUB_RUN_FILE   每轮开始追加一行 "1"——测试用它数「起过几次进程」。
-//   STUB_EXIT_FILE  收到 SIGTERM/SIGINT 写一行 "bye"——测试用它确认进程真的死了。
-// 没给 STUB_PLAN 就演最小真机首轮：hello → session → synced，然后常驻。
+// Controllable stub for `zcode-executor watch --json` (used by watch-process.test.mjs): argv
+// accepts `watch --json` per the real protocol (ignored as-is); behavior is driven by env vars —
+//   STUB_PLAN  Path to a JSON plan file. Plans come in two shapes:
+//              a steps array (every run performs it) or { runs: [steps array, …] } (run n uses
+//              the nth; runs beyond that reuse the last one). Steps: { line: object or JSON string }
+//              (emit one NDJSON line), { raw: text } (emit one line verbatim, not guaranteed
+//              to be JSON), { halfLine: object or text, splitAt?: bytes }
+//              (split one line into two UTF-8 byte halves written in two writes, testing decode
+//              boundaries across chunks), { delayMs: n } (wait), { stderr: text }
+//              (write stderr), { exitCode: n } (exit);
+//              after the steps run out it hangs without exiting (like the real long-lived
+//              watch), until SIGTERM/SIGINT.
+//   STUB_RUN_FILE   Appends a "1" line at the start of each run — tests use it to count
+//              how many times the process was started.
+//   STUB_EXIT_FILE  On SIGTERM/SIGINT writes a "bye" line — tests use it to confirm the
+//              process really died.
+// Without STUB_PLAN it performs the minimal real-machine first run: hello → session → synced,
+// then stays resident.
 import { appendFileSync, readFileSync } from 'node:fs';
 import process from 'node:process';
 
-// 第几轮由 run 标记文件自己数：追加前已有的行数就是本轮序号（0 起），不靠外部传
+// The run number is counted by the run marker file itself: the number of lines already present before appending is this run's index (0-based), nothing passed in from outside
 const runIndex = (() => {
   const file = process.env.STUB_RUN_FILE;
   if (!file) return 0;
@@ -44,7 +50,7 @@ async function perform(steps) {
       const buf = Buffer.from(text, 'utf8');
       const at = Math.min(step.splitAt ?? Math.floor(buf.length / 2), buf.length - 1);
       process.stdout.write(buf.subarray(0, at));
-      await sleep(10); // 隔开两次 write，让父进程收到两个独立的 data 事件
+      await sleep(10); // separate the two writes so the parent gets two distinct data events
       process.stdout.write(buf.subarray(at));
     } else if (step.raw !== undefined) {
       process.stdout.write(`${step.raw}\n`);

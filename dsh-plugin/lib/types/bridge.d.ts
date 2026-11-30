@@ -1,65 +1,75 @@
 /**
- * dsh-zen-remote 插件桥（2.1）的协作插件声明。
+ * The dsh-zen-remote plugin bridge (2.1) cooperative-plugin declaration.
  *
- * 远程会话里 zen-remote 的子客户端把声明过的插件路由改道到主服务端执行（主服务端以本机
- * 回环请求我们的路由，带合法 DSH cookie，connection.admit 照常放行）。本模块只管「声明」
- * 这一件事：版本运行时读本包 package.json、按三条路由构造 decl、经 `zenRemote` 服务登记。
- * 桥的登记/比对/转发逻辑都在 zen-remote 仓（其 src/plugin-bridge.ts 是协议权威）：
- * `decl = { plugin, version, routes }`，未知字段报错，path 须是我们在 webServer 上注册的
- * exact 路径，`scope:'server'` 的整机数据要主服务端主人在 zen-remote 设置页同意后才转发。
+ * In a remote session, zen-remote's child client diverts declared plugin routes to the primary
+ * server for execution (the primary server requests our routes over the local loopback with a
+ * valid DSH cookie; connection.admit lets them through as usual). This module handles only the
+ * "declaration" part: the version is read from this package's package.json at runtime, the decl is
+ * built from the three routes, and it is registered through the `zenRemote` service. The bridge's
+ * registration/comparison/forwarding logic lives in the zen-remote repo (its src/plugin-bridge.ts
+ * is the protocol authority): `decl = { plugin, version, routes }`, unknown fields error out, path
+ * must be an exact path we registered on the webServer, and `scope:'server'` whole-machine data is
+ * forwarded only after the primary server's owner consents on the zen-remote settings page.
  *
- * 没装 zen-remote 时 `ctx.inject(['zenRemote'], …)` 永不触发（cordis 等服务语义），插件
- * 照常加载——桥是纯增量能力，本仓对它的全部依赖面就是这一个 inject。
+ * When zen-remote is not installed, `ctx.inject(['zenRemote'], …)` never fires (cordis
+ * optional-service semantics) and the plugin loads as usual — the bridge is a purely additive
+ * capability; this repo's entire dependency surface on it is that single inject.
  */
 import type { Context } from '@deepseek-ai/cordis';
-/** 一条可转发路由的声明（zen-remote normalizeDeclaration 认的形状，未知字段报错）。 */
+/** The declaration of one forwardable route (the shape zen-remote's normalizeDeclaration accepts; unknown fields error out). */
 export interface BridgeRouteDecl {
-    /** 我们在 webServer 上注册的 exact 路径。 */
+    /** The exact path we registered on the webServer. */
     path: string;
-    /** 'session'=按会话共享转发；'server'=整机数据，要主服务端主人同意。 */
+    /** 'session' = forwarded shared per session; 'server' = whole-machine data, requires the primary server owner's consent. */
     scope: 'session' | 'server';
-    /** 带会话 id 的 query 参数名；缺省 'sessionId'（我们正是用它，不必写）。 */
+    /** Name of the query parameter carrying the session id; defaults to 'sessionId' (which is exactly what we use, so it need not be set). */
     sessionParam?: string;
-    /** 流式路由标 true（2.1 只转发 GET）。 */
+    /** Streaming routes set true (2.1 only forwards GET). */
     stream?: boolean;
 }
-/** 交给 zenRemote.bridge(…) 的声明（zen-remote 侧 normalizeDeclaration 会校验）。 */
+/** The declaration handed to zenRemote.bridge(…) (zen-remote's normalizeDeclaration validates it on its side). */
 export interface BridgeDeclaration {
     plugin: string;
     version: string;
     routes: BridgeRouteDecl[];
 }
-/** zenRemote 服务的最小结构面（照 SystemPromptSlice 的镜像法：不为类型依赖多拉一个包）。
- *  bridge 返回撤销本次登记的 dispose（zen-remote ZenRemoteService 同形），放进 inject 的
- *  effect 里随 fiber 撤。 */
+/** Minimal structural face of the zenRemote service (mirroring the SystemPromptSlice approach: no extra package pulled in just for types).
+ *  bridge returns a dispose that undoes this registration (same shape as zen-remote's ZenRemoteService), placed in the inject's
+ *  effect so it is withdrawn with the fiber. */
 export interface ZenRemoteSlice {
     zenRemote?: {
         bridge(declaration: BridgeDeclaration): () => void;
     };
 }
 /**
- * 本包版本，运行时读包根 package.json（不写死）：桥的两端按「plugin + version + 声明摘要」
- * 三者一致才算桥上，版本对不上子客户端就回未桥接。路径上跳两级到包根——npm 包只发
- * dsh-plugin/lib，dsh-plugin/package.json 不在 tarball 里，读它会 ENOENT 回退 '0.0.0'，
- * 桥被 zen-remote 判 version-mismatch（2026-10-28 实机踩坑）；skill-link.ts 定包根同款。
- * 读不到（产物被单独拷走等极端情况）给 '0.0.0'——登记会被 zen-remote 判 version-mismatch
- * 而不桥上，好过写死一个会过期的版本号骗两端握手。
+ * This package's version, read from the package-root package.json at runtime (never hardcoded):
+ * both bridge ends count as bridged only when "plugin + version + declaration digest" all match;
+ * on a version mismatch the child client falls back to not bridged. The path hops two levels up to
+ * the package root — the npm package ships only dsh-plugin/lib, dsh-plugin/package.json is not in
+ * the tarball, so reading it ENOENTs and falls back to '0.0.0', and the bridge is judged
+ * version-mismatch by zen-remote (hit on a real machine on 2026-10-28); skill-link.ts locates the
+ * package root the same way. When unreadable (artifacts copied away separately and similar
+ * extremes) return '0.0.0' — registration will be judged version-mismatch by zen-remote and stay
+ * unbridged, which is better than a hardcoded version number that goes stale and fakes the
+ * handshake between the ends.
  */
 export declare const PACKAGE_VERSION: string;
 /**
- * 桥声明：三条路由。
- * - stream / snapshot 是整机数据（watch 从用户主目录 spawn，流里是全量会话）→ scope 'server'；
- * - repo 带 sessionId（远程会话由桥转发到服务端按会话解析所属仓库）→ scope 'session'。
- * sessionParam 用默认 'sessionId'：客户端的 stream/snapshot/repo 请求都带这个参数。
+ * Bridge declaration: the three routes.
+ * - stream / snapshot carry whole-machine data (watch spawns from the user home directory, so the stream is all sessions) → scope 'server';
+ * - repo carries a sessionId (a remote session is forwarded by the bridge to the server, which resolves its repo per session) → scope 'session'.
+ * sessionParam uses the default 'sessionId': the client's stream/snapshot/repo requests all carry this parameter.
  */
 export declare function bridgeDeclaration(version?: string): BridgeDeclaration;
 /**
- * 登记桥声明。cordis 语义：没装 zen-remote 时 inject 回调永不执行（无分支代码）；
- * zenRemote 服务在但形状不对（老版本）或声明被拒（非法路径等，协议错误在本仓就该炸出来）
- * 时降级 warn，不影响插件其余部分。dispose 挂 inject 子 fiber 的 effect：行卸载或
- * zen-remote 行重载（服务更换）时随 fiber 撤销登记。
- * @param ctx - 插件行上下文。
- * @param logger - 可选日志（cordis ctx.logger 形状）。
+ * Registers the bridge declaration. cordis semantics: when zen-remote is not installed the inject
+ * callback never runs (no branch code); when the zenRemote service exists but has the wrong shape
+ * (an old version) or the declaration is rejected (an invalid path or similar — protocol errors
+ * should blow up in this repo) degrade to a warn without touching the rest of the plugin. The
+ * dispose is attached to the inject child fiber's effect: the registration is withdrawn with the
+ * fiber on row unload or on a zen-remote row reload (service replacement).
+ * @param ctx - The plugin row context.
+ * @param logger - Optional logger (cordis ctx.logger shape).
  */
 export declare function registerBridgeDeclaration(ctx: Context, logger?: {
     info?(format: string, ...args: unknown[]): void;

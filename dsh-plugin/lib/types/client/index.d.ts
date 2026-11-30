@@ -1,26 +1,32 @@
 /**
- * dsh-zcode-executor，浏览器半场。
+ * dsh-zcode-executor, the browser half.
  *
- * apply 里四件事（生命周期全部挂本 fiber，插件卸载级联清掉）：
- * 1. 样式：模板字符串 CSS 一次注入 <style data-plugin="dsh-zcode-executor">（zen-remote 同款）；
- * 2. 数据：createSnapshotStore（baseUrl 同源根，路由常量与 store.ts 对齐）并 start；
- * 3. 范围与侧：订阅 ctx.sessions.list / ctx.workspaces.list，派生当前主会话 id 与
- *    cwd——id 交给 store.setSession（侧变化在 store 内部重开流：远程会话的取数带
- *    `?sessionId=` 由 zen-remote 插件桥改道到主服务端，本机/无会话不带）；repo 路由主会话
- *    存在时按 sessionId 解析（服务端用会话 cwd 判仓库），无主会话退工作区路径 `?cwd=`——
- *    失败或 repo 为 null 时 scope 为 null = 显示全部并在面板注明；
- * 4. 右栏：registerTasksTab 挂官方「zcode 任务」tab（register-tab.ts，含老宿主降级）。
- * 面板只看不应答：本半场不注册任何 approve/deny/answer 控件（AGENTS.md 硬边界）。
+ * Four things happen in apply (all lifecycles hang off this fiber and are cleared by cascade on
+ * plugin unload):
+ * 1. Styles: the template-string CSS is injected once into <style data-plugin="dsh-zcode-executor"> (same as zen-remote);
+ * 2. Data: createSnapshotStore (baseUrl is the same-origin root, route constants aligned with store.ts) and start it;
+ * 3. Scope and side: subscribe to ctx.sessions.list / ctx.workspaces.list and derive the current
+ *    main session id and cwd — the id goes to store.setSession (a side change reopens the stream
+ *    inside the store: remote sessions' fetches carry `?sessionId=` which the zen-remote plugin
+ *    bridge reroutes to the main server; local/no session omits it); the repo route resolves by
+ *    sessionId when a main session exists (the server uses that session's cwd to decide the
+ *    repo), and falls back to the workspace path `?cwd=` when there is no main session —
+ *    on failure or a null repo the scope is null = show all and note it in the pane;
+ * 4. Right sidebar: registerTasksTab mounts the official "zcode tasks" tab (register-tab.ts,
+ *    including the old-host fallback).
+ * The pane watches only and never answers: this half registers no approve/deny/answer controls
+ * (a hard boundary from AGENTS.md).
  */
 import type { Context } from '@deepseek-ai/cordis';
-/** 客户端半场插件名（与 host 半场同名的包标识，自研插件惯例）。 */
+/** Client-half plugin name (same-named package identifier as the host half, per in-house plugin convention). */
 export declare const name = "dsh-zcode-executor";
-/** 需要的客户端服务：slots 挂槽位；sessions/workspaces 派生当前项目的过滤仓库。 */
+/** Required client services: slots mounts the slot; sessions/workspaces derive the current project's filter repo. */
 export declare const inject: string[];
 /**
- * 浏览器半场入口。ctx.slots 由 renderer 提供、ctx.sessions/ctx.workspaces 由宿主控制器提供
- * （类型来自两个 controller 包的 /client 声明，文件尾的纯类型引入）。
- * @param ctx - 客户端根上下文。
+ * Browser-half entry point. ctx.slots is provided by the renderer, and ctx.sessions /
+ * ctx.workspaces by the host controllers (types come from the two controller packages' /client
+ * declarations, type-only imports at the end of the file).
+ * @param ctx - The client root context.
  */
 export declare function apply(ctx: Context): void;
 //# sourceMappingURL=index.d.ts.map

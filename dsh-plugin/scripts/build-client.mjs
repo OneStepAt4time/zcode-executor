@@ -1,7 +1,8 @@
-// 从 dsh-zen-remote 的 scripts/build-client.mjs 整份拷贝适配（T1）：改动是
-// 加载器 id 取根 package.json 的 name（必须与宿主 import 的发布包名一致），
-// 并删了对本包不适用的 lib/client.js.map 清理行
-// （产物 sourceMap 在 .client-build/）。以下原始注释照搬，描述的是同一套机制。
+// Adapted from a full copy of dsh-zen-remote's scripts/build-client.mjs (T1): the changes are
+// taking the loader id from the root package.json's name (it must match the published package
+// name the host imports), and dropping the lib/client.js.map cleanup line that does not apply
+// to this package (the build's sourceMap goes to .client-build/). The original comments below
+// are kept as-is; they describe the same mechanism.
 //
 // Wrap the tsc-compiled CommonJS client program into the DSH browser loader
 // shape: window.__ModuleLoader__.load({ id, factory: (require) => ... }).

@@ -1,23 +1,24 @@
 import type { ReactNode } from 'react';
-/** 右栏 tab 的实现 id（官方要求跨注册唯一，包名前缀）；kind 同 id（页面类型按 kind 打开）。 */
+/** Implementation id of the right-sidebar tab (must be unique across registrations per the official requirement, prefixed with the package name); kind matches the id (pages open by kind). */
 export declare const TAB_ID = "zcode-executor:tasks";
 export declare const TAB_KIND = "zcode-executor:tasks";
-/** tab 标题与菜单条目文案。 */
-export declare const TAB_TITLE = "zcode \u4EFB\u52A1";
-export declare const TAB_DESCRIPTION = "\u672C\u673A zcode-executor \u4F1A\u8BDD\u7684\u5B9E\u65F6\u89C2\u5BDF\u9762\u677F";
-/** guide 条目在菜单里的位置：排在宿主自己的条目（files/changes 等 10–30 段）之后。 */
+/** The tab title and menu-entry copy. */
+export declare const TAB_TITLE = "zcode tasks";
+export declare const TAB_DESCRIPTION = "Live watch pane for local zcode-executor sessions";
+/** Where the guide entry sits in the menu: after the host's own entries (the files/changes 10–30 band). */
 export declare const TAB_GUIDE_ORDER = 50;
-/** guide 条目图标的结构镜像（primitives IconProps 的用到的子集；better-sidebar 同款镜像法）。 */
+/** Structural mirror of the guide entry icon (the subset of primitives IconProps that is used; the same mirror approach as better-sidebar). */
 export interface GuideIconLike {
     (props: {
         size?: number | undefined;
     }): ReactNode;
 }
 /**
- * tab 类型定义（纯数据）：页面类型（无 patterns，按 kind 打开），extension 段最高优先。
- * guide 条目的 id 按官方要求在提供方内唯一（DSH 0.1.6-alpha.2 起必填）。
- * @param icon - 菜单条目的 glyph（接线层给 TabGlyph；测试可不传，条目退宿主方块占位）。
- * @returns 可直接交给 sidebarRightTabs.register 的定义。
+ * The tab type definition (pure data): page type (no patterns, opened by kind), extension band
+ * highest priority. The guide entry's id must be unique within the provider per the official
+ * requirement (required since DSH 0.1.6-alpha.2).
+ * @param icon - The menu entry's glyph (the wiring layer supplies TabGlyph; tests may omit it, the entry falls back to the host's square placeholder).
+ * @returns The definition ready to hand to sidebarRightTabs.register.
  */
 export declare function tabDefinition(icon?: GuideIconLike): {
     id: string;
@@ -33,9 +34,10 @@ export declare function tabDefinition(icon?: GuideIconLike): {
     }>;
 };
 /**
- * 到点仍未注册上时的说明行：true（已注册）给 null，false 给一行 console 说明。
- * @param registered - sidebarRightTabs 服务到点前是否完成过注册。
- * @returns 说明文字或 null。
+ * The note line when registration has still not happened by the deadline: true (registered) gives
+ * null, false gives one console note.
+ * @param registered - Whether the sidebarRightTabs service completed registration before the deadline.
+ * @returns The note text or null.
  */
 export declare function missingServiceNote(registered: boolean): string | null;
 //# sourceMappingURL=tab-def.d.ts.map
