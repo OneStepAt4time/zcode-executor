@@ -1,8 +1,12 @@
-// skill 软链（src/skill-link.ts）的测试。全部在临时目录（mkdtemp）里当 DSH_HOME 用，
-// 绝不碰真实的 ~/.dsh。断言只看文件系统事实与返回值：链建没建、指没指对本包、
-// 重复调用动没动、dispose 移没移、别人的链接碰没碰。
-// 行为规格出处：tasks/todo.md Task 7（照 dsh-llm-verifier src/index.ts ensureSkillLink
-// 的先例，多两条：指向别处 console.warn；dispose 时只移除仍指向本包的链接防坏链）。
+// Tests for the skill symlink (src/skill-link.ts). Everything runs inside a temp directory
+// (mkdtemp) standing in as DSH_HOME; the real ~/.dsh is never touched. Assertions only look at
+// filesystem facts and return values: whether the link was created, whether it points at this
+// package, whether repeated calls leave it alone, whether dispose removes it, and whether other
+// people's links are left untouched.
+// Behavior spec provenance: tasks/todo.md Task 7 (following the precedent of dsh-llm-verifier's
+// src/index.ts ensureSkillLink, with two additions: console.warn when the name is taken by
+// something pointing elsewhere; dispose removes only links still pointing at this package,
+// preventing dangling links).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { lstat, mkdtemp, mkdir, readFile, readlink, realpath, rm, symlink, writeFile } from 'node:fs/promises';
@@ -11,26 +15,26 @@ import path from 'node:path';
 
 import { ensureSkillLink } from '../src/skill-link.ts';
 
-test('派单教学与公告：原会话闭环、非阻塞、授权分流及安全边界', async () => {
+test('dispatch teaching and announcement: original-session closed loop, non-blocking dispatch, authorization triage and safety boundaries', async () => {
   const skill = await readFile(new URL('../skills/zcode-executor/SKILL.md', import.meta.url), 'utf8');
   const host = await readFile(new URL('../src/index.ts', import.meta.url), 'utf8');
   for (const text of [skill, host]) {
-    assert.match(text, /原执行会话/);
-    assert.match(text, /原 review 会话/);
-    assert.match(text, /独立工作/);
-    assert.match(text, /上层.*限制/);
-    assert.doesNotMatch(text, /审批请求与提问必须转交用户|挂起必转交用户/);
+    assert.match(text, /original execution session/);
+    assert.match(text, /original review session/);
+    assert.match(text, /independent work/);
+    assert.match(text, /upper[- ](?:level|layer).*limits/);
+    assert.doesNotMatch(text, /approval requests and questions must (always )?be (relayed|handed|transferred|passed) to the user|suspensions must (always )?be (relayed|handed|transferred|passed) to the user/i);
   }
   assert.match(skill, /expected-requestId\/CAS/);
-  assert.match(skill, /外部串行化/);
+  assert.match(skill, /external serialization/);
   const sends = skill.split('\n').filter(line => /^\s*zcode-executor send .*--task "/.test(line));
   assert.ok(sends.length > 0);
-  assert.ok(sends.every(line => !line.includes('--wait')), '可执行投递示例默认非阻塞');
+  assert.ok(sends.every(line => !line.includes('--wait')), 'the executable dispatch examples are non-blocking by default');
 });
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** 收集 effect 注册进来的 disposer 的假 ctx：ensureSkillLink 只用 ctx.effect 这一个面。 */
+/** Fake ctx collecting the disposers registered via effect: ensureSkillLink only uses the ctx.effect face. */
 function fakeCtx() {
   const disposers = [];
   return {
@@ -43,43 +47,43 @@ function fakeCtx() {
   };
 }
 
-/** 临时 DSH_HOME（每例独享，测完删干净）。 */
+/** Temp DSH_HOME (exclusive per case, cleaned up afterwards). */
 async function tempHome(t) {
   const home = await mkdtemp(path.join(tmpdir(), 'zexec-skill-link-'));
   t.after(() => rm(home, { recursive: true, force: true }));
   return home;
 }
 
-/** 包内 skill 目录的绝对路径（软链该指向的地方），顺带断言它真实存在。 */
+/** Absolute path of the in-package skill directory (what the symlink should point at), also asserting it really exists. */
 function packageSkillTarget() {
   return path.resolve(path.dirname(new URL(import.meta.url).pathname), '../skills/zcode-executor');
 }
 
 const linkPathIn = (home) => path.join(home, 'skills', 'zcode-executor');
 
-test('临时 HOME 下建链：~/.dsh/skills/zcode-executor 是指向包内 skill 目录的软链', async (t) => {
+test('link creation under a temp HOME: ~/.dsh/skills/zcode-executor is a symlink to the in-package skill directory', async (t) => {
   const home = await tempHome(t);
   const handle = await ensureSkillLink(fakeCtx(), home);
   const linkPath = linkPathIn(home);
   const st = await lstat(linkPath);
-  assert.ok(st.isSymbolicLink(), 'skills/zcode-executor 应是符号链接');
-  assert.equal(await realpath(linkPath), await realpath(packageSkillTarget()), '应指向包内 skill 目录');
+  assert.ok(st.isSymbolicLink(), 'skills/zcode-executor should be a symbolic link');
+  assert.equal(await realpath(linkPath), await realpath(packageSkillTarget()), 'should point at the in-package skill directory');
   assert.equal(handle.outcome, 'created');
   assert.equal(handle.linkPath, linkPath);
 });
 
-test('重复调用幂等：第二次不动已有链接，outcome 报 existing', async (t) => {
+test('repeated calls are idempotent: the second call leaves the existing link alone and reports outcome existing', async (t) => {
   const home = await tempHome(t);
   const ctx = fakeCtx();
   await ensureSkillLink(ctx, home);
   const linkPath = linkPathIn(home);
   const before = await readlink(linkPath);
   const second = await ensureSkillLink(ctx, home);
-  assert.equal(await readlink(linkPath), before, '链接目标不应变化');
+  assert.equal(await readlink(linkPath), before, 'the link target should not change');
   assert.equal(second.outcome, 'existing');
 });
 
-test('指向别处时：不覆盖、不抛，console.warn 说明，outcome 报 foreign', async (t) => {
+test('when the name points elsewhere: no overwrite, no throw, console.warn explains it, outcome reports foreign', async (t) => {
   const home = await tempHome(t);
   const other = await mkdtemp(path.join(tmpdir(), 'zexec-skill-foreign-'));
   t.after(() => rm(other, { recursive: true, force: true }));
@@ -92,26 +96,26 @@ test('指向别处时：不覆盖、不抛，console.warn 说明，outcome 报 f
   try {
     const handle = await ensureSkillLink(fakeCtx(), home);
     assert.equal(handle.outcome, 'foreign');
-    assert.ok(warns.some((msg) => msg.includes(linkPathIn(home))), `应有 warn 指到被占路径，实际: ${JSON.stringify(warns)}`);
+    assert.ok(warns.some((msg) => msg.includes(linkPathIn(home))), `there should be a warn naming the occupied path, got: ${JSON.stringify(warns)}`);
   } finally {
     console.warn = originalWarn;
   }
-  assert.equal(await readlink(linkPathIn(home)), other, '别人的链接应原样保留');
+  assert.equal(await readlink(linkPathIn(home)), other, "someone else's link should be left as-is");
 });
 
-test('dispose 移除：仍指向本包的链接在 disposer 后消失', async (t) => {
+test('dispose removes it: a link still pointing at this package is gone after the disposer', async (t) => {
   const home = await tempHome(t);
   const ctx = fakeCtx();
   await ensureSkillLink(ctx, home);
   const linkPath = linkPathIn(home);
   assert.ok((await lstat(linkPath)).isSymbolicLink());
-  assert.equal(ctx.disposers.length, 1, '应恰好注册一个 disposer');
+  assert.equal(ctx.disposers.length, 1, 'exactly one disposer should be registered');
   await ctx.disposers[0]();
   await sleep(10);
-  await assert.rejects(() => lstat(linkPath), { code: 'ENOENT' }, 'disposer 应移除本包的链接');
+  await assert.rejects(() => lstat(linkPath), { code: 'ENOENT' }, 'the disposer should remove this package\'s link');
 });
 
-test('指向别处时 dispose 不动它：foreign 链接在 disposer 后原样保留', async (t) => {
+test('dispose leaves foreign links alone: a foreign link survives the disposer as-is', async (t) => {
   const home = await tempHome(t);
   const other = await mkdtemp(path.join(tmpdir(), 'zexec-skill-foreign-'));
   t.after(() => rm(other, { recursive: true, force: true }));
@@ -127,12 +131,12 @@ test('指向别处时 dispose 不动它：foreign 链接在 disposer 后原样�
     console.warn = originalWarn;
   }
   await ctx.disposers[0]();
-  assert.equal(await readlink(linkPathIn(home)), other, 'dispose 后别人的链接应仍在');
+  assert.equal(await readlink(linkPathIn(home)), other, "after dispose, someone else's link should still be there");
 });
 
-test('dshHome 指向普通文件：mkdir 失败 → warn + outcome error，disposer 不误删', async (t) => {
+test('dshHome pointing at a regular file: mkdir fails → warn + outcome error, and the disposer does not delete it', async (t) => {
   const home = await tempHome(t);
-  const fileHome = path.join(home, 'not-a-dir'); // dshHome 是普通文件：mkdir(<file>/skills) 必炸
+  const fileHome = path.join(home, 'not-a-dir'); // dshHome is a regular file: mkdir(<file>/skills) must blow up
   await writeFile(fileHome, 'x');
   const ctx = fakeCtx();
   const warns = [];
@@ -144,8 +148,8 @@ test('dshHome 指向普通文件：mkdir 失败 → warn + outcome error，dispo
   } finally {
     console.warn = originalWarn;
   }
-  assert.equal(handle.outcome, 'error', '建链失败应报 error，不向上抛');
-  assert.ok(warns.some((msg) => msg.includes('建 skill 软链失败')), `应有失败 warn，实际: ${JSON.stringify(warns)}`);
-  await ctx.disposers[0](); // 只许不抛地空跑：普通文件不是本包链接，disposer 不许动它
-  assert.equal(await readFile(fileHome, 'utf8'), 'x', 'disposer 不得动 dshHome 上的普通文件');
+  assert.equal(handle.outcome, 'error', 'link creation failure should report error without rethrowing');
+  assert.ok(warns.some((msg) => msg.includes('Failed to create the skill symlink')), `there should be a failure warn, got: ${JSON.stringify(warns)}`);
+  await ctx.disposers[0](); // must no-op without throwing: a regular file is not this package's link, the disposer must not touch it
+  assert.equal(await readFile(fileHome, 'utf8'), 'x', 'the disposer must not touch the regular file at dshHome');
 });
