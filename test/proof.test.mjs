@@ -49,14 +49,14 @@ test('parseProofText: valid evidence passes verbatim, malformed commands are dro
       'not-an-object', // not an object: dropped
     ],
     artifacts: ['out/a.png', 42, 'out/b.log'], // non-strings dropped
-    unverified: ['没跑真机', null],
+    unverified: ['not run on a real device', null],
     prematureStop: true,
   }));
   assert.equal(good.commands.length, 2);
   assert.equal(good.commands[0].summary, '847 passed');
   assert.equal(good.commands[1].summary, ''); // missing summary filled with an empty string
   assert.deepEqual(good.artifacts, ['out/a.png', 'out/b.log']);
-  assert.deepEqual(good.unverified, ['没跑真机']);
+  assert.deepEqual(good.unverified, ['not run on a real device']);
   assert.equal(good.prematureStop, true);
 
   assert.equal(parseProofText('not json at all'), null); // bad JSON
@@ -74,22 +74,22 @@ test('parseProofText: prematureStop only accepts the true literal; truthy string
 
 test('parseProofFromMessage: takes the last executor-proof fence; a plain json fence does not count', () => {
   const text = [
-    '做完了。',
+    'All done.',
     '```executor-proof',
     JSON.stringify({ commands: [{ cmd: 'npm test', exitCode: 1, summary: 'early draft' }] }),
     '```',
-    '中间说了一堆',
+    'A lot was said in between',
     '```json', // a plain json fence does not count
     '{"commands": []}',
     '```',
-    '最终版：',
+    'Final version:',
     '```executor-proof',
     JSON.stringify({ commands: [{ cmd: 'npm test', exitCode: 0, summary: 'all green' }], prematureStop: false }),
     '```',
   ].join('\n');
   const proof = parseProofFromMessage(text);
   assert.equal(proof.commands[0].exitCode, 0); // the last fence wins
-  assert.equal(parseProofFromMessage('没有围栏的回复'), null);
+  assert.equal(parseProofFromMessage('a reply without any fence'), null);
   assert.equal(parseProofFromMessage('```executor-proof\n{bad json\n```'), null);
   assert.equal(parseProofFromMessage(null), null);
 });
@@ -116,7 +116,7 @@ test('collectProof: the workspace file wins and is persisted as proof.json, secr
 
 test('collectProof: without a workspace file it falls back to the final reply fence, source recorded as message-fence', async () => {
   const { cwd, dir } = await fixture();
-  const message = `做完了\n\`\`\`executor-proof\n${JSON.stringify({ commands: [{ cmd: 'npm test', exitCode: 0, summary: 'x' }] })}\n\`\`\``;
+  const message = `All done\n\`\`\`executor-proof\n${JSON.stringify({ commands: [{ cmd: 'npm test', exitCode: 0, summary: 'x' }] })}\n\`\`\``;
   const proof = collectProof({ cwd, dir, messageText: message, secrets: [] });
   assert.equal(proof.commands[0].cmd, 'npm test');
   const disk = JSON.parse(readFileSync(path.join(dir, 'proof.json'), 'utf8'));
@@ -131,7 +131,7 @@ test('collectProof: evidence in neither place removes the leftover — evidence 
   assert.ok(existsSync(path.join(dir, 'proof.json')));
   // This turn: the workspace file was cleaned up (or never written) and the reply has none either → proof.json must be removed along with it
   await rm(path.join(cwd, '.executor-proof.json'));
-  const proof = collectProof({ cwd, dir, messageText: '做完了但没写证据', secrets: [] });
+  const proof = collectProof({ cwd, dir, messageText: 'all done but no evidence written', secrets: [] });
   assert.equal(proof, null);
   assert.equal(existsSync(path.join(dir, 'proof.json')), false);
 });
@@ -163,7 +163,7 @@ test('proofSummaryOf: folded counts; a broken or missing file gives null', async
       { cmd: 'c', exitCode: 2 },
     ],
     artifacts: ['x.png'],
-    unverified: ['没验 A', '没验 B'],
+    unverified: ['A not verified', 'B not verified'],
     prematureStop: false,
   }));
   assert.deepEqual(proofSummaryOf(dir), { commands: 3, failed: 2, artifacts: 1, unverified: 2, prematureStop: false });
@@ -174,16 +174,16 @@ test('proofSummaryOf: folded counts; a broken or missing file gives null', async
 test('archiveCheckpoint: copied from the workspace when present; returns null without touching the existing archive when absent', async () => {
   const { cwd, dir } = await fixture();
   assert.equal(archiveCheckpoint({ cwd, dir }), null); // nothing in the workspace
-  await writeFile(path.join(dir, 'checkpoint.md'), '上一回合的旧断点');
+  await writeFile(path.join(dir, 'checkpoint.md'), 'the old checkpoint from the previous turn');
   assert.equal(archiveCheckpoint({ cwd, dir }), null);
-  assert.equal(readFileSync(path.join(dir, 'checkpoint.md'), 'utf8'), '上一回合的旧断点'); // not wiped
-  await writeFile(path.join(cwd, '.executor-checkpoint.md'), '已完成 A\n未完成 B\nkey=sk-jev-test-12345');
+  assert.equal(readFileSync(path.join(dir, 'checkpoint.md'), 'utf8'), 'the old checkpoint from the previous turn'); // not wiped
+  await writeFile(path.join(cwd, '.executor-checkpoint.md'), 'A done\nB not done\nkey=sk-jev-test-12345');
   const dst = archiveCheckpoint({ cwd, dir, secrets: ['sk-jev-test-12345'] });
   assert.equal(dst, path.join(dir, 'checkpoint.md'));
   const saved = readFileSync(dst, 'utf8');
   assert.equal(saved.includes('sk-jev-test-12345'), false);
   assert.match(saved, /<redacted>/);
-  assert.match(saved, /已完成 A\n未完成 B/);
+  assert.match(saved, /A done\nB not done/);
   if (process.platform !== 'win32') {
     assert.equal(statSync(dst).mode & 0o777, 0o600);
   }
@@ -223,7 +223,7 @@ test('worktreeHasChanges: git repos judged by porcelain; non-repos and missing p
 
 test('investigateSteerHint: past the threshold gives a copyable steer command; wrong type / not yet overdue / missing fields give null', () => {
   const nowMs = Date.parse('2026-11-27T10:00:00Z');
-  const running = (taskType, startedAt) => ({ current: { text: '查 bug', startedAt, taskType } });
+  const running = (taskType, startedAt) => ({ current: { text: 'chase the bug', startedAt, taskType } });
   const started1000sAgo = new Date(nowMs - 1000 * 1000).toISOString();
 
   const hint = investigateSteerHint({ state: running('investigate', started1000sAgo), sessionId: 'x_inv0001', nowMs, thresholdSec: 900 });

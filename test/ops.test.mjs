@@ -128,7 +128,7 @@ test('follow: after a background send, follow waits until done, exit code 0', as
       { type: 'tool.updated', payload: { toolName: 'Write', kind: 'started' }, delayMs: 1500 },
     ] } ] },
   });
-  const queued = runBin(env.env, ['send', env.entry.id, '后台的活']);
+  const queued = runBin(env.env, ['send', env.entry.id, 'a background job']);
   assert.equal(queued.status, 0, queued.stderr);
   await waitFor(async () => (existsSync(path.join(env.runsDir, 'lock')) ? true : undefined)); // the runner has taken over
   const follow = runBin(env.env, ['follow', env.entry.id, '--json']);
@@ -140,7 +140,7 @@ test('follow: after a background send, follow waits until done, exit code 0', as
 
 test('follow: hung script + --timeout 1 → 3, and no session/stop in the mock record (a bystander never cancels)', async (t) => {
   const env = await setupOps(t, { script: { turns: [{ hang: true }] } });
-  runBin(env.env, ['send', env.entry.id, '挂着的活']);
+  runBin(env.env, ['send', env.entry.id, 'a hung job']);
   await waitFor(async () => (existsSync(path.join(env.runsDir, 'lock')) ? true : undefined));
   const started = Date.now();
   const follow = runBin(env.env, ['follow', env.entry.id, '--timeout', '1']);
@@ -153,7 +153,7 @@ test('follow: hung script + --timeout 1 → 3, and no session/stop in the mock r
 
 test('follow: runner killed by SIGKILL → exit code 4, "the runner is gone"', async (t) => {
   const env = await setupOps(t, { script: { turns: [{ hang: true }] } });
-  runBin(env.env, ['send', env.entry.id, '要被杀的活']);
+  runBin(env.env, ['send', env.entry.id, 'a job to kill']);
   // wait until state.json says running before killing: if only the lock is awaited, state may not be on disk yet and stale cannot be judged after death
   await waitFor(async () => {
     try { return JSON.parse(readFileSync(path.join(env.runsDir, 'state.json'), 'utf8')).phase === 'running' ? true : undefined; }
@@ -183,7 +183,7 @@ test('status: the running / pending / idle phases and stable --json fields', asy
   // running: hang script + background delivery
   const running = await setupOps(t, { script: { turns: [{ hang: true }], events: undefined } });
   running.scriptFix = null;
-  runBin(running.env, ['send', running.entry.id, '在跑的活']);
+  runBin(running.env, ['send', running.entry.id, 'a running job']);
   await waitFor(async () => {
     const s = runBin(running.env, ['status', running.entry.id, '--json']);
     const out = JSON.parse(s.stdout);
@@ -192,14 +192,14 @@ test('status: the running / pending / idle phases and stable --json fields', asy
   });
   const runningStatus = JSON.parse(runBin(running.env, ['status', running.entry.id, '--json']).stdout);
   assert.equal(runningStatus.phase, 'running');
-  assert.match(runningStatus.current.text, /在跑的活/);
+  assert.match(runningStatus.current.text, /a running job/);
   trackRunnerPids(running.runsDir);
 
   // pending: an approval script
   const pending = await setupOps(t, {
-    script: { turns: [{ permission: { toolName: 'Write', input: { file_path: 'x' }, reason: '副作用' } }] },
+    script: { turns: [{ permission: { toolName: 'Write', input: { file_path: 'x' }, reason: 'side effects' } }] },
   });
-  runBin(pending.env, ['send', pending.entry.id, '要批的活']);
+  runBin(pending.env, ['send', pending.entry.id, 'a job to approve']);
   await waitFor(async () => (existsSync(path.join(pending.runsDir, 'pending.json')) ? true : undefined));
   const pendingStatus = JSON.parse(runBin(pending.env, ['status', pending.entry.id, '--json']).stdout);
   assert.equal(pendingStatus.phase, 'pending');
@@ -216,7 +216,7 @@ test('status: the running / pending / idle phases and stable --json fields', asy
   assert.equal(idleStatus.phase, 'idle');
 
   // exited: after one full run (the runner exits normally)
-  runBin(idle.env, ['send', idle.entry.id, '跑完的活', '--wait']);
+  runBin(idle.env, ['send', idle.entry.id, 'a job that finishes', '--wait']);
   // --wait returns at settlement; only afterwards does the runner close the connection, write exited and drop the lock: wait for it
   const exitedStatus = await waitFor(async () => {
     const out = JSON.parse(runBin(idle.env, ['status', idle.entry.id, '--json']).stdout);
@@ -235,9 +235,9 @@ test('status: pending commandPreview redacts secrets and truncates to 240 charac
   const secretCommand = `curl -H "Authorization: Bearer sk-live-abcdef1234567890" `
     + `https://api.example.com -d '{"api_key":"supersecretvalue123","jwt":"${jwt}"}' ${longTail}`;
   const env = await setupOps(t, {
-    script: { turns: [{ permission: { toolName: 'Bash', input: { command: secretCommand }, reason: '要外发' } }] },
+    script: { turns: [{ permission: { toolName: 'Bash', input: { command: secretCommand }, reason: 'wants to exfiltrate' } }] },
   });
-  runBin(env.env, ['send', env.entry.id, '要批的活']);
+  runBin(env.env, ['send', env.entry.id, 'a job to approve']);
   await waitFor(async () => (existsSync(path.join(env.runsDir, 'pending.json')) ? true : undefined));
   const out = JSON.parse(runBin(env.env, ['status', env.entry.id, '--json']).stdout);
   const preview = out.pending.commandPreview;
@@ -254,7 +254,7 @@ test('status: pending commandPreview redacts secrets and truncates to 240 charac
 
 test('status: runner died leaving state running → stale', async (t) => {
   const env = await setupOps(t, { script: { turns: [{ hang: true }] } });
-  runBin(env.env, ['send', env.entry.id, '要被杀的活']);
+  runBin(env.env, ['send', env.entry.id, 'a job to kill']);
   // wait until state.json says running before killing: if only the lock is awaited, state may not be on disk yet and stale cannot be judged after death
   await waitFor(async () => {
     try { return JSON.parse(readFileSync(path.join(env.runsDir, 'state.json'), 'utf8')).phase === 'running' ? true : undefined; }
@@ -288,7 +288,7 @@ test('status: --tools takes the most recent tool calls, context usage comes from
       ],
     },
   });
-  runBin(env.env, ['send', env.entry.id, '带工具的活', '--wait']);
+  runBin(env.env, ['send', env.entry.id, 'a job with tools', '--wait']);
   const out = JSON.parse(runBin(env.env, ['status', env.entry.id, '--tools', '1', '--json']).stdout);
   assert.equal(out.tools.length, 1);
   assert.equal(out.tools[0].toolName, 'Bash'); // the most recent 1
@@ -303,7 +303,7 @@ test('status: --tools takes the most recent tool calls, context usage comes from
 
 test('cancel: cancel during a turn → mock receives session/stop, last settles cancelled, events carry executor.cancel', async (t) => {
   const env = await setupOps(t, { script: { turns: [{ hang: true }] } });
-  const queued = runBin(env.env, ['send', env.entry.id, '要取消的活']);
+  const queued = runBin(env.env, ['send', env.entry.id, 'a job to cancel']);
   assert.equal(queued.status, 0, queued.stderr);
   await waitFor(async () => (existsSync(path.join(env.runsDir, 'lock')) ? true : undefined));
   trackRunnerPids(env.runsDir);
@@ -334,9 +334,9 @@ test('cancel: cancel during a turn → mock receives session/stop, last settles 
 
 test('cancel: cancel while a pending is up → mock receives the deny answer (the review asked to verify the deny path)', async (t) => {
   const env = await setupOps(t, {
-    script: { turns: [{ permission: { toolName: 'Write', input: { file_path: 'x' }, reason: '副作用' } }] },
+    script: { turns: [{ permission: { toolName: 'Write', input: { file_path: 'x' }, reason: 'side effects' } }] },
   });
-  runBin(env.env, ['send', env.entry.id, '要取消的审批']);
+  runBin(env.env, ['send', env.entry.id, 'an approval to cancel']);
   await waitFor(async () => (existsSync(path.join(env.runsDir, 'pending.json')) ? true : undefined));
   trackRunnerPids(env.runsDir);
   const cancel = runBin(env.env, ['cancel', env.entry.id]);
@@ -356,10 +356,10 @@ test('cancel: cancel while a pending is up → mock receives the deny answer (th
 test('cancel: cancel while a question is pending → mock receives a {action:decline} refusal (T2.4d item 4)', async (t) => {
   const env = await setupOps(t, {
     script: {
-      turns: [{ question: { questions: [{ question: '继续吗？', options: [{ value: 'yes', label: '继续' }, { value: 'no', label: '停' }] }] } }],
+      turns: [{ question: { questions: [{ question: 'Continue?', options: [{ value: 'yes', label: 'Continue' }, { value: 'no', label: 'Stop' }] }] } }],
     },
   });
-  runBin(env.env, ['send', env.entry.id, '要取消的提问']);
+  runBin(env.env, ['send', env.entry.id, 'a question to cancel']);
   await waitFor(async () => (existsSync(path.join(env.runsDir, 'pending.json')) ? true : undefined));
   trackRunnerPids(env.runsDir);
   const cancel = runBin(env.env, ['cancel', env.entry.id]);
@@ -389,11 +389,11 @@ test('cancel: session not in the registry → exit code 2', async (t) => {
 // ---------- list ----------
 
 test('list: both sessions are listed, --project filters, phase uses the same judgment', async (t) => {
-  const env = await setupOps(t, { title: '第一单' });
+  const env = await setupOps(t, { title: 'first ticket' });
   // a second session: same home, another repo
   const repo2 = path.join(path.dirname(env.entry.cwd), 'repo2');
   execFileSync('git', ['init', '--quiet', repo2]);
-  const created = spawnSync(process.execPath, [BIN, 'new', '--cwd', repo2, '--title', 'special-第二单', '--json'], {
+  const created = spawnSync(process.execPath, [BIN, 'new', '--cwd', repo2, '--title', 'special-second ticket', '--json'], {
     encoding: 'utf8',
     env: env.env,
     timeout: 60_000,
@@ -407,11 +407,11 @@ test('list: both sessions are listed, --project filters, phase uses the same jud
   const filtered = runBin(env.env, ['list', '--project', 'special', '--json']);
   const filteredOut = JSON.parse(filtered.stdout);
   assert.equal(filteredOut.sessions.length, 1);
-  assert.equal(filteredOut.sessions[0].title, 'special-第二单');
+  assert.equal(filteredOut.sessions[0].title, 'special-second ticket');
   const human = runBin(env.env, ['list']);
-  assert.match(human.stdout, /\[idle\] 第一单/);
+  assert.match(human.stdout, /\[idle\] first ticket/);
   // the human-readable line carries tier, session mode and model (T2.7 item 1; the mode was added with `new --mode`)
-  assert.match(human.stdout, /第一单 — \S+ strong mode=build builtin:bigmodel-coding-plan\/GLM-5\.3 zcode session not created/);
+  assert.match(human.stdout, /first ticket — \S+ strong mode=build builtin:bigmodel-coding-plan\/GLM-5\.3 zcode session not created/);
 });
 
 // ---------- steer and stream ----------
@@ -419,17 +419,17 @@ test('list: both sessions are listed, --project filters, phase uses the same jud
 const LONG_TURN = {
   turns: [
     {
-      events: [1, 2, 3, 4, 5].map((i) => ({ type: 'model.streaming', payload: { kind: 'text_delta', delta: `第${i}段` }, delayMs: 600 })),
+      events: [1, 2, 3, 4, 5].map((i) => ({ type: 'model.streaming', payload: { kind: 'text_delta', delta: `part ${i}` }, delayMs: 600 })),
     },
   ],
 };
 
 test('steer: --steer during a turn → v4/command sendText before the first turn ends', async (t) => {
   const env = await setupOps(t, { script: LONG_TURN });
-  const first = runBin(env.env, ['send', env.entry.id, '主投递']);
+  const first = runBin(env.env, ['send', env.entry.id, 'the main delivery']);
   assert.equal(first.status, 0, first.stderr);
   await new Promise((resolve) => setTimeout(resolve, 800)); // let the turn get going first
-  const steer = runBin(env.env, ['send', env.entry.id, '插句话', '--steer']);
+  const steer = runBin(env.env, ['send', env.entry.id, 'a steer note', '--steer']);
   assert.equal(steer.status, 0, steer.stderr);
   await waitFor(async () => {
     const events = readEvents(env.runsDir).filter((e) => e.type === 'executor.result');
@@ -441,7 +441,7 @@ test('steer: --steer during a turn → v4/command sendText before the first turn
   const sends = readRecord(env.recordPath).filter((m) => m.method === 'session/send');
   assert.equal(sends.length, 1);
   const commands = readRecord(env.recordPath).filter((m) => m.method === 'v4/command');
-  assert.ok(commands.some((m) => m.params?.type === 'sendText' && m.params?.payload?.text === '插句话'));
+  assert.ok(commands.some((m) => m.params?.type === 'sendText' && m.params?.payload?.text === 'a steer note'));
   // review T2.4c item 4: executor.steer must come before that turn's executor.result (if the steer branch breaks, this goes red)
   const types = readEvents(env.runsDir).map((e) => e.type);
   // T2.4d item 3: assert the steer event exists before comparing positions — otherwise both indexOf calls are -1 and the comparison passes vacuously
@@ -452,11 +452,11 @@ test('steer: --steer during a turn → v4/command sendText before the first turn
 
 test('steer: when no turn is in progress it is handled as an ordinary delivery', async (t) => {
   const env = await setupOps(t);
-  const run = runBin(env.env, ['send', env.entry.id, '插话当主投递', '--steer', '--wait', '--json']);
+  const run = runBin(env.env, ['send', env.entry.id, 'a steer note as the main delivery', '--steer', '--wait', '--json']);
   assert.equal(run.status, 0, `stderr: ${run.stderr}`);
   const last = JSON.parse(run.stdout);
   assert.equal(last.outcome, 'done');
-  assert.equal(last.text, '插话当主投递');
+  assert.equal(last.text, 'a steer note as the main delivery');
 });
 
 test('stream: send --wait --stream writes stream: lines to stderr containing the text_delta content', async (t) => {
@@ -465,17 +465,17 @@ test('stream: send --wait --stream writes stream: lines to stderr containing the
       turns: [
         {
           events: [
-            { type: 'model.streaming', payload: { kind: 'text_delta', delta: '你好' }, delayMs: 50 },
-            { type: 'model.streaming', payload: { kind: 'text_delta', delta: '流世界' }, delayMs: 50 },
+            { type: 'model.streaming', payload: { kind: 'text_delta', delta: 'hello ' }, delayMs: 50 },
+            { type: 'model.streaming', payload: { kind: 'text_delta', delta: 'stream world' }, delayMs: 50 },
             { type: 'tool.updated', payload: { toolName: 'Write', kind: 'started' } },
           ],
         },
       ],
     },
   });
-  const run = runBin(env.env, ['send', env.entry.id, '看流的活', '--wait', '--stream']);
+  const run = runBin(env.env, ['send', env.entry.id, 'a job to watch the stream', '--wait', '--stream']);
   assert.equal(run.status, 0, `stderr: ${run.stderr}`);
-  assert.match(run.stderr, /stream: 你好流世界/); // deltas are concatenated and flushed per line
+  assert.match(run.stderr, /stream: hello stream world/); // deltas are concatenated and flushed per line
   assert.match(run.stderr, /stream: Write started/);
 });
 
@@ -487,9 +487,9 @@ function runBin(env, args, { input } = {}) {
 
 test('follow: runs into a pending → exit code 5 (readPending tolerance, review T2.4c item 1)', async (t) => {
   const env = await setupOps(t, {
-    script: { turns: [{ permission: { toolName: 'Write', input: { file_path: 'x' }, reason: '副作用' } }] },
+    script: { turns: [{ permission: { toolName: 'Write', input: { file_path: 'x' }, reason: 'side effects' } }] },
   });
-  runBin(env.env, ['send', env.entry.id, '要批的活']);
+  runBin(env.env, ['send', env.entry.id, 'a job to approve']);
   await waitFor(async () => (existsSync(path.join(env.runsDir, 'pending.json')) ? true : undefined));
   trackRunnerPids(env.runsDir);
   const follow = runBin(env.env, ['follow', env.entry.id, '--json']);
@@ -500,14 +500,14 @@ test('follow: runs into a pending → exit code 5 (readPending tolerance, review
 test('follow --stream: stream: lines appear on stderr (review T2.4c item 10)', async (t) => {
   const env = await setupOps(t, {
     script: { turns: [{ events: [
-      { type: 'model.streaming', payload: { kind: 'text_delta', delta: '流式输出' }, delayMs: 300 },
+      { type: 'model.streaming', payload: { kind: 'text_delta', delta: 'streamed output' }, delayMs: 300 },
       { type: 'tool.updated', payload: { toolName: 'Bash', kind: 'started' }, delayMs: 300 },
     ] } ] },
   });
-  runBin(env.env, ['send', env.entry.id, '看流']);
+  runBin(env.env, ['send', env.entry.id, 'watch the stream']);
   const follow = runBin(env.env, ['follow', env.entry.id, '--stream']);
   assert.equal(follow.status, 0, `stderr: ${follow.stderr}`);
-  assert.match(follow.stderr, /stream: 流式输出/);
+  assert.match(follow.stderr, /stream: streamed output/);
   assert.match(follow.stderr, /stream: Bash started/);
 });
 
@@ -516,7 +516,7 @@ test('follow --stream: stream: lines appear on stderr (review T2.4c item 10)', a
 test('SIGTERM: after the runner receives it state is exited, the lock is removed and the process exits (review T2.4c item 10)', { skip: process.platform === 'win32' && 'Windows never receives SIGTERM, so graceful wrap-up does not hold (known gap)' }, async (t) => {
   const env = await setupOps(t, { script: { turns: [{ hang: true }] } });
   const { enqueue } = await import('../lib/queue.mjs');
-  enqueue(env.home, env.entry.id, { text: '会被 SIGTERM 打断的投递' });
+  enqueue(env.home, env.entry.id, { text: 'a delivery interrupted by SIGTERM' });
   const runner = spawn(process.execPath, [BIN, '_runner', env.entry.id], {
     env: env.env,
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -534,9 +534,9 @@ test('SIGTERM: after the runner receives it state is exited, the lock is removed
 
 test('cancel: the runner died but a pending remains → clean up the pending and the answer (review T2.4c item 10)', async (t) => {
   const env = await setupOps(t, {
-    script: { turns: [{ permission: { toolName: 'Write', input: { file_path: 'x' }, reason: '副作用' } }] },
+    script: { turns: [{ permission: { toolName: 'Write', input: { file_path: 'x' }, reason: 'side effects' } }] },
   });
-  runBin(env.env, ['send', env.entry.id, '挂着等死的活']);
+  runBin(env.env, ['send', env.entry.id, 'a job pending until killed']);
   await waitFor(async () => (existsSync(path.join(env.runsDir, 'pending.json')) ? true : undefined));
   trackRunnerPids(env.runsDir);
   const { pid } = JSON.parse(readFileSync(path.join(env.runsDir, 'lock'), 'utf8'));
@@ -559,9 +559,9 @@ test('cancel: the runner died but a pending remains → clean up the pending and
 
 test('phaseOf: the runner died with a pending up → stale instead of pending (review T2.4c item 7)', async (t) => {
   const env = await setupOps(t, {
-    script: { turns: [{ permission: { toolName: 'Write', input: { file_path: 'x' }, reason: '副作用' } }] },
+    script: { turns: [{ permission: { toolName: 'Write', input: { file_path: 'x' }, reason: 'side effects' } }] },
   });
-  runBin(env.env, ['send', env.entry.id, '挂着等死的活']);
+  runBin(env.env, ['send', env.entry.id, 'a job pending until killed']);
   await waitFor(async () => (existsSync(path.join(env.runsDir, 'pending.json')) ? true : undefined));
   trackRunnerPids(env.runsDir);
   const { pid } = JSON.parse(readFileSync(path.join(env.runsDir, 'lock'), 'utf8'));
@@ -585,7 +585,7 @@ test('send: stale stop/cancel markers are cleared before enqueueing, so a new ru
   const cancelFile = path.join(env.runsDir, 'cancel');
   await writeFile(stopFile, '{}');
   await writeFile(cancelFile, '{}');
-  const run = runBin(env.env, ['send', env.entry.id, '陈年标记不该拦住新投递', '--wait', '--json']);
+  const run = runBin(env.env, ['send', env.entry.id, 'an old mark must not block a new delivery', '--wait', '--json']);
   assert.equal(run.status, 0, `stderr: ${run.stderr}`);
   assert.equal(JSON.parse(run.stdout).outcome, 'done'); // with a stale marker left in place the runner would stop immediately and never deliver
   assert.equal(existsSync(stopFile), false);
@@ -594,7 +594,7 @@ test('send: stale stop/cancel markers are cleared before enqueueing, so a new ru
 
 test('--json: send/status id is the local id and sessionId is the registry sess_ (T2.4d item 6)', async (t) => {
   const env = await setupOps(t);
-  const run = runBin(env.env, ['send', env.entry.id, '看字段的活', '--wait', '--json']);
+  const run = runBin(env.env, ['send', env.entry.id, 'a job to inspect the fields', '--wait', '--json']);
   assert.equal(run.status, 0, `stderr: ${run.stderr}`);
   const last = JSON.parse(run.stdout);
   assert.equal(last.id, env.entry.id); // local id
@@ -613,14 +613,14 @@ test('two pendings in one turn: send --wait 5 → approve → follow 5 again (ne
         {
           // observed on a real build-tier machine (2026-09-08 checkpoint 2): after Write a Bash git -C runs, hanging twice in a row
           permissions: [
-            { toolName: 'Write', input: { file_path: 'hello.txt' }, reason: '写文件' },
-            { toolName: 'Bash', input: { command: 'git -C /tmp status' }, reason: '跑命令' },
+            { toolName: 'Write', input: { file_path: 'hello.txt' }, reason: 'write a file' },
+            { toolName: 'Bash', input: { command: 'git -C /tmp status' }, reason: 'run a command' },
           ],
         },
       ],
     },
   });
-  const first = runBin(env.env, ['send', env.entry.id, '连挂两次的活', '--wait', '--json']);
+  const first = runBin(env.env, ['send', env.entry.id, 'a job pending twice', '--wait', '--json']);
   assert.equal(first.status, 5, `stderr: ${first.stderr}`);
   const pending1 = JSON.parse(first.stdout);
   assert.equal(pending1.kind, 'permission');
@@ -663,10 +663,10 @@ test('two pendings in one turn: send --wait 5 → approve → follow 5 again (ne
 
 test('stuck-pending regression: once the turn settles by timeout pending.json is cleared and status is exited (T2.6b item 3)', async (t) => {
   const env = await setupOps(t, {
-    script: { turns: [{ permission: { toolName: 'Write', input: { file_path: 'x' }, reason: '副作用' } }] },
+    script: { turns: [{ permission: { toolName: 'Write', input: { file_path: 'x' }, reason: 'side effects' } }] },
   });
   // send --wait hits the pending and exits 5 at once; the queue item's --timeout 2 makes the runner settle the turn as timeout after 2 seconds
-  const run = runBin(env.env, ['send', env.entry.id, '挂着超时的活', '--timeout', '2', '--wait', '--json']);
+  const run = runBin(env.env, ['send', env.entry.id, 'a job pending until timeout', '--timeout', '2', '--wait', '--json']);
   assert.equal(run.status, 5, `stderr: ${run.stderr}`);
   assert.equal(JSON.parse(run.stdout).kind, 'permission');
   trackRunnerPids(env.runsDir);
@@ -694,15 +694,15 @@ test('cancel lands before the pending appears and is taken by the in-turn watche
       turns: [
         {
           // stall 1.5 seconds before asking: leaves a window for the cancel file to be consumed by the in-turn watcher first
-          events: [{ type: 'model.streaming', payload: { kind: 'text_delta', delta: '想' }, delayMs: 1500 }],
-          question: { questions: [{ question: '继续吗？', options: [{ value: 'yes', label: '继续' }, { value: 'no', label: '停' }] }] },
+          events: [{ type: 'model.streaming', payload: { kind: 'text_delta', delta: 'thinking' }, delayMs: 1500 }],
+          question: { questions: [{ question: 'Continue?', options: [{ value: 'yes', label: 'Continue' }, { value: 'no', label: 'Stop' }] }] },
         },
       ],
     },
   });
   // this case needs the runner alive after the pending appears: widen the grace to 4 seconds just here, so the grace
   // disconnect does not beat the question
-  const queued = runBin({ ...env.env, ZCODE_EXECUTOR_CANCEL_GRACE_MS: '4000' }, ['send', env.entry.id, '要取消的提问']);
+  const queued = runBin({ ...env.env, ZCODE_EXECUTOR_CANCEL_GRACE_MS: '4000' }, ['send', env.entry.id, 'a question to cancel']);
   assert.equal(queued.status, 0, queued.stderr);
   await waitFor(async () => (existsSync(path.join(env.runsDir, 'lock')) ? true : undefined));
   trackRunnerPids(env.runsDir);
@@ -742,23 +742,23 @@ test('closing summary: gate counts and file/Bash stats go into the human output 
       turns: [
         {
           // leave a 1.5-second window after the answer: start follow once the pending is consumed and it catches this turn's last (T2.8)
-          permission: { toolName: 'Write', input: { file_path: 'x' }, reason: '副作用' },
+          permission: { toolName: 'Write', input: { file_path: 'x' }, reason: 'side effects' },
           completeDelayMs: 1500,
         },
       ],
     },
   });
-  runBin(env.env, ['send', env.entry.id, '带闸门的活']);
+  runBin(env.env, ['send', env.entry.id, 'a job with the gate']);
   await waitFor(async () => (existsSync(path.join(env.runsDir, 'pending.json')) ? true : undefined));
   trackRunnerPids(env.runsDir);
   // while the pending is up, append this turn's synthetic events: the runner's gate already wrote a real
   // review-disabled ask; add a hard-rule suspension, a fast-review allow, a slow-review allow, a slow-review
   // escalation to a human, and tool events carrying toolCallId/input
   const lines = [
-    { type: 'executor.gate', stage: 'hard', decision: 'ask', ruleId: 'r1', reason: '越界' },
-    { type: 'executor.gate', stage: 'review-fast', decision: 'allow', reason: '快筛过' },
-    { type: 'executor.gate', stage: 'review-slow', decision: 'allow', reason: '慢判过' },
-    { type: 'executor.gate', stage: 'review-slow', decision: 'ask', reason: '判不下' },
+    { type: 'executor.gate', stage: 'hard', decision: 'ask', ruleId: 'r1', reason: 'out of bounds' },
+    { type: 'executor.gate', stage: 'review-fast', decision: 'allow', reason: 'fast review passed' },
+    { type: 'executor.gate', stage: 'review-slow', decision: 'allow', reason: 'slow review passed' },
+    { type: 'executor.gate', stage: 'review-slow', decision: 'ask', reason: 'cannot decide' },
     { type: 'tool.updated', payload: { toolCallId: 't1', toolName: 'Write', kind: 'scheduled', input: { file_path: 'src/a.ts' } } },
     { type: 'tool.updated', payload: { toolCallId: 't1', toolName: 'Write', kind: 'started', input: { file_path: 'src/a.ts' } } },
     { type: 'tool.updated', payload: { toolCallId: 't1', kind: 'result' } },
@@ -794,7 +794,7 @@ test('closing summary --json: files deduplicated and capped at 10 (T2.8 item 1)'
   const env = await setupOps(t, {
     script: { turns: [{ events: [{ type: 'model.streaming', payload: { kind: 'text_delta', delta: 'x' }, delayMs: 800 }] }] },
   });
-  runBin(env.env, ['send', env.entry.id, '一堆文件']);
+  runBin(env.env, ['send', env.entry.id, 'a pile of files']);
   await waitFor(async () => (readEvents(env.runsDir).some((e) => e.type === 'executor.send') ? true : undefined));
   trackRunnerPids(env.runsDir);
   const lines = [];
@@ -818,7 +818,7 @@ test('closing summary: inputOmitted falls back to the input of permission.reques
   const env = await setupOps(t, {
     script: { turns: [{ events: [{ type: 'model.streaming', payload: { kind: 'text_delta', delta: 'x' }, delayMs: 800 }] }] },
   });
-  runBin(env.env, ['send', env.entry.id, '省略 input 的活']);
+  runBin(env.env, ['send', env.entry.id, 'a job omitting input']);
   await waitFor(async () => (readEvents(env.runsDir).some((e) => e.type === 'executor.send') ? true : undefined));
   trackRunnerPids(env.runsDir);
   const lines = [
@@ -853,7 +853,7 @@ test('status recent tools: batch/result skipped, toolCallId reverse lookup, path
       ],
     },
   });
-  runBin(env.env, ['send', env.entry.id, '看最近工具', '--wait']);
+  runBin(env.env, ['send', env.entry.id, 'see the recent tools', '--wait']);
   const out = JSON.parse(runBin(env.env, ['status', env.entry.id, '--tools', '5', '--json']).stdout);
   // the summary is path.relative(cwd, …): the same relative path, spelled with the platform's own separators
   const relPath = path.join('docs', 'deep', 'x.md');
@@ -888,7 +888,7 @@ test('status recent tools: on 3.12+ the shape params sit in model.streaming\'s t
             { type: 'tool.updated', payload: { toolCallId: 't1', toolName: 'Write', kind: 'scheduled', inputOmitted: true, inputRef: 'model_stream' } },
             { type: 'model.streaming', payload: { assistantMessageId: 'msg_1', kind: 'tool_call', toolCallId: 't1', toolName: 'Write', input: { file_path: `${repoReal}/docs/deep/x.md` } } },
             { type: 'tool.updated', payload: { toolCallId: 't1', toolName: 'Write', kind: 'started' } },
-            { type: 'model.streaming', payload: { assistantMessageId: 'msg_1', kind: 'text_delta', delta: '写好了' } },
+            { type: 'model.streaming', payload: { assistantMessageId: 'msg_1', kind: 'text_delta', delta: 'all written' } },
             { type: 'tool.updated', payload: { toolCallId: 't1', kind: 'result', result: { success: true, content: 'ok' } } },
           ],
         },
@@ -896,7 +896,7 @@ test('status recent tools: on 3.12+ the shape params sit in model.streaming\'s t
     },
   });
   assert.equal(env.entry.cwd, repoReal); // the script's absolute path and the registry cwd share a source, so the summary's relative path is trustworthy
-  runBin(env.env, ['send', env.entry.id, '3.12 形状的活', '--wait']);
+  runBin(env.env, ['send', env.entry.id, 'a job with the 3.12 shape', '--wait']);
   const out = JSON.parse(runBin(env.env, ['status', env.entry.id, '--tools', '5', '--json']).stdout);
   const relPath = path.join('docs', 'deep', 'x.md'); // relative to cwd, in the platform's own separators
   assert.deepEqual(out.tools, [
@@ -910,9 +910,9 @@ test('status recent tools: on 3.12+ the shape params sit in model.streaming\'s t
 
 test('list: pending rows end with "pending: <tool name>" (T2.8 item 3)', async (t) => {
   const env = await setupOps(t, {
-    script: { turns: [{ permission: { toolName: 'Write', input: { file_path: 'x' }, reason: '副作用' } }] },
+    script: { turns: [{ permission: { toolName: 'Write', input: { file_path: 'x' }, reason: 'side effects' } }] },
   });
-  runBin(env.env, ['send', env.entry.id, '挂着看 list']);
+  runBin(env.env, ['send', env.entry.id, 'pending to look at list']);
   await waitFor(async () => (existsSync(path.join(env.runsDir, 'pending.json')) ? true : undefined));
   trackRunnerPids(env.runsDir);
   const human = runBin(env.env, ['list']);
@@ -929,10 +929,10 @@ test('list: pending rows end with "pending: <tool name>" (T2.8 item 3)', async (
 
 test('the pending human output carries the rule text (T2.9 item 6)', async (t) => {
   const env = await setupOps(t, {
-    script: { turns: [{ permission: { toolName: 'Write', input: { file_path: '/tmp/outside.txt' }, reason: '越界写' } }] },
+    script: { turns: [{ permission: { toolName: 'Write', input: { file_path: '/tmp/outside.txt' }, reason: 'write outside' } }] },
   });
   // file_path points outside the execution copy (the repo): the hard rule hits, pending.json carries the ruleId
-  const run = runBin(env.env, ['send', env.entry.id, '越界的活', '--wait']);
+  const run = runBin(env.env, ['send', env.entry.id, 'an out-of-bounds job', '--wait']);
   assert.equal(run.status, 5, run.stderr);
   assert.match(run.stdout, /pending approval: Write/);
   assert.match(run.stdout, /rule outside-worktree: /); // the rule text is carried through

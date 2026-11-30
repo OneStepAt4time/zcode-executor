@@ -7,6 +7,7 @@
 
 - Node ≥ 22, ESM, `.mjs` file suffix. No TypeScript, no build step. Exception: `types/index.d.ts` is the state type declaration for the watch pane mod, checked only by `claude plugin validate`; it does not participate at runtime.
 - Zero runtime dependencies. Adding a dependency requires a written rationale in decisions.md first. Tests use no framework either — `node --test`.
+- Code, comments, messages, tests and docs are English; Chinese (`[\u4e00-\u9fff]`) may remain only where it is data — the recognition words of `lib/review/parse.mjs` and of the excuse-comment check, text imitating the real ZCode app, and fixtures of Chinese model output or deliberate non-ASCII round-trips — with each kept group marked by a `CJK data (A|B|C)` comment and listed with its category, reason and character ceiling in `scripts/cjk-allowlist.json`, which `scripts/check-boundaries.mjs` enforces under "no Chinese outside allowlisted data files": any other file containing Chinese fails, and so does an allowlisted file above its `max`.
 - Files go where the layering table in AGENTS.md says: protocol layer `lib/appserver.mjs`, `lib/session.mjs`, `lib/providers.mjs`, `lib/offpeak-provider.mjs`, `lib/scrub.mjs`;
   workflow layer `lib/config.mjs`, `lib/credentials.mjs`, `lib/offpeak.mjs`, `lib/offpeak-check.mjs`, `lib/offpeak-send.mjs`, `lib/offpeak-run.mjs`, `lib/registry.mjs`, `lib/tiers.mjs`, `lib/models.mjs`, `lib/runs.mjs`, `lib/queue.mjs`, `lib/run.mjs`, `lib/intent.mjs`, `lib/tool-summary.mjs`, `lib/snapshot.mjs`;
   gate `lib/gate.mjs`, `lib/pending.mjs`, `lib/review/`; shell `bin/`, `lib/cli/`, `skills/`, `templates/`, `hooks/`.
@@ -43,7 +44,7 @@
 - Inline comments say "why", not "what". If the code itself explains it, don't comment.
 - When citing facts about the real device, include the source and date: `// verified.md 2026-09-07: unanswered reverse requests are resent once per second`.
 - Code brought in from outside is marked in the file header with source, version, and license, and recorded in `NOTICE`. Modified spots are marked `// Changed: …`.
-- Real architecture/protocol trade-offs are archived in [decisions.md](decisions.md) (continuing the `D` numbering); inline, only cite a number or a protocol fact where necessary. Source comments must never contain excuse wording — English (`workaround`, `hack`, `stopgap`, `temporary fix`, `for now`) or Chinese (`权宜`, `临时方案/补丁/做法/...`) — nor `TODO`/`FIXME`/`XXX` (`scripts/check-boundaries.mjs` blocks these statically; see §1).
+- <!-- CJK data (A): the parentheticals below quote the excuse words the check recognises -->Real architecture/protocol trade-offs are archived in [decisions.md](decisions.md) (continuing the `D` numbering); inline, only cite a number or a protocol fact where necessary. Source comments must never contain excuse wording — English (`workaround`, `hack`, `stopgap`, `temporary fix`, `for now`) or Chinese (`权宜`, `临时方案/补丁/做法/...`) — nor `TODO`/`FIXME`/`XXX` (`scripts/check-boundaries.mjs` blocks these statically; see §1).
 - Things to do go into `docs/PLAN.md` (local notes) or the deferred items in decisions.md, never into source comments.
 
 ## 5. Output and exit codes

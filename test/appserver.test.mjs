@@ -316,7 +316,7 @@ test('mock: without the builtin provider env var it prints the verbatim cannot-l
   try {
     const [code, signal] = await once(proc, 'exit');
     assert.deepEqual({ code, signal }, { code: 1, signal: null });
-    assert.match(stderr, /无法定位 CLI ZCode Built-in Provider Config/);
+    assert.match(stderr, /无法定位 CLI ZCode Built-in Provider Config/); // CJK data (B): the real app's stderr line, reproduced by the mock
   } finally {
     proc.stdin.end();
     await mock.cleanup();
@@ -408,7 +408,7 @@ test('server requests without requestId: different params make two requests, eac
         assert.equal(req.params.requestId, undefined);
         seen.push(req.params.input.command);
         await sleep(150); // stall until each request has been resent a few rounds: resends of the same request (params identical) still run the handler only once
-        return req.params.input.command === 'ls' ? { decision: 'allow' } : { decision: 'deny', reason: '人工拒绝' };
+        return req.params.input.command === 'ls' ? { decision: 'allow' } : { decision: 'deny', reason: 'denied by a human' };
       },
     },
     async ({ stderrLines }) => {
@@ -488,13 +488,13 @@ test('create with a model missing from the table → -32603 verbatim Provider Re
   await withMock({}, {}, async ({ client }) => {
     await assert.rejects(create(client, { model: { providerId: 'zcode-executor', modelId: 'GLM-9', options: { reasoningLevel: 'high' } } }), (err) => {
       assert.equal(err.details.code, -32603);
-      assert.match(err.message, /Provider Registry 中不存在 Model: zcode-executor\/GLM-9/);
+      assert.match(err.message, /Provider Registry 中不存在 Model: zcode-executor\/GLM-9/); // CJK data (B): the app's own error text
       assert.equal(err.details.data.name, 'ModelProtocolError');
       return true;
     });
     // A wrong providerId gets the same message (real app 2026-09-18)
     await assert.rejects(create(client, { model: { providerId: 'nope', modelId: 'GLM-5.3', options: { reasoningLevel: 'high' } } }), (err) => {
-      assert.match(err.message, /Provider Registry 中不存在 Model: nope\/GLM-5\.3/);
+      assert.match(err.message, /Provider Registry 中不存在 Model: nope\/GLM-5\.3/); // CJK data (B): the app's own error text
       return true;
     });
   });
@@ -552,7 +552,7 @@ test('command(): stop against an idle session → ACK accepted with all envelope
 test('command(): sendText to a nonexistent session → throws ExecutorError, details carry proto.sessionNotFound', async () => {
   await withMock({}, {}, async ({ client }) => {
     await assert.rejects(
-      client.command('sess_missing', 'sendText', { text: '插一句', requestedDelivery: 'guide' }),
+      client.command('sess_missing', 'sendText', { text: 'a steer line', requestedDelivery: 'guide' }),
       (err) => {
         assert.ok(err instanceof ExecutorError);
         // Local probe (App 3.12.2, 2026-09-21): nonexistent sessionId → {status:"rejected", reasonCode:"proto.sessionNotFound"}
@@ -840,7 +840,7 @@ test('scenario with runtimeHeaders: requestProviderRuntimeHeaders arrives after 
 
 test('scenario with runtimeHeaders: providerAuth provides no key → answer is headersApplied:false plus a stderr line, and the turn.failed message is the errorMessage from the answer', async () => {
   await withMock(
-    { runtimeHeaders: true, turns: [{ events: [{ type: 'model.streaming', payload: { kind: 'text_delta', delta: '不该到' } }] }] },
+    { runtimeHeaders: true, turns: [{ events: [{ type: 'model.streaming', payload: { kind: 'text_delta', delta: 'must not arrive' } }] }] },
     { providerAuth: null },
     async ({ client, notifications, recordPath, stderrLines }) => {
       const created = await create(client, { model: FLASH });
@@ -876,7 +876,7 @@ test('generateText: legacy modelRef field / missing selection / model not in the
       client.request('workspace/generateText', { ...base, selection: { providerId: 'zcode-executor', modelId: 'NOPE', options: { reasoningLevel: 'high' } } }, { timeoutMs: 2000 }),
       (err) => {
         assert.equal(err.details.code, -32603);
-        assert.match(err.message, /Provider Registry 中不存在 Model: zcode-executor\/NOPE/);
+        assert.match(err.message, /Provider Registry 中不存在 Model: zcode-executor\/NOPE/); // CJK data (B): the app's own error text
         return true;
       },
     );
@@ -1088,7 +1088,7 @@ test('question passes through schema and toolCallId, supporting an ExitPlanMode-
       turns: [
         {
           question: {
-            questions: [{ question: '计划如何？', header: 'Plan', options: [{ label: '继续' }] }],
+            questions: [{ question: 'How does the plan look?', header: 'Plan', options: [{ label: 'Continue' }] }],
             schema: { interaction: 'plan_approval' },
             toolCallId: 'plan_1',
           },

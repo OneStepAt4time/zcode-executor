@@ -148,7 +148,7 @@ test('quota: an events.jsonl whose mtime predates local midnight today is skippe
   // (one is deliberately placed here to prove it really was not read)
   const yesterday = new Date(Date.now() - 36 * 3600 * 1000);
   await utimes(path.join(s.home, 'runs', 'x_old', 'events.jsonl'), yesterday, yesterday);
-  const noisy = ['null', '{"type":"executor.offpeak.taken", 坏', '"executor.offpeak.taken"', '[]', '{"type":"executor.offpeak.retaken"}'].join('\n');
+  const noisy = ['null', '{"type":"executor.offpeak.taken", broken', '"executor.offpeak.taken"', '[]', '{"type":"executor.offpeak.retaken"}'].join('\n');
   await writeFile(path.join(s.home, 'runs', 'x_new', 'events.jsonl'), `${noisy}\n`, { flag: 'a' });
   const r = await runBin(s.env, ['quota', '--json']);
   assert.equal(r.status, 0, r.stderr);

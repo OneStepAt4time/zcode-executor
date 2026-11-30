@@ -40,8 +40,8 @@ const QUESTION_SCRIPT = {
     {
       question: {
         questions: [
-          { question: '选择模式', options: [{ label: '快速' }, { label: '稳妥' }] },
-          { question: '选模块', multiSelect: true, options: [{ value: 'a', label: 'A 模块' }, { value: 'b', label: 'B 模块' }, { value: 'c', label: 'C 模块' }] },
+          { question: 'Pick a mode', options: [{ label: 'quick' }, { label: 'careful' }] },
+          { question: 'Pick modules', multiSelect: true, options: [{ value: 'a', label: 'module A' }, { value: 'b', label: 'module B' }, { value: 'c', label: 'module C' }] },
         ],
       },
     },
@@ -122,9 +122,9 @@ const readEvents = (runsDir) => {
 
 test('approve full chain: answers {decision:allow}, the turn ends done, events carry executor.approve, the pending is deleted, exit 0', async (t) => {
   const env = await setupAnswer(t, {
-    script: { turns: [{ permission: { toolName: 'Write', input: { file_path: 'hello.txt' }, reason: '有副作用' } }] },
+    script: { turns: [{ permission: { toolName: 'Write', input: { file_path: 'hello.txt' }, reason: 'has side effects' } }] },
   });
-  const queued = runBin(env.env, ['send', env.entry.id, '写文件']);
+  const queued = runBin(env.env, ['send', env.entry.id, 'write a file']);
   assert.equal(queued.status, 0, queued.stderr);
   await waitFor(async () => (existsSync(path.join(env.runsDir, 'pending.json')) ? true : undefined));
   trackRunnerPids(env.runsDir);
@@ -155,9 +155,9 @@ test('approve full chain: answers {decision:allow}, the turn ends done, events c
 
 test('deny: on an approval → records {decision:deny}, events carry executor.deny', async (t) => {
   const env = await setupAnswer(t, {
-    script: { turns: [{ permission: { toolName: 'Bash', input: { command: 'ls' }, reason: '列目录' } }] },
+    script: { turns: [{ permission: { toolName: 'Bash', input: { command: 'ls' }, reason: 'list the directory' } }] },
   });
-  runBin(env.env, ['send', env.entry.id, '跑个命令']);
+  runBin(env.env, ['send', env.entry.id, 'run a command']);
   await waitFor(async () => (existsSync(path.join(env.runsDir, 'pending.json')) ? true : undefined));
   trackRunnerPids(env.runsDir);
   const deny = runBin(env.env, ['deny', env.entry.id, '--json']);
@@ -173,7 +173,7 @@ test('deny: on an approval → records {decision:deny}, events carry executor.de
 
 test('deny: on a question decline:true → mock receives {action:decline, reason:declined by a human}', async (t) => {
   const env = await setupAnswer(t, { script: QUESTION_SCRIPT });
-  runBin(env.env, ['send', env.entry.id, '要拒答的活']);
+  runBin(env.env, ['send', env.entry.id, 'a job to decline']);
   await waitFor(async () => (existsSync(path.join(env.runsDir, 'pending.json')) ? true : undefined));
   trackRunnerPids(env.runsDir);
   const deny = runBin(env.env, ['deny', env.entry.id, '--json']);
@@ -188,7 +188,7 @@ test('deny: on a question decline:true → mock receives {action:decline, reason
 
 test('answer: two questions matched in order — single-select by index, multi-select by comma-separated values', async (t) => {
   const env = await setupAnswer(t, { script: QUESTION_SCRIPT });
-  runBin(env.env, ['send', env.entry.id, '回答问题']);
+  runBin(env.env, ['send', env.entry.id, 'answer the question']);
   await waitFor(async () => (existsSync(path.join(env.runsDir, 'pending.json')) ? true : undefined));
   trackRunnerPids(env.runsDir);
   const run = runBin(env.env, ['answer', env.entry.id, '2', 'a,b', '--json']);
@@ -199,49 +199,49 @@ test('answer: two questions matched in order — single-select by index, multi-s
     return answers.some((m) => m.result?.action === 'accept') ? answers : undefined;
   });
   const answer = readRecord(env.recordPath).filter((m) => m.id !== undefined && m.method === undefined).find((m) => m.result?.action === 'accept');
-  assert.deepEqual(answer.result.content.answers, { 选择模式: '稳妥', 选模块: 'A 模块, B 模块' });
+  assert.deepEqual(answer.result.content.answers, { 'Pick a mode': 'careful', 'Pick modules': 'module A, module B' });
 });
 
 test('answer: by label and free text; fewer values than questions → exit 2 with the options listed', async (t) => {
   const env = await setupAnswer(t, { script: QUESTION_SCRIPT });
-  runBin(env.env, ['send', env.entry.id, '回答问题']);
+  runBin(env.env, ['send', env.entry.id, 'answer the question']);
   await waitFor(async () => (existsSync(path.join(env.runsDir, 'pending.json')) ? true : undefined));
   trackRunnerPids(env.runsDir);
-  const short = runBin(env.env, ['answer', env.entry.id, '快速']);
+  const short = runBin(env.env, ['answer', env.entry.id, 'quick']);
   assert.equal(short.status, 2, short.stderr);
   assert.match(short.stderr, /2 questions/);
-  assert.match(short.stderr, /快速|稳妥/); // the options are listed
-  const good = runBin(env.env, ['answer', env.entry.id, '快速', 'a', '--json']);
+  assert.match(short.stderr, /quick|careful/); // the options are listed
+  const good = runBin(env.env, ['answer', env.entry.id, 'quick', 'a', '--json']);
   assert.equal(good.status, 0, good.stderr); // both label and value match
 });
 
 test('answer: a value matching no option → exit 2 with the pending still there and no answer.json written', async (t) => {
   const env = await setupAnswer(t, { script: QUESTION_SCRIPT });
-  runBin(env.env, ['send', env.entry.id, '回答问题']);
+  runBin(env.env, ['send', env.entry.id, 'answer the question']);
   await waitFor(async () => (existsSync(path.join(env.runsDir, 'pending.json')) ? true : undefined));
   trackRunnerPids(env.runsDir);
-  const run = runBin(env.env, ['answer', env.entry.id, '不存在的选项', 'a']);
+  const run = runBin(env.env, ['answer', env.entry.id, 'no such option', 'a']);
   assert.equal(run.status, 2, run.stderr);
-  assert.match(run.stderr, /不存在的选项/);
+  assert.match(run.stderr, /no such option/);
   assert.equal(existsSync(path.join(env.runsDir, 'pending.json')), true); // the pending remains, so it can be answered again
   assert.equal(existsSync(path.join(env.runsDir, 'answer.json')), false); // a failed validation writes no answer
 });
 
 test('answer: answer on an approval → exit 2; approve on a question → exit 2', async (t) => {
   const perm = await setupAnswer(t, {
-    script: { turns: [{ permission: { toolName: 'Write', input: { file_path: 'x' }, reason: '副作用' } }] },
+    script: { turns: [{ permission: { toolName: 'Write', input: { file_path: 'x' }, reason: 'side effects' } }] },
   });
-  runBin(perm.env, ['send', perm.entry.id, '审批的活']);
+  runBin(perm.env, ['send', perm.entry.id, 'a job to approve']);
   await waitFor(async () => (existsSync(path.join(perm.runsDir, 'pending.json')) ? true : undefined));
   trackRunnerPids(perm.runsDir);
-  const answerOnPerm = runBin(perm.env, ['answer', perm.entry.id, '随便']);
+  const answerOnPerm = runBin(perm.env, ['answer', perm.entry.id, 'anything']);
   assert.equal(answerOnPerm.status, 2, answerOnPerm.stderr);
   assert.match(answerOnPerm.stderr, /the current pending is an approval/);
   const approveOnPerm = runBin(perm.env, ['approve', perm.entry.id, '--json']);
   assert.equal(approveOnPerm.status, 0, approveOnPerm.stderr); // contrast: approve works fine
 
   const question = await setupAnswer(t, { script: QUESTION_SCRIPT });
-  runBin(question.env, ['send', question.entry.id, '提问的活']);
+  runBin(question.env, ['send', question.entry.id, 'a job that asks']);
   await waitFor(async () => (existsSync(path.join(question.runsDir, 'pending.json')) ? true : undefined));
   trackRunnerPids(question.runsDir);
   const approveOnQuestion = runBin(question.env, ['approve', question.entry.id]);
@@ -257,7 +257,7 @@ test('options with only allow_always and no allow_once → approve exits 2, deny
           permission: {
             toolName: 'Write',
             input: { file_path: 'x' },
-            reason: '副作用',
+            reason: 'side effects',
             options: [
               { optionId: 'allow_project', kind: 'allow_always', response: { decision: 'allow', reason: 'Approved for this project' } },
               { optionId: 'deny', kind: 'deny', response: { decision: 'deny', reason: 'Denied' } },
@@ -267,7 +267,7 @@ test('options with only allow_always and no allow_once → approve exits 2, deny
       ],
     },
   });
-  runBin(env.env, ['send', env.entry.id, '只有一直允许的活']);
+  runBin(env.env, ['send', env.entry.id, 'a job with only an always-allow option']);
   await waitFor(async () => (existsSync(path.join(env.runsDir, 'pending.json')) ? true : undefined));
   trackRunnerPids(env.runsDir);
   const approve = runBin(env.env, ['approve', env.entry.id]);
@@ -289,9 +289,9 @@ test('no pending → approve/deny/answer all exit 2', async (t) => {
 
 test('the runner died (SIGKILL) → approve exits 2 and no answer.json is written', async (t) => {
   const env = await setupAnswer(t, {
-    script: { turns: [{ permission: { toolName: 'Write', input: { file_path: 'x' }, reason: '副作用' } }] },
+    script: { turns: [{ permission: { toolName: 'Write', input: { file_path: 'x' }, reason: 'side effects' } }] },
   });
-  runBin(env.env, ['send', env.entry.id, '挂起后杀 runner']);
+  runBin(env.env, ['send', env.entry.id, 'kill the runner once pending']);
   await waitFor(async () => (existsSync(path.join(env.runsDir, 'pending.json')) ? true : undefined));
   trackRunnerPids(env.runsDir);
   const { pid } = JSON.parse(readFileSync(path.join(env.runsDir, 'lock'), 'utf8'));
@@ -312,9 +312,9 @@ test('the runner died (SIGKILL) → approve exits 2 and no answer.json is writte
 
 test('--json shape: {id, sessionId, requestId, kind, applied, pendingKind, eventType} (T2.6b item 1)', async (t) => {
   const env = await setupAnswer(t, {
-    script: { turns: [{ permission: { toolName: 'Write', input: { file_path: 'x' }, reason: '副作用' } }] },
+    script: { turns: [{ permission: { toolName: 'Write', input: { file_path: 'x' }, reason: 'side effects' } }] },
   });
-  runBin(env.env, ['send', env.entry.id, '看形状']);
+  runBin(env.env, ['send', env.entry.id, 'inspect the shape']);
   await waitFor(async () => (existsSync(path.join(env.runsDir, 'pending.json')) ? true : undefined));
   trackRunnerPids(env.runsDir);
   const approve = runBin(env.env, ['approve', env.entry.id, '--json']);
@@ -333,9 +333,9 @@ test('--json shape: {id, sessionId, requestId, kind, applied, pendingKind, event
 
   // the deny shape is verified in a separate session (approve already consumed the pending)
   const env2 = await setupAnswer(t, {
-    script: { turns: [{ permission: { toolName: 'Write', input: { file_path: 'x' }, reason: '副作用' } }] },
+    script: { turns: [{ permission: { toolName: 'Write', input: { file_path: 'x' }, reason: 'side effects' } }] },
   });
-  runBin(env2.env, ['send', env2.entry.id, '看形状二']);
+  runBin(env2.env, ['send', env2.entry.id, 'inspect the shape again']);
   await waitFor(async () => (existsSync(path.join(env2.runsDir, 'pending.json')) ? true : undefined));
   trackRunnerPids(env2.runsDir);
   const deny = runBin(env2.env, ['deny', env2.entry.id, '--json']);
@@ -349,18 +349,18 @@ test('--json shape: {id, sessionId, requestId, kind, applied, pendingKind, event
 });
 
 test('answer: a free-text question (no options) is answered with plain text', async (t) => {
-  const env = await setupAnswer(t, { script: { turns: [{ question: { questions: [{ question: '还有什么要求' }] } }] } });
-  runBin(env.env, ['send', env.entry.id, '自由问答']);
+  const env = await setupAnswer(t, { script: { turns: [{ question: { questions: [{ question: 'Anything else required' }] } }] } });
+  runBin(env.env, ['send', env.entry.id, 'free-form question']);
   await waitFor(async () => (existsSync(path.join(env.runsDir, 'pending.json')) ? true : undefined));
   trackRunnerPids(env.runsDir);
-  const run = runBin(env.env, ['answer', env.entry.id, '别删 .git', '--json']);
+  const run = runBin(env.env, ['answer', env.entry.id, 'do not delete .git', '--json']);
   assert.equal(run.status, 0, `stderr: ${run.stderr}`);
   await waitFor(async () => {
     const answers = readRecord(env.recordPath).filter((m) => m.id !== undefined && m.method === undefined);
     return answers.some((m) => m.result?.action === 'accept') ? answers : undefined;
   });
   const answer = readRecord(env.recordPath).filter((m) => m.id !== undefined && m.method === undefined).find((m) => m.result?.action === 'accept');
-  assert.deepEqual(answer.result.content.answers, { 还有什么要求: '别删 .git' });
+  assert.deepEqual(answer.result.content.answers, { 'Anything else required': 'do not delete .git' });
 });
 
 function runBin(env, args, { input } = {}) {
@@ -374,13 +374,13 @@ test('two pendings in one turn: after approve applied is true and it does not wa
     script: {
       turns: [
         {
-          permission: { toolName: 'Write', input: { file_path: 'x' }, reason: '副作用' },
-          question: { questions: [{ question: '继续吗', options: [{ label: '继续' }] }] },
+          permission: { toolName: 'Write', input: { file_path: 'x' }, reason: 'side effects' },
+          question: { questions: [{ question: 'Continue?', options: [{ label: 'Continue' }] }] },
         },
       ],
     },
   });
-  runBin(env.env, ['send', env.entry.id, '审批后接着问']);
+  runBin(env.env, ['send', env.entry.id, 'ask after the approval']);
   await waitFor(async () => (existsSync(path.join(env.runsDir, 'pending.json')) ? true : undefined));
   trackRunnerPids(env.runsDir);
   const started = Date.now();
@@ -392,7 +392,7 @@ test('two pendings in one turn: after approve applied is true and it does not wa
   assert.ok(elapsed < 4500, `it must not wait out the full 5 seconds; took ${elapsed}ms`);
   // the runner moves on to the second pending (the question): clean up
   const pending = JSON.parse(await readFile(path.join(env.runsDir, 'pending.json'), 'utf8'));
-  await writeFile(path.join(env.runsDir, 'answer.json'), JSON.stringify({ requestId: pending.requestId, values: ['继续'] }));
+  await writeFile(path.join(env.runsDir, 'answer.json'), JSON.stringify({ requestId: pending.requestId, values: ['Continue'] }));
   await waitFor(
     async () => {
       const last = JSON.parse(await readFile(path.join(env.runsDir, 'last.json'), 'utf8').catch(() => '{}'));
@@ -404,9 +404,9 @@ test('two pendings in one turn: after approve applied is true and it does not wa
 
 test('applied:false: a runner suspended with SIGSTOP is alive but consumes nothing → approve honestly reports false (review T2.5b item 6)', { skip: process.platform === 'win32' && 'freezing the runner uses SIGSTOP, a signal Windows does not have' }, async (t) => {
   const env = await setupAnswer(t, {
-    script: { turns: [{ permission: { toolName: 'Write', input: { file_path: 'x' }, reason: '副作用' } }] },
+    script: { turns: [{ permission: { toolName: 'Write', input: { file_path: 'x' }, reason: 'side effects' } }] },
   });
-  runBin(env.env, ['send', env.entry.id, '挂起不消费']);
+  runBin(env.env, ['send', env.entry.id, 'pending left unconsumed']);
   await waitFor(async () => (existsSync(path.join(env.runsDir, 'pending.json')) ? true : undefined));
   trackRunnerPids(env.runsDir);
   const { pid } = JSON.parse(readFileSync(path.join(env.runsDir, 'lock'), 'utf8'));
@@ -426,9 +426,9 @@ test('applied:false: a runner suspended with SIGSTOP is alive but consumes nothi
 
 test('two approves: the second one (with no pending) exits 2 (review T2.5b item 6)', async (t) => {
   const env = await setupAnswer(t, {
-    script: { turns: [{ permission: { toolName: 'Write', input: { file_path: 'x' }, reason: '副作用' } }] },
+    script: { turns: [{ permission: { toolName: 'Write', input: { file_path: 'x' }, reason: 'side effects' } }] },
   });
-  runBin(env.env, ['send', env.entry.id, '只挂起一次']);
+  runBin(env.env, ['send', env.entry.id, 'pending once only']);
   await waitFor(async () => (existsSync(path.join(env.runsDir, 'pending.json')) ? true : undefined));
   trackRunnerPids(env.runsDir);
   const first = runBin(env.env, ['approve', env.entry.id, '--json']);
@@ -443,9 +443,9 @@ test('two approves: the second one (with no pending) exits 2 (review T2.5b item 
 
 test('events.jsonl mixed with {method,params} notification lines and a broken line → approve still reports applied (T2.6 item 1)', async (t) => {
   const env = await setupAnswer(t, {
-    script: { turns: [{ permission: { toolName: 'Write', input: { file_path: 'x' }, reason: '副作用' } }] },
+    script: { turns: [{ permission: { toolName: 'Write', input: { file_path: 'x' }, reason: 'side effects' } }] },
   });
-  runBin(env.env, ['send', env.entry.id, '通知行不该撞崩 approve']);
+  runBin(env.env, ['send', env.entry.id, 'a notice line must not crash approve']);
   await waitFor(async () => (existsSync(path.join(env.runsDir, 'pending.json')) ? true : undefined));
   trackRunnerPids(env.runsDir);
   // on a real machine notifications hit disk as {method, params} (no type field); then a complete line of broken JSON is
@@ -475,9 +475,9 @@ test('approve and cancel racing while a pending is up → eventType executor.den
   // an executor.deny receipt instead of lying about the approval
   const build = async () => {
     const env = await setupAnswer(t, {
-      script: { turns: [{ permission: { toolName: 'Write', input: { file_path: 'x' }, reason: '副作用' } }] },
+      script: { turns: [{ permission: { toolName: 'Write', input: { file_path: 'x' }, reason: 'side effects' } }] },
     });
-    runBin(env.env, ['send', env.entry.id, '审批撞取消']);
+    runBin(env.env, ['send', env.entry.id, 'approval meets cancel']);
     await waitFor(async () => (existsSync(path.join(env.runsDir, 'pending.json')) ? true : undefined));
     trackRunnerPids(env.runsDir);
     const { pid } = JSON.parse(readFileSync(path.join(env.runsDir, 'lock'), 'utf8'));
@@ -528,9 +528,9 @@ test('approve and cancel racing while a pending is up → eventType executor.den
 
 test('pending.json with broken JSON: status/follow/send --wait/cancel all exit 1 reporting the same parse error (T2.6b item 9)', { skip: process.platform === 'win32' && 'freezing the runner uses SIGSTOP, a signal Windows does not have' }, async (t) => {
   const env = await setupAnswer(t, {
-    script: { turns: [{ permission: { toolName: 'Write', input: { file_path: 'x' }, reason: '副作用' } }] },
+    script: { turns: [{ permission: { toolName: 'Write', input: { file_path: 'x' }, reason: 'side effects' } }] },
   });
-  runBin(env.env, ['send', env.entry.id, '挂起写坏']);
+  runBin(env.env, ['send', env.entry.id, 'pending with a broken write']);
   await waitFor(async () => (existsSync(path.join(env.runsDir, 'pending.json')) ? true : undefined));
   trackRunnerPids(env.runsDir);
   const { pid } = JSON.parse(readFileSync(path.join(env.runsDir, 'lock'), 'utf8'));
@@ -542,7 +542,7 @@ test('pending.json with broken JSON: status/follow/send --wait/cancel all exit 1
   const follow = runBin(env.env, ['follow', env.entry.id]);
   assert.equal(follow.status, 1, follow.stderr);
   assert.match(follow.stderr, /pending\.json failed to parse/);
-  const send = runBin(env.env, ['send', env.entry.id, '再投一条', '--wait']);
+  const send = runBin(env.env, ['send', env.entry.id, 'one more delivery', '--wait']);
   assert.equal(send.status, 1, send.stderr);
   assert.match(send.stderr, /pending\.json failed to parse/);
   const cancel = runBin(env.env, ['cancel', env.entry.id]);

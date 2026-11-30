@@ -9,7 +9,7 @@ const ESC = '\u001b';
 
 test('neutralizeControls: ESC, BEL, NUL, DEL, C1, and bidi layout controls become visible \\uXXXX escapes', () => {
   assert.equal(neutralizeControls(`a${ESC}[2Kb`), 'a\\u001b[2Kb');
-  assert.equal(neutralizeControls(`${ESC}]0;标题\u0007`), '\\u001b]0;标题\\u0007');
+  assert.equal(neutralizeControls(`${ESC}]0;标题\u0007`), '\\u001b]0;标题\\u0007'); // CJK data (C): multibyte text around the control characters passes through untouched
   assert.equal(neutralizeControls('x\u0000y\u007fz'), 'x\\u0000y\\u007fz');
   // the 8-bit CSI (U+009B) and OSC (U+009D): JSON.stringify does not escape them, and terminals that honor C1 would still execute them
   assert.equal(neutralizeControls('a\u009b2Jb\u009d0;t\u009c'), 'a\\u009b2Jb\\u009d0;t\\u009c');
@@ -18,19 +18,21 @@ test('neutralizeControls: ESC, BEL, NUL, DEL, C1, and bidi layout controls becom
 });
 
 test('neutralizeControls: newlines and tabs stay, \\r\\n collapses to \\n, a lone \\r is escaped (it could return to the line start and overwrite printed text)', () => {
+  // CJK data (C): multibyte text around the controls passes through untouched
   assert.equal(neutralizeControls('一\t二\n三'), '一\t二\n三');
   assert.equal(neutralizeControls('一\r\n二\r\n'), '一\n二\n');
   assert.equal(neutralizeControls('send: 挂起·审批：rm -rf ~\rsend: done'), 'send: 挂起·审批：rm -rf ~\\u000dsend: done');
 });
 
 test('neutralizeControls: ordinary text passes through as-is (Chinese, emoji, backslashes, an already-literal \\u001b)', () => {
-  const plain = '放行 3 次 —— 改动：a.txt、b.mjs 🎉 C:\\dir \\u001b "引号"';
+  const plain = '放行 3 次 —— 改动：a.txt、b.mjs 🎉 C:\\dir \\u001b "引号"'; // CJK data (C): non-ASCII text passes through as-is
   assert.equal(neutralizeControls(plain), plain);
   assert.equal(neutralizeControls(''), '');
 });
 
 test('neutralizeControls: running over JSON text does not change its meaning; parsing it back yields the identical value', () => {
   const value = {
+    // CJK data (C): non-ASCII values survive the neutralized JSON round trip
     reason: `有副作用${ESC}[2K\r${ESC}]0;pwned\u0007`,
     input: { file_path: 'a\u009b2Jb.txt', note: '\u202egnp.exe', tail: '结尾是反斜杠\\', del: '\u007f' },
     lines: '一\r\n二\t三',

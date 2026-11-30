@@ -93,7 +93,7 @@ test('a just-ended card stays a card for exactly 30 minutes and shrinks to a row
 
 test('card head copy: approval request, question, interrupted, running, off-peak queued and ready', () => {
   // pendingDetail shape provenance: zcode-executor lib/snapshot.mjs:219-230
-  assert.deepEqual(headOf(snap({ phase: 'pending', pendingDetail: { kind: 'permission', toolName: 'Bash', summary: 'rm -rf x', reason: '越界' } })),
+  assert.deepEqual(headOf(snap({ phase: 'pending', pendingDetail: { kind: 'permission', toolName: 'Bash', summary: 'rm -rf x', reason: 'out of bounds' } })),
     { kind: 'glyph', glyph: '⏸', label: 'Pending: approval request (Bash)', color: 'warning' });
   assert.equal(headOf(snap({ phase: 'pending', pendingDetail: { kind: 'question', questionTexts: ['a', 'b'] } })).label, 'Pending: 2 question(s)');
   assert.equal(headOf(snap({ phase: 'stale' })).label, 'Run interrupted');
@@ -126,23 +126,23 @@ test('card corner duration: the wording for running, pending, queued and interru
 
 test('reply fold decision: counted by lines with content, folds only past two lines, and the first two lines when collapsed (CC mod original values; switched back from the earlier one-line spec on the evening of 2026-10-07)', () => {
   // Assertions aligned item by item with CC mod's test/view.test.mjs:267-271 (equivalent rewrite).
-  // The reply fixtures below are sample content mimicking real session replies and stay as-is.
-  assert.deepEqual(replyFold('一句话就完'), { fold: false, lines: ['一句话就完'] });
-  assert.deepEqual(replyFold('## 标题\n\n正文一行\n\n---'), { fold: false, lines: ['标题', '正文一行'] }); // blank lines and separators do not count; two content lines do not fold
-  assert.deepEqual(replyFold('…\n\n第一\n第二\n第三'), { fold: true, lines: ['第一', '第二'] });
-  assert.deepEqual(replyFold('```js\nconst a = 1;\nconst b = 2;\n```\n结束'), { fold: true, lines: ['const a = 1;', 'const b = 2;'] });
+  // The reply fixtures below are sample content mimicking real session replies.
+  assert.deepEqual(replyFold('One sentence and done.'), { fold: false, lines: ['One sentence and done.'] });
+  assert.deepEqual(replyFold('## Heading\n\nOne body line\n\n---'), { fold: false, lines: ['Heading', 'One body line'] }); // blank lines and separators do not count; two content lines do not fold
+  assert.deepEqual(replyFold('…\n\nfirst\nsecond\nthird'), { fold: true, lines: ['first', 'second'] });
+  assert.deepEqual(replyFold('```js\nconst a = 1;\nconst b = 2;\n```\nend'), { fold: true, lines: ['const a = 1;', 'const b = 2;'] });
   assert.deepEqual(replyFold(''), { fold: false, lines: [] });
   // an explicit limit argument still takes effect
-  assert.deepEqual(replyFold('第一\n第二\n第三', 3), { fold: false, lines: ['第一', '第二', '第三'] });
+  assert.deepEqual(replyFold('first\nsecond\nthird', 3), { fold: false, lines: ['first', 'second', 'third'] });
 });
 
 test('the one-line text used when collapsed: only pure typographic markers are stripped, symbols inside content stay; purely typographic lines become empty', () => {
   for (const [raw, want] of [
-    ['## 完成情况', '完成情况'], ['**W4 完成**：加了字段', 'W4 完成：加了字段'], ['| 项 | 结果 |', '项 | 结果'],
-    ['改了 `__init__.py` 与 `**kwargs`', '改了 `__init__.py` 与 `**kwargs`'], ['Python 的 __name__ 判断', 'Python 的 __name__ 判断'],
-    ['**加粗** 与 `**代码里**`', '加粗 与 `**代码里**`'], ['1. 先读任务单', '1. 先读任务单'], ['a | b 两种写法', 'a | b 两种写法'],
-    ['#123 已修', '#123 已修'], ['-1 度、->、*重要*、C++', '-1 度、->、*重要*、C++'], ['> 引用的话', '引用的话'], ['- 列表项', '列表项'],
-    ['--- 之后的说明', '--- 之后的说明'],
+    ['## Done', 'Done'], ['**W4 done**: added the field', 'W4 done: added the field'], ['| item | result |', 'item | result'],
+    ['changed `__init__.py` and `**kwargs`', 'changed `__init__.py` and `**kwargs`'], ['Python __name__ check', 'Python __name__ check'],
+    ['**bold** and `**in code**`', 'bold and `**in code**`'], ['1. read the task file first', '1. read the task file first'], ['a | b two spellings', 'a | b two spellings'],
+    ['#123 fixed', '#123 fixed'], ['-1 degree, ->, *important*, C++', '-1 degree, ->, *important*, C++'], ['> a quote', 'a quote'], ['- list item', 'list item'],
+    ['--- note after a separator', '--- note after a separator'],
     ['', ''], ['…', ''], ['```js', ''], ['| --- | :-: |', ''], ['---', ''], ['* * *', ''],
   ]) assert.equal(plainLine(raw), want, raw);
 });

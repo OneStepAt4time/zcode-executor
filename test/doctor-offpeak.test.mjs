@@ -409,6 +409,7 @@ test('direct call: the app-server exits mid-turn → temporarily unavailable', a
 });
 
 test('direct call: session/create is rejected → temporarily unavailable', async () => {
+  // CJK data (B): the app's own error text, fed back by the mock script
   const r = await directCheck({ script: { errors: { 'session/create': { code: -32603, message: 'Provider Registry 中不存在 Model' } } } });
   assert.equal(r.result.state, 'unavailable');
   assert.match(r.result.reason, /session\/create/);

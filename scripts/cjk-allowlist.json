@@ -1,0 +1,97 @@
+{
+  "lib/review/parse.mjs": {
+    "category": "A",
+    "reason": "The Chinese conclusion labels, conclusion words and rule / reason labels are recognition words: the review parser must accept them from the model.",
+    "max": 48
+  },
+  "scripts/check-boundaries.mjs": {
+    "category": "A",
+    "reason": "The Chinese alternatives of the excuse-comment patterns are recognition words: check 5 must catch them in comments.",
+    "max": 85
+  },
+  "test/check-boundaries.test.mjs": {
+    "category": "A",
+    "reason": "Proves check 5 on the Chinese excuse wording it must catch or spare, and check 6 on sample text it must count.",
+    "max": 96
+  },
+  "docs/RULES.md": {
+    "category": "A",
+    "reason": "Quotes the Chinese excuse words that scripts/check-boundaries.mjs recognises.",
+    "max": 10
+  },
+  "skills/zcode-executor/references/features/02-permission-gate-and-jev.md": {
+    "category": "A",
+    "reason": "Quotes a Chinese conclusion word that lib/review/parse.mjs recognises.",
+    "max": 2
+  },
+  "test/mock-appserver.mjs": {
+    "category": "B",
+    "reason": "The mock reproduces the real ZCode app's stderr line and provider registry errors character for character; its header quotes them.",
+    "max": 36
+  },
+  "test/appserver.test.mjs": {
+    "category": "B",
+    "reason": "Asserts the real ZCode app's own messages, reproduced by the mock.",
+    "max": 16
+  },
+  "test/doctor-offpeak.test.mjs": {
+    "category": "B",
+    "reason": "Feeds back the real ZCode app's provider registry error through the mock script.",
+    "max": 4
+  },
+  "test/models.test.mjs": {
+    "category": "B",
+    "reason": "Feeds back the real ZCode app's provider registry error through the mock script.",
+    "max": 4
+  },
+  "test/run.test.mjs": {
+    "category": "B",
+    "reason": "Feeds back the real ZCode app's provider registry error through the mock script.",
+    "max": 4
+  },
+  "test/session.test.mjs": {
+    "category": "B",
+    "reason": "Asserts the real ZCode app's provider_not_found message, reproduced by the mock.",
+    "max": 4
+  },
+  "docs/verified.md": {
+    "category": "B",
+    "reason": "Quoted app output: the real app's messages and the prompts, questions and replies exactly as they were sent or emitted on a real device.",
+    "max": 49
+  },
+  "test/review.test.mjs": {
+    "category": "C",
+    "reason": "Model output scripted in Chinese on purpose: the parseFast / parseSlow cases exist to prove the review parsers recognise it.",
+    "max": 565
+  },
+  "test/gate.test.mjs": {
+    "category": "C",
+    "reason": "Slow-review replies scripted in Chinese on purpose, with the reasons read back from them.",
+    "max": 201
+  },
+  "test/review-runner.test.mjs": {
+    "category": "C",
+    "reason": "Slow-review replies scripted in Chinese on purpose, with the reasons read back from them.",
+    "max": 49
+  },
+  "test/real-review.test.mjs": {
+    "category": "C",
+    "reason": "A slow-review reply scripted in Chinese on purpose.",
+    "max": 2
+  },
+  "test/terminal.test.mjs": {
+    "category": "C",
+    "reason": "Deliberate non-ASCII fixtures: the Chinese text pins multibyte passthrough while terminal controls are escaped.",
+    "max": 42
+  },
+  "dsh-plugin/test/client-store.test.mjs": {
+    "category": "C",
+    "reason": "Deliberate non-ASCII fixture: a multibyte session id split inside one character across stream chunks must arrive intact.",
+    "max": 12
+  },
+  "dsh-plugin/test/watch-process.test.mjs": {
+    "category": "C",
+    "reason": "Deliberate non-ASCII fixture: a Chinese line split inside one character across stdout chunks must arrive intact.",
+    "max": 13
+  }
+}
