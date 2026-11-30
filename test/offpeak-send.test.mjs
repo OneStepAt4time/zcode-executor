@@ -5,10 +5,10 @@
 // live in test/offpeak-retake.test.mjs (task OP5).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmod, mkdir, readdir, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
-import { readRecord, waitFor } from './helpers.mjs';
+import { makeUnreadable, readRecord, waitFor } from './helpers.mjs';
 import {
   assertNoSecrets, cleanupAll, isAlive, lay, offPeakJson, readEvents, readJson, runBin, runnerLog, settleRequests, setup,
   startRunner, takeTicket, TEST_JWT, trackPids, waitRunnerGone, ZCODE_CONFIG,
@@ -109,8 +109,8 @@ test('send --offpeak --task: an unreadable task file → exit code 1, reported b
   // ticket before enqueueing, so an unreadable file must be rejected before the ticket is taken
   const task = path.join(s.entry.cwd, 'unreadable-task.md');
   await writeFile(task, '# task sheet\n', { mode: 0o000 });
-  await chmod(task, 0o000);
-  t.after(() => chmod(task, 0o600).catch(() => {}));
+  const unlock = await makeUnreadable(task);
+  t.after(() => unlock().catch(() => {}));
   const r = await runBin(s.env, ['send', s.entry.id, 'work', '--offpeak', '--task', task]);
   assert.equal(r.status, 1, r.stderr);
   assert.match(r.stderr, /cannot read the --task file/);

@@ -18,7 +18,9 @@ const dirs = [];
 const watchPids = [];
 test.after(async () => {
   killAll(watchPids);
-  for (const dir of dirs) await rm(dir, { recursive: true, force: true });
+  // maxRetries: on Windows process.kill returns before the child is really gone, and until then it still holds its
+  // cwd (the temp repo under zcode-watch-cwd-/zcode-watch-repo-) — rm retries the EBUSY instead of failing the file
+  for (const dir of dirs) await rm(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
 });
 
 const T = (n) => `2026-10-02T00:0${n}:00Z`;

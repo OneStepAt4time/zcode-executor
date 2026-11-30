@@ -8,10 +8,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
-import { chmod, mkdir, mkdtemp, readdir, rm, utimes, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readdir, rm, utimes, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { startMock } from './helpers.mjs';
+import { makeUnreadable, startMock } from './helpers.mjs';
 import { startMockOffPeak } from './mock-offpeak.mjs';
 import { runBin } from './offpeak-fixture.mjs';
 
@@ -164,14 +164,14 @@ test('quota: an events.jsonl that cannot be read is skipped alone, one stderr li
     },
   });
   const locked = path.join(s.home, 'runs', 'x_locked', 'events.jsonl');
-  await chmod(locked, 0o000);
+  const unlock = await makeUnreadable(locked);
   try {
     const r = await runBin(s.env, ['quota', '--json']);
     assert.equal(r.status, 0, r.stderr);
     assert.equal(JSON.parse(r.stdout).usedToday, 1);
     assert.match(r.stderr, /^quota: .*x_locked.*\n$/);
   } finally {
-    await chmod(locked, 0o600);
+    await unlock();
   }
 });
 

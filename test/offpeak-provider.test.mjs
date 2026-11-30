@@ -85,8 +85,15 @@ test('offPeakModelIds: returns null when providerRules is not an array, without 
   assert.equal(offPeakModelIds(null, 'zai'), null);
 });
 
-test('formatBuiltinRevision: the hash covers the absolute path string of the builtin file (measured on a real 3.14.1 machine)', () => {
-  const realPath = '/Applications/ZCode.app/Contents/Resources/config/provider/zcode-builtin.json';
+// The measured value is the hash of the macOS App's absolute path string as is. Only where path.resolve() hands that
+// string back unchanged can it be reproduced; on Windows the same input becomes a drive-letter path, another string.
+const MEASURED_PATH = '/Applications/ZCode.app/Contents/Resources/config/provider/zcode-builtin.json';
+const measuredPathSkipped = path.resolve(MEASURED_PATH) === MEASURED_PATH
+  ? false
+  : 'the measured hash is of the macOS App\'s path string as is, and path.resolve() spells that input differently here (Windows adds a drive letter), so the measured value cannot be reproduced';
+
+test('formatBuiltinRevision: the hash covers the absolute path string of the builtin file (measured on a real 3.14.1 machine)', { skip: measuredPathSkipped }, () => {
+  const realPath = MEASURED_PATH;
   assert.equal(
     formatBuiltinRevision(30, realPath),
     'zcode-builtin:30:8f54ff88821cb0f70c213894cd6e3434966f570e74b53e061aa19778f79fab1c',

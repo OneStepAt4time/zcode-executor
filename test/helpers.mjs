@@ -9,8 +9,9 @@
 // real zcode-builtin.json, 2026-09-21 checked against ZCode source 3.14.0); optionally writes an encrypted
 // credentials.json. ZCODE_DATA_BASE_DIR always points into the fixture temp dir and ZCODE_CREDENTIAL_SECRET is a
 // fixed test value — the tests never read the real ~/.zcode, and key derivation does not depend on the machine.
-import { mkdtemp, mkdir, symlink, writeFile, rm } from 'node:fs/promises';
+import { chmod, copyFile, mkdtemp, mkdir, symlink, writeFile, rm } from 'node:fs/promises';
 import { mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { createCipheriv, randomBytes, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import os from 'node:os';
@@ -160,7 +161,8 @@ export const BUILTIN_PROVIDER_FIXTURE = {
  *   auth, D20)
  * @param {string} [opts.appVersion] when given, puts the mock into a fake App directory layout
  *   (<dir>/ZCode.app/Contents/Resources/glm/zcode.mjs, a symlink to the mock), with the neighboring Contents/Info.plist
- *   carrying this CFBundleShortVersionString; the returned zcodePath points at that link. Without it, zcodePath is the
+ *   carrying this CFBundleShortVersionString; the returned zcodePath points at that link (at a copy of the mock
+ *   where this process cannot create symlinks). Without it, zcodePath is the
  *   mock itself (no App version can be derived)
  * @returns {Promise<{zcodePath: string, env: object, recordPath: string, dir: string,
  *   personalProviderFile: string, apiKey: string, credentialsPath: string,
@@ -215,11 +217,14 @@ export async function startMock({ script, record, version, credentials, appVersi
     // Stopgap: the <App>.app/Contents/Resources/glm/zcode.cjs and <App>.app/Contents/Info.plist layout is what the
     // local App 3.14.1 showed on 2026-09-27; not recorded in verified.md, unverified; if other platforms or versions
     // use different layouts, change this and appVersionOf in lib/offpeak-check.mjs.
-    // The mock is ESM, so the link name uses .mjs: .cjs would be loaded as CommonJS
+    // The mock is ESM, so the link name uses .mjs: .cjs would be loaded as CommonJS.
+    // Without the symlink privilege (Windows without Developer Mode) the mock is copied to the same place instead:
+    // nothing in these tests depends on the path being a link, only on it running the mock from inside the App layout
     const glm = path.join(dir, 'ZCode.app', 'Contents', 'Resources', 'glm');
     await mkdir(glm, { recursive: true });
     zcodePath = path.join(glm, 'zcode.mjs');
-    await symlink(MOCK_PATH, zcodePath);
+    if (canCreateSymlinks()) await symlink(MOCK_PATH, zcodePath);
+    else await copyFile(MOCK_PATH, zcodePath);
     await writeFile(
       path.join(dir, 'ZCode.app', 'Contents', 'Info.plist'),
       `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0">\n<dict>\n    <key>CFBundleShortVersionString</key>\n    <string>${appVersion}</string>\n</dict>\n</plist>\n`,
@@ -296,47 +301,110 @@ export function killAll(pids) {
   pids.length = 0;
 }
 
-let symlinkCapable;
 /**
- * Runtime probe for `{ skip: ... }`: can this process create a file symlink? Windows answers EPERM unless it holds the
- * symlink privilege (or Developer Mode is on); POSIX always can. Creates one symlink in a temp dir, removes it again
- * and caches the answer; an unexpected error is thrown rather than silently counted as "cannot".
+ * Command line of every process on the machine, one per line — for asserting that a subprocess started with a given
+ * path in its command line has exited. POSIX lists them with ps; Windows has no ps, so the same list comes from
+ * PowerShell's CIM query (wmic is no longer installed on recent Windows versions).
  */
-export function canCreateSymlinks() {
-  if (symlinkCapable === undefined) {
-    const dir = mkdtempSync(path.join(os.tmpdir(), 'zcode-symlink-probe-'));
-    try {
-      symlinkSync(path.join(dir, 'target'), path.join(dir, 'link'));
-      symlinkCapable = true;
-    } catch (err) {
-      if (err?.code !== 'EPERM') throw err;
-      symlinkCapable = false;
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  }
-  return symlinkCapable;
+export function processCommandLines() {
+  const [command, args] =
+    process.platform === 'win32'
+      ? ['powershell', ['-NoProfile', '-NonInteractive', '-Command', '[Console]::OutputEncoding = [Text.Encoding]::UTF8; Get-CimInstance Win32_Process | ForEach-Object { $_.CommandLine }']]
+      : ['ps', ['-Ao', 'command']];
+  return execFileSync(command, args, { encoding: 'utf8' });
 }
 
-let posixFileModes;
-/**
- * Runtime probe for `{ skip: ... }`: does this platform report POSIX permission bits? A file is written with mode
- * 0o600 and checked to come back without group/other bits. Windows has no such bits (every writable file reports
- * 0o666), so there a config carrying the Jev API key can never pass the 0600 check of readSecretConfig in
- * lib/config.mjs, and nothing can be asserted about a file's mode. Cached per process; an unexpected error is thrown.
- */
-export function hasPosixFileModes() {
-  if (posixFileModes === undefined) {
-    const dir = mkdtempSync(path.join(os.tmpdir(), 'zcode-mode-probe-'));
+// ---------- platform probes ----------
+// Each is computed once per process by trying the real thing in a temp dir, not by reading process.platform: whether
+// a Windows process may create symlinks depends on its privilege or Developer Mode, and a test skips only when the
+// behavior is really impossible where it runs. The skip values follow node:test: false to run, a string to skip with
+// that reason.
+
+let symlinkProbe;
+/** True when this process can create a symbolic link (a directory link is created in a temp dir and removed again). */
+export function canCreateSymlinks() {
+  if (symlinkProbe === undefined) {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'zcode-probe-symlink-'));
     try {
-      const file = path.join(dir, 'probe');
-      writeFileSync(file, '', { mode: 0o600 });
-      posixFileModes = (statSync(file).mode & 0o077) === 0;
+      symlinkSync(dir, path.join(dir, 'link'), 'dir');
+      symlinkProbe = true;
+    } catch (err) {
+      // EPERM / EACCES: Windows without the symlink privilege or Developer Mode; anything else is a broken probe
+      if (err?.code !== 'EPERM' && err?.code !== 'EACCES') throw err;
+      symlinkProbe = false;
     } finally {
-      rmSync(dir, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10 });
     }
   }
-  return posixFileModes;
+  return symlinkProbe;
+}
+
+let posixModesProbe;
+/**
+ * True when files carry POSIX permission bits, so one can be readable by its owner alone: a temp file written with
+ * mode 0600 reads back without any group/other bit. Node reports every Windows file as 0666 (0444 when read-only),
+ * whatever chmod was given, so there this is false.
+ */
+export function hasPosixFileModes() {
+  if (posixModesProbe === undefined) {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'zcode-probe-mode-'));
+    const file = path.join(dir, 'probe');
+    try {
+      writeFileSync(file, '', { mode: 0o600 });
+      posixModesProbe = (statSync(file).mode & 0o077) === 0;
+    } finally {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10 });
+    }
+  }
+  return posixModesProbe;
+}
+
+/** Skip value of a test that needs to create a symbolic link itself. */
+export function skipWithoutSymlinks() {
+  return canCreateSymlinks() ? false : 'this process cannot create symbolic links (Windows without the symlink privilege or Developer Mode)';
+}
+
+/**
+ * Links a directory the way a test means by "a symlink to a directory": a real symlink where this process may create
+ * one, otherwise a Windows junction. A junction needs no privilege and behaves the same for what the tests rely on —
+ * realpath resolves it, lstat reports it as a symbolic link, git walks through it — and target must be absolute for it.
+ * Returns the type used.
+ */
+export async function symlinkDir(target, link) {
+  const type = canCreateSymlinks() ? 'dir' : 'junction';
+  await symlink(path.resolve(target), link, type);
+  return type;
+}
+
+/**
+ * Makes a file unreadable by this user — the "locked" file of the tests — and returns the function that undoes it
+ * (call that before the directory holding the file is cleaned up). Where files have POSIX modes every bit is taken
+ * away with chmod 000; Windows has none, so the same comes from a deny-read ACE for Everyone set with icacls (part of
+ * Windows; the group is named by its SID because its name is localized): the owner can still stat the file and
+ * rewrite the ACL, while a read fails with EPERM, which the readers treat like any other unreadable file.
+ */
+export async function makeUnreadable(file) {
+  if (hasPosixFileModes()) {
+    await chmod(file, 0o000);
+    return () => chmod(file, 0o600);
+  }
+  const acl = (args) => execFileSync('icacls', [file, ...args], { stdio: 'ignore' });
+  acl(['/deny', '*S-1-1-0:(R)']);
+  return async () => {
+    acl(['/remove:d', '*S-1-1-0']);
+    await chmod(file, 0o600); // a file written with mode 000 is read-only here too; clear that, as the POSIX undo does
+  };
+}
+
+/**
+ * Skip value of a test whose fixture is a config file holding a Jev API key. loadConfig re-reads such a file through
+ * the same fd it validated (lib/config.mjs readSecretConfig) and refuses it unless it has no group/other permission
+ * bit — the key permission check, which stays as it is. Where files have no POSIX modes no fixture can satisfy it.
+ */
+export function skipWithoutPosixModes() {
+  return hasPosixFileModes()
+    ? false
+    : 'this platform has no POSIX permission bits (Windows: every file is 0666 or 0444), so no config can be 0600 and the Jev key permission check refuses every config holding a key';
 }
 
 /**
