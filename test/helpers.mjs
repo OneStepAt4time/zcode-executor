@@ -346,6 +346,18 @@ export function skipWithoutSymlinks() {
 }
 
 /**
+ * Links a directory the way a test means by "a symlink to a directory": a real symlink where this process may create
+ * one, otherwise a Windows junction. A junction needs no privilege and behaves the same for what the tests rely on —
+ * realpath resolves it, lstat reports it as a symbolic link, git walks through it — and target must be absolute for it.
+ * Returns the type used.
+ */
+export async function symlinkDir(target, link) {
+  const type = canCreateSymlinks() ? 'dir' : 'junction';
+  await symlink(path.resolve(target), link, type);
+  return type;
+}
+
+/**
  * Skip value of a test whose fixture is a config file holding a Jev API key. loadConfig re-reads such a file through
  * the same fd it validated (lib/config.mjs readSecretConfig) and refuses it unless it has no group/other permission
  * bit — the key permission check, which stays as it is. Where files have no POSIX modes no fixture can satisfy it.

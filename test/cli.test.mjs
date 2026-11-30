@@ -3,14 +3,14 @@
 // no session/send goes out, no quota is spent (since 3.12 only doctor shakes hands: create deferred + close; models and new are purely local).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmod, mkdir, mkdtemp, readdir, symlink, writeFile, readFile, rm } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, writeFile, readFile, rm } from 'node:fs/promises';
 import { realpathSync } from 'node:fs';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { worktreeStatus } from '../lib/cli/common.mjs';
-import { startMock, readRecord, killAll } from './helpers.mjs';
+import { startMock, readRecord, killAll, skipWithoutPosixModes, symlinkDir } from './helpers.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BIN = path.join(ROOT, 'bin', 'zcode-executor');
@@ -20,6 +20,10 @@ const mockPids = [];
 test.after(async () => {
   for (const dir of dirs) await rm(dir, { recursive: true, force: true });
 });
+
+// repoRoot comes out of git (rev-parse --git-common-dir), which prints absolute paths with forward slashes on Windows
+// too: compare spellings of one and the same directory rather than one spelling
+const samePath = (actual, expected, message) => assert.equal(path.normalize(actual), path.normalize(expected), message);
 
 // Mimics a real machine's zcode config: two enabled providers (same-named models coexist) + one disabled;
 // Flash carries thinking-level variants like a real machine (T2.2b item 8)
@@ -176,7 +180,7 @@ test('new: a non-worktree only warns and is not refused; with a worktree isWorkt
   assert.equal(runWt.status, 0, `stderr: ${runWt.stderr}`);
   assert.doesNotMatch(runWt.stderr, /not a worktree/);
   assert.equal(JSON.parse(runWt.stdout).isWorktree, true);
-  assert.equal(JSON.parse(runWt.stdout).repoRoot, realpathSync(path.join(wt.workParent, 'repo')), 'a worktree records the original repo root, from where the gate reads project docs');
+  samePath(JSON.parse(runWt.stdout).repoRoot, realpathSync(path.join(wt.workParent, 'repo')), 'a worktree records the original repo root, from where the gate reads project docs');
 });
 
 test('new: when the parent process carries a GIT_DIR pointing at another repo (inside a git hook), the worktree judgment still follows the cwd itself', async (t) => {
@@ -194,7 +198,7 @@ test('new: when the parent process carries a GIT_DIR pointing at another repo (i
   const runWt = runNew(wt, ['--cwd', wt.cwd, '--json'], hookEnv);
   assert.equal(runWt.status, 0, `stderr: ${runWt.stderr}`);
   assert.equal(JSON.parse(runWt.stdout).isWorktree, true);
-  assert.equal(JSON.parse(runWt.stdout).repoRoot, realpathSync(path.join(wt.workParent, 'repo')));
+  samePath(JSON.parse(runWt.stdout).repoRoot, realpathSync(path.join(wt.workParent, 'repo')));
 });
 
 test('new: --tier fast picks flash, --tier strong picks non-flash', async () => {
@@ -320,7 +324,7 @@ test('the repo of list --json: when repoRoot is a symlink to the main repo, the 
   dirs.push(workParent);
   const main = initRepo(workParent, 'repo');
   const link = path.join(workParent, 'root-link');
-  await symlink(main, link); // new did not realpath repoRoot when writing it: repoOf adds a realpath pass
+  await symlinkDir(main, link); // new did not realpath repoRoot when writing it: repoOf adds a realpath pass
   const entry = { id: 'x_00000001', sessionId: null, title: 't', cwd: null, repoRoot: link };
   const { run } = await setupRegistry([entry]);
   const listed = JSON.parse(run(['list', '--json']).stdout);
@@ -357,7 +361,7 @@ test('worktreeStatus: when the cwd is a symlink to the main repo, repo takes the
   dirs.push(workParent);
   const main = initRepo(workParent, 'repo');
   const link = path.join(workParent, 'link');
-  await symlink(main, link); // git gives a relative .git path for the main repo, so the joined path is the link path; repo must be realpathed
+  await symlinkDir(main, link); // git gives a relative .git path for the main repo, so the joined path is the link path; repo must be realpathed
   assert.deepEqual(worktreeStatus(link), { isWorktree: false, repoRoot: null, repo: main });
 });
 
@@ -421,7 +425,7 @@ test('doctor: healthy → exit code 0, --json carries the builtin file, apiKey p
   assert.match(out.handshake.warnings[0], /credentials\.json does not exist/);
 });
 
-test('doctor: with review.jev.apiKey configured, it only reports configured-and-used-by-new-runners and never leaks the key', async () => {
+test('doctor: with review.jev.apiKey configured, it only reports configured-and-used-by-new-runners and never leaks the key', { skip: skipWithoutPosixModes() }, async () => {
   const secret = 'jev_doctor_secret_never_print';
   const { run, recordPath } = await runCli(['doctor', '--json'], {
     executorConfig: { review: { jev: { apiKey: secret } } },
@@ -453,7 +457,7 @@ test('doctor: with no Jev key configured, it reports that new runners use the ZC
   });
 });
 
-test('doctor: review.enabled:false reports model review disabled and does not claim Jev will be used', async () => {
+test('doctor: review.enabled:false reports model review disabled and does not claim Jev will be used', { skip: skipWithoutPosixModes() }, async () => {
   const secret = 'jev_disabled_secret_never_print';
   const jsonRun = await runCli(['doctor', '--json'], {
     executorConfig: { review: { enabled: false, jev: { apiKey: secret } } },
@@ -664,7 +668,7 @@ test('new: a symlink inside the whitelist resolving outside → exit code 2 (rev
   dirs.push(outside);
   execFileSync('git', ['init', '--quiet', path.join(outside, 'repo')]);
   const link = path.join(workParent, 'link');
-  await symlink(outside, link); // put a symlink to an outside repo inside the whitelist
+  await symlinkDir(outside, link); // put a symlink to an outside repo inside the whitelist
   await writeFile(path.join(home, 'config.json'), JSON.stringify({ allowedRoots: [workParent] }));
   const env = { ...process.env, ZCODE_BIN: mock.zcodePath, ZCODE_EXECUTOR_HOME: home, ZCODE_CONFIG_PATH: await writeZcodeConfig(), ...mock.env };
   const run = spawnSync(process.execPath, [BIN, 'new', '--cwd', path.join(link, 'repo')], { encoding: 'utf8', env, timeout: 60_000 });
@@ -844,9 +848,10 @@ test('status --json carries a steerUnavailable field (string or null), and text 
 });
 
 test('ZCE-10: an investigate turn unsettled past 900s → status gives a steerHint with a copyable command; a mismatched type or no timeout gives null', async (t) => {
-  // judging phase as running needs a live pid in the lock: spawn a sleep as a stand-in and kill it at the end
+  // judging phase as running needs a live pid in the lock: spawn a stand-in that lives 30s and kill it at the end
+  // (a node process: Windows has no sleep command, and an unspawnable one emits an error event nobody listens to)
   const env = await setupSessionWithState(t, null);
-  const sleeper = spawn('sleep', ['30'], { stdio: 'ignore' });
+  const sleeper = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'ignore' });
   t.after(() => { try { sleeper.kill('SIGKILL'); } catch { /* already exited */ } });
   const runsDir = path.join(env.home, 'runs', env.entry.id);
   const writeLock = () => writeFile(path.join(runsDir, 'lock'), JSON.stringify({ pid: sleeper.pid, startedAt: new Date().toISOString() }));
