@@ -1,5 +1,5 @@
-// follow / status / cancel / list / steer / stream 的行为测试（T2.4）：
-// 全部对 test/mock-appserver.mjs 跑，子进程跑 bin，不发真 session/send，不花额度。
+// Behavior tests for follow / status / cancel / list / steer / stream (T2.4):
+// all run against test/mock-appserver.mjs, with subprocesses running bin; no real session/send goes out, no quota is spent.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { appendFile, mkdir, mkdtemp, writeFile, readFile, readdir, rm } from 'node:fs/promises';
@@ -34,21 +34,21 @@ const ZCODE_CONFIG = {
   },
 };
 
-// TMPDIR 指到家目录下：runner 的个人 provider 文件（含 apiKey，D14）落在 os.tmpdir()，这组用例会
-// SIGKILL 还在跑的 runner（RULES §9），来不及 dispose 的文件跟着家目录一起被 after() 删掉
+// TMPDIR points under the home dir: the runner's personal provider file (contains the apiKey, D14) lands in os.tmpdir(), and these cases
+// SIGKILL runners that are still running (RULES §9); files that never got disposed are removed along with the home dir by after()
 const envFor = (home, mock, zcodeConfigPath) => ({
   ...process.env,
   ZCODE_BIN: mock.zcodePath,
   ZCODE_EXECUTOR_HOME: home,
   ZCODE_CONFIG_PATH: zcodeConfigPath,
   TMPDIR: home,
-  ZCODE_EXECUTOR_CANCEL_GRACE_MS: '600', // 压短 cancel 宽限（T2.6b 第 10 条）
+  ZCODE_EXECUTOR_CANCEL_GRACE_MS: '600', // shorten the cancel grace (T2.6b item 10)
   ...mock.env,
 });
 
-// 造环境：mock + 临时家目录（白名单指到 git 仓库）+ new 一条会话。
-// repo 参数给测试自己建好的仓库（要已 realpath）：剧本里得提前用会话 cwd 拼绝对路径时用；
-// 缺省照旧自建 workParent/repo
+// Build the environment: mock + temp home dir (whitelist pointing at the git repo) + create a session with new.
+// The repo argument takes a repo the test built itself (already realpathed): used when the script has to
+// pre-assemble absolute paths from the session cwd; by default workParent/repo is built as before
 async function setupOps(t, { script, title = 't', repo: repoArg } = {}) {
   t.after(() => {
     killAll(runnerPids);
@@ -69,7 +69,7 @@ async function setupOps(t, { script, title = 't', repo: repoArg } = {}) {
     execFileSync('git', ['init', '--quiet', repo]);
     execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '--allow-empty', '--quiet', '-m', 'init'], { cwd: repo });
   }
-  await writeFile(path.join(home, 'config.json'), JSON.stringify({ allowedRoots: [workParent ?? path.dirname(repo)], review: { enabled: false } })); // T3.2：这组测的是挂起管线本身，模型审批关掉（开了会自动放行）
+  await writeFile(path.join(home, 'config.json'), JSON.stringify({ allowedRoots: [workParent ?? path.dirname(repo)], review: { enabled: false } })); // T3.2: this group tests the pending pipeline itself, so model review is off (it would auto-approve)
   const zcodeConfigDir = await mkdtemp(path.join(os.tmpdir(), 'zcode-ops-zconfig-'));
   dirs.push(zcodeConfigDir);
   const zcodeConfigPath = path.join(zcodeConfigDir, 'config.json');
@@ -80,7 +80,7 @@ async function setupOps(t, { script, title = 't', repo: repoArg } = {}) {
     env,
     timeout: 60_000,
   });
-  assert.equal(created.status, 0, `new 失败：${created.stderr}`);
+  assert.equal(created.status, 0, `new failed: ${created.stderr}`);
   const entry = JSON.parse(created.stdout);
   return {
     mock,
@@ -97,13 +97,13 @@ function trackRunnerPids(runsDir) {
     const { pid } = JSON.parse(readFileSync(path.join(runsDir, 'lock'), 'utf8'));
     if (Number.isInteger(pid)) runnerPids.push(pid);
   } catch {
-    // 锁已经没了
+    // the lock is already gone
   }
   try {
     const log = readFileSync(path.join(runsDir, 'runner.log'), 'utf8');
     for (const m of log.matchAll(/mock: started version=\S+ pid=(\d+)/g)) mockPids.push(Number(m[1]));
   } catch {
-    // 还没起 mock
+    // the mock has not started yet
   }
 }
 
@@ -120,9 +120,9 @@ const readEvents = (runsDir) => {
 
 // ---------- follow ----------
 
-test('follow：后台 send 后 follow 等到 done，退出码 0', async (t) => {
+test('follow: after a background send, follow waits until done, exit code 0', async (t) => {
   const env = await setupOps(t, {
-    // 回合拖 3 秒，保证 follow 起来时投递还在进行中（不受负载下的调度抖动影响）
+    // the turn drags on for 3 seconds so the delivery is still in flight when follow starts (immune to scheduling jitter under load)
     script: { turns: [{ events: [
       { type: 'model.streaming', payload: { kind: 'text_delta', delta: 'x' }, delayMs: 1500 },
       { type: 'tool.updated', payload: { toolName: 'Write', kind: 'started' }, delayMs: 1500 },
@@ -130,7 +130,7 @@ test('follow：后台 send 后 follow 等到 done，退出码 0', async (t) => {
   });
   const queued = runBin(env.env, ['send', env.entry.id, '后台的活']);
   assert.equal(queued.status, 0, queued.stderr);
-  await waitFor(async () => (existsSync(path.join(env.runsDir, 'lock')) ? true : undefined)); // runner 已接管
+  await waitFor(async () => (existsSync(path.join(env.runsDir, 'lock')) ? true : undefined)); // the runner has taken over
   const follow = runBin(env.env, ['follow', env.entry.id, '--json']);
   assert.equal(follow.status, 0, `stderr: ${follow.stderr}`);
   const last = JSON.parse(follow.stdout);
@@ -138,23 +138,23 @@ test('follow：后台 send 后 follow 等到 done，退出码 0', async (t) => {
   assert.equal(last.outcome, 'done');
 });
 
-test('follow：剧本 hang + --timeout 1 → 3，且 mock 记录里没有 session/stop（旁观者不取消）', async (t) => {
+test('follow: hung script + --timeout 1 → 3, and no session/stop in the mock record (a bystander never cancels)', async (t) => {
   const env = await setupOps(t, { script: { turns: [{ hang: true }] } });
   runBin(env.env, ['send', env.entry.id, '挂着的活']);
   await waitFor(async () => (existsSync(path.join(env.runsDir, 'lock')) ? true : undefined));
   const started = Date.now();
   const follow = runBin(env.env, ['follow', env.entry.id, '--timeout', '1']);
   assert.equal(follow.status, 3, `stderr: ${follow.stderr}`);
-  assert.ok(Date.now() - started >= 900); // 真的等了 1 秒
+  assert.ok(Date.now() - started >= 900); // it really waited the 1 second
   assert.match(follow.stdout, /Nothing was cancelled/);
   assert.equal(readRecord(env.recordPath).some((m) => m.method === 'session/stop'), false);
   trackRunnerPids(env.runsDir);
 });
 
-test('follow：runner 被 SIGKILL → 退出码 4「runner 没了」', async (t) => {
+test('follow: runner killed by SIGKILL → exit code 4, "the runner is gone"', async (t) => {
   const env = await setupOps(t, { script: { turns: [{ hang: true }] } });
   runBin(env.env, ['send', env.entry.id, '要被杀的活']);
-  // 等 state.json 写成 running 再杀：只等 lock 就杀，state 可能还没落盘，死后判不出 stale
+  // wait until state.json says running before killing: if only the lock is awaited, state may not be on disk yet and stale cannot be judged after death
   await waitFor(async () => {
     try { return JSON.parse(readFileSync(path.join(env.runsDir, 'state.json'), 'utf8')).phase === 'running' ? true : undefined; }
     catch { return undefined; }
@@ -179,15 +179,15 @@ test('follow：runner 被 SIGKILL → 退出码 4「runner 没了」', async (t)
 
 // ---------- status ----------
 
-test('status：running / pending / idle 三态与 --json 字段恒定', async (t) => {
-  // running：hang 剧本 + 后台投递
+test('status: the running / pending / idle phases and stable --json fields', async (t) => {
+  // running: hang script + background delivery
   const running = await setupOps(t, { script: { turns: [{ hang: true }], events: undefined } });
   running.scriptFix = null;
   runBin(running.env, ['send', running.entry.id, '在跑的活']);
   await waitFor(async () => {
     const s = runBin(running.env, ['status', running.entry.id, '--json']);
     const out = JSON.parse(s.stdout);
-    // phase 在 runner 起来时就是 running，current 要等投递取出队列才有，等两者都齐
+    // phase is running as soon as the runner starts, current only appears once the delivery is taken off the queue; wait for both
     return out.phase === 'running' && out.current ? out : undefined;
   });
   const runningStatus = JSON.parse(runBin(running.env, ['status', running.entry.id, '--json']).stdout);
@@ -195,7 +195,7 @@ test('status：running / pending / idle 三态与 --json 字段恒定', async (t
   assert.match(runningStatus.current.text, /在跑的活/);
   trackRunnerPids(running.runsDir);
 
-  // pending：审批剧本
+  // pending: an approval script
   const pending = await setupOps(t, {
     script: { turns: [{ permission: { toolName: 'Write', input: { file_path: 'x' }, reason: '副作用' } }] },
   });
@@ -205,31 +205,31 @@ test('status：running / pending / idle 三态与 --json 字段恒定', async (t
   assert.equal(pendingStatus.phase, 'pending');
   assert.equal(pendingStatus.pending.kind, 'permission');
   assert.equal(pendingStatus.pending.toolName, 'Write');
-  // ZCE-3：pending 摘要直出 filePath 与 commandPreview，上游不必再翻 pending.json
+  // ZCE-3: the pending summary surfaces filePath and commandPreview directly so the caller need not dig through pending.json
   assert.equal(pendingStatus.pending.filePath, 'x');
-  assert.equal(pendingStatus.pending.commandPreview, null); // Write 系没有 command，给 null 而不是编
+  assert.equal(pendingStatus.pending.commandPreview, null); // the Write family has no command: give null instead of inventing one
   trackRunnerPids(pending.runsDir);
 
-  // idle：从未跑过 runner 的新会话（无 state.json → idle）
+  // idle: a brand-new session whose runner never ran (no state.json → idle)
   const idle = await setupOps(t);
   const idleStatus = JSON.parse(runBin(idle.env, ['status', idle.entry.id, '--json']).stdout);
   assert.equal(idleStatus.phase, 'idle');
 
-  // exited：跑完一条之后（runner 正常退出）
+  // exited: after one full run (the runner exits normally)
   runBin(idle.env, ['send', idle.entry.id, '跑完的活', '--wait']);
-  // --wait 在结算后返回，runner 随后才 close 连接、写 exited、删锁：等它
+  // --wait returns at settlement; only afterwards does the runner close the connection, write exited and drop the lock: wait for it
   const exitedStatus = await waitFor(async () => {
     const out = JSON.parse(runBin(idle.env, ['status', idle.entry.id, '--json']).stdout);
     return out.phase === 'exited' ? out : undefined;
   });
   assert.equal(exitedStatus.phase, 'exited');
   assert.equal(exitedStatus.last.outcome, 'done');
-  // --json 字段恒定
+  // --json fields are stable
   assert.deepEqual(Object.keys(exitedStatus).sort(), Object.keys(runningStatus).sort());
 });
 
-test('status：pending commandPreview 脱敏密钥并截断到 240 字符（ZCE-3）', async (t) => {
-  // 命令里带 Bearer、JWT、键值密钥与超长尾巴：预览必须脱敏、截断、不泄漏原文
+test('status: pending commandPreview redacts secrets and truncates to 240 characters (ZCE-3)', async (t) => {
+  // the command carries a Bearer token, a JWT, a key=value secret and an over-long tail: the preview must be redacted, truncated, and leak no original text
   const jwt = `eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJVadQssw5c`;
   const longTail = 'x'.repeat(400);
   const secretCommand = `curl -H "Authorization: Bearer sk-live-abcdef1234567890" `
@@ -242,20 +242,20 @@ test('status：pending commandPreview 脱敏密钥并截断到 240 字符（ZCE-
   const out = JSON.parse(runBin(env.env, ['status', env.entry.id, '--json']).stdout);
   const preview = out.pending.commandPreview;
   assert.equal(typeof preview, 'string');
-  assert.ok(preview.length <= 241, `截断后长度 ${preview.length} 应 ≤ 240+省略号`);
-  assert.ok(!preview.includes('sk-live-abcdef1234567890'), 'Bearer 密钥必须脱敏');
-  assert.ok(!preview.includes('supersecretvalue123'), 'api_key 值必须脱敏');
-  assert.ok(!preview.includes(jwt), 'JWT 必须脱敏');
+  assert.ok(preview.length <= 241, `length after truncation ${preview.length} should be ≤ 240+ellipsis`);
+  assert.ok(!preview.includes('sk-live-abcdef1234567890'), 'the Bearer secret must be redacted');
+  assert.ok(!preview.includes('supersecretvalue123'), 'the api_key value must be redacted');
+  assert.ok(!preview.includes(jwt), 'the JWT must be redacted');
   assert.match(preview, /<redacted/);
   assert.equal(out.pending.toolName, 'Bash');
-  assert.equal(out.pending.filePath, null); // Bash 没有 file_path
+  assert.equal(out.pending.filePath, null); // Bash has no file_path
   trackRunnerPids(env.runsDir);
 });
 
-test('status：runner 死了 state 残留 running → stale', async (t) => {
+test('status: runner died leaving state running → stale', async (t) => {
   const env = await setupOps(t, { script: { turns: [{ hang: true }] } });
   runBin(env.env, ['send', env.entry.id, '要被杀的活']);
-  // 等 state.json 写成 running 再杀：只等 lock 就杀，state 可能还没落盘，死后判不出 stale
+  // wait until state.json says running before killing: if only the lock is awaited, state may not be on disk yet and stale cannot be judged after death
   await waitFor(async () => {
     try { return JSON.parse(readFileSync(path.join(env.runsDir, 'state.json'), 'utf8')).phase === 'running' ? true : undefined; }
     catch { return undefined; }
@@ -275,7 +275,7 @@ test('status：runner 死了 state 残留 running → stale', async (t) => {
   assert.equal(out.phase, 'stale');
 });
 
-test('status：--tools 取最近工具调用，上下文占用来自 turn.completed', async (t) => {
+test('status: --tools takes the most recent tool calls, context usage comes from turn.completed', async (t) => {
   const env = await setupOps(t, {
     script: {
       turns: [
@@ -291,35 +291,35 @@ test('status：--tools 取最近工具调用，上下文占用来自 turn.comple
   runBin(env.env, ['send', env.entry.id, '带工具的活', '--wait']);
   const out = JSON.parse(runBin(env.env, ['status', env.entry.id, '--tools', '1', '--json']).stdout);
   assert.equal(out.tools.length, 1);
-  assert.equal(out.tools[0].toolName, 'Bash'); // 最近 1 条
+  assert.equal(out.tools[0].toolName, 'Bash'); // the most recent 1
   assert.equal(typeof out.totalTokens, 'number');
   const human = runBin(env.env, ['status', env.entry.id]);
-  // 人读的最近工具按调用列出（SPEC-watch-pane B）；这两行没有 toolCallId 也没有参数，只写工具名
-  assert.match(human.stdout, /recent tools: Write, Bash/); // 不传 --tools 默认 5 次
+  // the human-readable recent tools are listed per call (SPEC-watch-pane B); these two lines carry neither toolCallId nor args, only the tool name
+  assert.match(human.stdout, /recent tools: Write, Bash/); // without --tools the default is 5
   assert.match(human.stdout, /context: \d+ tokens/);
 });
 
 // ---------- cancel ----------
 
-test('cancel：回合进行中 cancel → mock 收到 session/stop，last 结算 cancelled，events 有 executor.cancel', async (t) => {
+test('cancel: cancel during a turn → mock receives session/stop, last settles cancelled, events carry executor.cancel', async (t) => {
   const env = await setupOps(t, { script: { turns: [{ hang: true }] } });
   const queued = runBin(env.env, ['send', env.entry.id, '要取消的活']);
   assert.equal(queued.status, 0, queued.stderr);
   await waitFor(async () => (existsSync(path.join(env.runsDir, 'lock')) ? true : undefined));
   trackRunnerPids(env.runsDir);
-  // 等回合真的开始（executor.send 落盘）再 cancel：cancel 会清空队列，落在 runner 取队列之前
-  // 就没有回合可停，session/stop 永远不会来（CI 慢机器上复现过）
+  // wait until the turn really started (executor.send on disk) before cancelling: cancel empties the queue, and if it lands
+  // before the runner takes the queue there is no turn to stop and session/stop never arrives (reproduced on slow CI machines)
   await waitFor(async () => (readEvents(env.runsDir).some((e) => e.type === 'executor.send') ? true : undefined));
   const cancel = runBin(env.env, ['cancel', env.entry.id]);
   assert.equal(cancel.status, 0, cancel.stderr);
   assert.match(cancel.stdout, /notified the runner/);
-  // runner 的回合内轮询 500ms 一次，见到 cancel 文件才发 session/stop：轮询等它出现
+  // the runner's in-turn poll runs every 500ms and only sends session/stop once it sees the cancel file: poll for it to appear
   await waitFor(async () => {
     const stop = readRecord(env.recordPath).some((m) => m.method === 'session/stop');
     return stop ? stop : undefined;
   });
-  // 剧本 hang 且没给 --timeout：只有 cancel 能让回合停。宽限过后 runner 断开连接，
-  // 回合按 cancelled 结算，runner 随后退出（T2.4d 第 2 条；宽限经环境变量压短）
+  // the script hangs and no --timeout was given: only cancel can stop the turn. After the grace the runner disconnects,
+  // the turn settles as cancelled, and the runner exits (T2.4d item 2; the grace is shortened via the env var)
   await waitFor(
     async () => (existsSync(path.join(env.runsDir, 'lock')) ? undefined : true),
     { timeoutMs: 20000 },
@@ -328,11 +328,11 @@ test('cancel：回合进行中 cancel → mock 收到 session/stop，last 结算
   assert.equal(last.outcome, 'cancelled');
   assert.equal(last.reason, 'stopped by cancel');
   const queueLeft = await readdir(path.join(env.runsDir, 'queue'));
-  assert.equal(queueLeft.filter((f) => f.endsWith('.json')).length, 0); // 队列清空
-  assert.ok(readEvents(env.runsDir).some((e) => e.type === 'executor.cancel')); // events 有 executor.cancel
+  assert.equal(queueLeft.filter((f) => f.endsWith('.json')).length, 0); // the queue is empty
+  assert.ok(readEvents(env.runsDir).some((e) => e.type === 'executor.cancel')); // events carry executor.cancel
 });
 
-test('cancel：挂起中 cancel → mock 收到 deny 应答（评审要求验证 deny 通路）', async (t) => {
+test('cancel: cancel while a pending is up → mock receives the deny answer (the review asked to verify the deny path)', async (t) => {
   const env = await setupOps(t, {
     script: { turns: [{ permission: { toolName: 'Write', input: { file_path: 'x' }, reason: '副作用' } }] },
   });
@@ -346,14 +346,14 @@ test('cancel：挂起中 cancel → mock 收到 deny 应答（评审要求验证
     const deny = answers.find((m) => m.result?.decision === 'deny');
     return deny ? deny : undefined;
   });
-  // deny 之后回合继续结算，runner 随后退出
+  // after the deny the turn still settles, and the runner exits
   await waitFor(
     async () => (existsSync(path.join(env.runsDir, 'lock')) ? undefined : true),
     { timeoutMs: 20000 },
   );
 });
 
-test('cancel：提问挂起中 cancel → mock 收到 {action:decline} 拒答（T2.4d 第 4 条）', async (t) => {
+test('cancel: cancel while a question is pending → mock receives a {action:decline} refusal (T2.4d item 4)', async (t) => {
   const env = await setupOps(t, {
     script: {
       turns: [{ question: { questions: [{ question: '继续吗？', options: [{ value: 'yes', label: '继续' }, { value: 'no', label: '停' }] }] } }],
@@ -364,21 +364,22 @@ test('cancel：提问挂起中 cancel → mock 收到 {action:decline} 拒答（
   trackRunnerPids(env.runsDir);
   const cancel = runBin(env.env, ['cancel', env.entry.id]);
   assert.equal(cancel.status, 0, cancel.stderr);
-  // 提问没法替人写答案，cancel 不写 answer.json；回合内观察点见 pending 就放手，由挂起轮询
-  // 消费 cancel 文件并替人 decline——收不到 decline 就是观察点抢了 cancel 文件
+  // a question cannot be answered on the user's behalf, so cancel does not write answer.json; the in-turn watcher steps
+  // aside when it sees a pending, and the pending poll consumes the cancel file and declines on the user's behalf —
+  // if no decline arrives, the watcher took the cancel file first
   await waitFor(async () => {
     const answers = readRecord(env.recordPath).filter((m) => m.id !== undefined && m.method === undefined);
     const decline = answers.find((m) => m.result?.action === 'decline');
     return decline ? decline : undefined;
   });
-  // 拒答之后回合照常结算，runner 随后退出
+  // after the refusal the turn settles as usual, and the runner exits
   await waitFor(
     async () => (existsSync(path.join(env.runsDir, 'lock')) ? undefined : true),
     { timeoutMs: 20000 },
   );
 });
 
-test('cancel：会话不在登记簿 → 退出码 2', async (t) => {
+test('cancel: session not in the registry → exit code 2', async (t) => {
   const env = await setupOps(t);
   const run = runBin(env.env, ['cancel', 'sess_missing']);
   assert.equal(run.status, 2, run.stderr);
@@ -387,9 +388,9 @@ test('cancel：会话不在登记簿 → 退出码 2', async (t) => {
 
 // ---------- list ----------
 
-test('list：两条会话都列出，--project 过滤，phase 用同一套判定', async (t) => {
+test('list: both sessions are listed, --project filters, phase uses the same judgment', async (t) => {
   const env = await setupOps(t, { title: '第一单' });
-  // 第二条会话：同一个 home，另一个仓库
+  // a second session: same home, another repo
   const repo2 = path.join(path.dirname(env.entry.cwd), 'repo2');
   execFileSync('git', ['init', '--quiet', repo2]);
   const created = spawnSync(process.execPath, [BIN, 'new', '--cwd', repo2, '--title', 'special-第二单', '--json'], {
@@ -409,11 +410,11 @@ test('list：两条会话都列出，--project 过滤，phase 用同一套判定
   assert.equal(filteredOut.sessions[0].title, 'special-第二单');
   const human = runBin(env.env, ['list']);
   assert.match(human.stdout, /\[idle\] 第一单/);
-  // 人读行带等级与模型（T2.7 第 1 条）
+  // the human-readable line carries tier and model (T2.7 item 1)
   assert.match(human.stdout, /第一单 — \S+ strong builtin:bigmodel-coding-plan\/GLM-5\.3 zcode session not created/);
 });
 
-// ---------- steer 与 stream ----------
+// ---------- steer and stream ----------
 
 const LONG_TURN = {
   turns: [
@@ -423,32 +424,33 @@ const LONG_TURN = {
   ],
 };
 
-test('steer：回合进行中 --steer → v4/command sendText 在第一回合结束之前', async (t) => {
+test('steer: --steer during a turn → v4/command sendText before the first turn ends', async (t) => {
   const env = await setupOps(t, { script: LONG_TURN });
   const first = runBin(env.env, ['send', env.entry.id, '主投递']);
   assert.equal(first.status, 0, first.stderr);
-  await new Promise((resolve) => setTimeout(resolve, 800)); // 让回合先跑起来
+  await new Promise((resolve) => setTimeout(resolve, 800)); // let the turn get going first
   const steer = runBin(env.env, ['send', env.entry.id, '插句话', '--steer']);
   assert.equal(steer.status, 0, steer.stderr);
   await waitFor(async () => {
     const events = readEvents(env.runsDir).filter((e) => e.type === 'executor.result');
     return events.length >= 1 ? events : undefined;
   });
-  // 2026-09-21 对照 ZCode 源码 + 本机探针：插话不再走 session/send（回合中被拒 -32010），
-  // 改走 v4/command 的 sendText——主投递是唯一一条 session/send，插话在 v4 信封里
+  // 2026-09-21, checked against the ZCode source + local probes: an interjection no longer goes through session/send
+  // (rejected mid-turn with -32010); it goes through v4/command sendText instead — the main delivery is the only
+  // session/send, and the interjection rides in the v4 envelope
   const sends = readRecord(env.recordPath).filter((m) => m.method === 'session/send');
   assert.equal(sends.length, 1);
   const commands = readRecord(env.recordPath).filter((m) => m.method === 'v4/command');
   assert.ok(commands.some((m) => m.params?.type === 'sendText' && m.params?.payload?.text === '插句话'));
-  // 评审 T2.4c 第 4 条：executor.steer 必须在该回合 executor.result 之前（steer 分支坏掉此断言即红）
+  // review T2.4c item 4: executor.steer must come before that turn's executor.result (if the steer branch breaks, this goes red)
   const types = readEvents(env.runsDir).map((e) => e.type);
-  // T2.4d 第 3 条：先断言 steer 事件真的存在再比大小——否则两边 indexOf 都 -1 时比较假绿
-  assert.ok(types.indexOf('executor.steer') >= 0, `events 里没有 executor.steer：${types.join('、')}`);
+  // T2.4d item 3: assert the steer event exists before comparing positions — otherwise both indexOf calls are -1 and the comparison passes vacuously
+  assert.ok(types.indexOf('executor.steer') >= 0, `no executor.steer in events: ${types.join(',')}`);
   assert.ok(types.indexOf('executor.steer') < types.indexOf('executor.result'));
   trackRunnerPids(env.runsDir);
 });
 
-test('steer：回合不在进行中时按普通投递处理', async (t) => {
+test('steer: when no turn is in progress it is handled as an ordinary delivery', async (t) => {
   const env = await setupOps(t);
   const run = runBin(env.env, ['send', env.entry.id, '插话当主投递', '--steer', '--wait', '--json']);
   assert.equal(run.status, 0, `stderr: ${run.stderr}`);
@@ -457,7 +459,7 @@ test('steer：回合不在进行中时按普通投递处理', async (t) => {
   assert.equal(last.text, '插话当主投递');
 });
 
-test('stream：send --wait --stream 的 stderr 有 stream: 行且含 text_delta 内容', async (t) => {
+test('stream: send --wait --stream writes stream: lines to stderr containing the text_delta content', async (t) => {
   const env = await setupOps(t, {
     script: {
       turns: [
@@ -473,7 +475,7 @@ test('stream：send --wait --stream 的 stderr 有 stream: 行且含 text_delta 
   });
   const run = runBin(env.env, ['send', env.entry.id, '看流的活', '--wait', '--stream']);
   assert.equal(run.status, 0, `stderr: ${run.stderr}`);
-  assert.match(run.stderr, /stream: 你好流世界/); // delta 拼接按行刷
+  assert.match(run.stderr, /stream: 你好流世界/); // deltas are concatenated and flushed per line
   assert.match(run.stderr, /stream: Write started/);
 });
 
@@ -481,9 +483,9 @@ function runBin(env, args, { input } = {}) {
   return spawnSync(process.execPath, [BIN, ...args], { encoding: 'utf8', env, timeout: 120_000, input });
 }
 
-// ---------- T2.4c 补充用例 ----------
+// ---------- additional T2.4c cases ----------
 
-test('follow：撞上挂起 → 退出码 5（readPending 容错，评审 T2.4c 第 1 条）', async (t) => {
+test('follow: runs into a pending → exit code 5 (readPending tolerance, review T2.4c item 1)', async (t) => {
   const env = await setupOps(t, {
     script: { turns: [{ permission: { toolName: 'Write', input: { file_path: 'x' }, reason: '副作用' } }] },
   });
@@ -495,7 +497,7 @@ test('follow：撞上挂起 → 退出码 5（readPending 容错，评审 T2.4c 
   assert.equal(JSON.parse(follow.stdout).kind, 'permission');
 });
 
-test('follow --stream：stderr 出现 stream: 行（评审 T2.4c 第 10 条）', async (t) => {
+test('follow --stream: stream: lines appear on stderr (review T2.4c item 10)', async (t) => {
   const env = await setupOps(t, {
     script: { turns: [{ events: [
       { type: 'model.streaming', payload: { kind: 'text_delta', delta: '流式输出' }, delayMs: 300 },
@@ -509,9 +511,9 @@ test('follow --stream：stderr 出现 stream: 行（评审 T2.4c 第 10 条）',
   assert.match(follow.stderr, /stream: Bash started/);
 });
 
-// Windows 上 kill('SIGTERM') 直接终止进程，Node 的处理器不跑，收尾（写 state、删锁）也就不发生——
-// 这是真实差距不是测试问题，记在 verified.md「跨平台」一节。
-test('SIGTERM：runner 收到后 state exited、lock 删除、进程退出（评审 T2.4c 第 10 条）', { skip: process.platform === 'win32' && 'Windows 收不到 SIGTERM，优雅收尾不成立（已知差距）' }, async (t) => {
+// On Windows kill('SIGTERM') terminates the process outright; Node's handler never runs, so the wrap-up (writing
+// state, dropping the lock) does not happen either — a real gap, not a test problem; recorded in verified.md's cross-platform section.
+test('SIGTERM: after the runner receives it state is exited, the lock is removed and the process exits (review T2.4c item 10)', { skip: process.platform === 'win32' && 'Windows never receives SIGTERM, so graceful wrap-up does not hold (known gap)' }, async (t) => {
   const env = await setupOps(t, { script: { turns: [{ hang: true }] } });
   const { enqueue } = await import('../lib/queue.mjs');
   enqueue(env.home, env.entry.id, { text: '会被 SIGTERM 打断的投递' });
@@ -530,7 +532,7 @@ test('SIGTERM：runner 收到后 state exited、lock 删除、进程退出（评
   assert.equal(existsSync(path.join(env.runsDir, 'lock')), false);
 });
 
-test('cancel：runner 死了但 pending 还在 → 清理 pending 与 answer（评审 T2.4c 第 10 条）', async (t) => {
+test('cancel: the runner died but a pending remains → clean up the pending and the answer (review T2.4c item 10)', async (t) => {
   const env = await setupOps(t, {
     script: { turns: [{ permission: { toolName: 'Write', input: { file_path: 'x' }, reason: '副作用' } }] },
   });
@@ -547,15 +549,15 @@ test('cancel：runner 死了但 pending 还在 → 清理 pending 与 answer（�
       return true;
     }
   });
-  assert.equal(existsSync(path.join(env.runsDir, 'pending.json')), true); // 死前挂起还在
+  assert.equal(existsSync(path.join(env.runsDir, 'pending.json')), true); // the pending was still there before death
   const cancel = runBin(env.env, ['cancel', env.entry.id]);
   assert.equal(cancel.status, 0, cancel.stderr);
   assert.match(cancel.stdout, /the runner is gone/);
-  assert.equal(existsSync(path.join(env.runsDir, 'pending.json')), false); // 清理掉了
+  assert.equal(existsSync(path.join(env.runsDir, 'pending.json')), false); // cleaned up
   assert.equal(existsSync(path.join(env.runsDir, 'answer.json')), false);
 });
 
-test('phaseOf：挂起中 runner 死了 → stale 而不是 pending（评审 T2.4c 第 7 条）', async (t) => {
+test('phaseOf: the runner died with a pending up → stale instead of pending (review T2.4c item 7)', async (t) => {
   const env = await setupOps(t, {
     script: { turns: [{ permission: { toolName: 'Write', input: { file_path: 'x' }, reason: '副作用' } }] },
   });
@@ -573,10 +575,10 @@ test('phaseOf：挂起中 runner 死了 → stale 而不是 pending（评审 T2.
     }
   });
   const out = JSON.parse(runBin(env.env, ['status', env.entry.id, '--json']).stdout);
-  assert.equal(out.phase, 'stale'); // 挂起没人消费了：不能谎报 pending
+  assert.equal(out.phase, 'stale'); // nobody will consume the pending: never lie about it being pending
 });
 
-test('send：入队前清掉陈年 stop/cancel 标记，新 runner 正常投递（评审 T2.4c 第 8 条）', async (t) => {
+test('send: stale stop/cancel markers are cleared before enqueueing, so a new runner delivers normally (review T2.4c item 8)', async (t) => {
   const env = await setupOps(t);
   await mkdir(env.runsDir, { recursive: true });
   const stopFile = path.join(env.runsDir, 'stop');
@@ -585,31 +587,31 @@ test('send：入队前清掉陈年 stop/cancel 标记，新 runner 正常投递�
   await writeFile(cancelFile, '{}');
   const run = runBin(env.env, ['send', env.entry.id, '陈年标记不该拦住新投递', '--wait', '--json']);
   assert.equal(run.status, 0, `stderr: ${run.stderr}`);
-  assert.equal(JSON.parse(run.stdout).outcome, 'done'); // 若陈年标记没清，runner 会立即停且不投递
+  assert.equal(JSON.parse(run.stdout).outcome, 'done'); // with a stale marker left in place the runner would stop immediately and never deliver
   assert.equal(existsSync(stopFile), false);
   assert.equal(existsSync(cancelFile), false);
 });
 
-test('--json：send/status 的 id 是本地 id、sessionId 是登记簿里的 sess_（T2.4d 第 6 条）', async (t) => {
+test('--json: send/status id is the local id and sessionId is the registry sess_ (T2.4d item 6)', async (t) => {
   const env = await setupOps(t);
   const run = runBin(env.env, ['send', env.entry.id, '看字段的活', '--wait', '--json']);
   assert.equal(run.status, 0, `stderr: ${run.stderr}`);
   const last = JSON.parse(run.stdout);
-  assert.equal(last.id, env.entry.id); // 本地 id
+  assert.equal(last.id, env.entry.id); // local id
   const registry = JSON.parse(await readFile(path.join(env.home, 'sessions.json'), 'utf8'));
-  assert.match(registry.sessions[env.entry.id].sessionId, /^sess_/); // 首回合后 zcode id 已写回
-  assert.equal(last.sessionId, registry.sessions[env.entry.id].sessionId); // --json 里是 zcode 的 sess_
+  assert.match(registry.sessions[env.entry.id].sessionId, /^sess_/); // the zcode id has been written back after the first turn
+  assert.equal(last.sessionId, registry.sessions[env.entry.id].sessionId); // --json carries zcode's sess_
   const status = JSON.parse(runBin(env.env, ['status', env.entry.id, '--json']).stdout);
   assert.equal(status.id, env.entry.id);
   assert.equal(status.sessionId, registry.sessions[env.entry.id].sessionId);
 });
 
-test('同一回合两次挂起：send --wait 5 → approve → follow 再 5（新 requestId）→ approve → done（T2.6 第 3 条）', async (t) => {
+test('two pendings in one turn: send --wait 5 → approve → follow 5 again (new requestId) → approve → done (T2.6 item 3)', async (t) => {
   const env = await setupOps(t, {
     script: {
       turns: [
         {
-          // 真机 build 档观察（2026-09-08 检查点 2）：Write 之后又 git -C 跑 Bash，连挂两次
+          // observed on a real build-tier machine (2026-09-08 checkpoint 2): after Write a Bash git -C runs, hanging twice in a row
           permissions: [
             { toolName: 'Write', input: { file_path: 'hello.txt' }, reason: '写文件' },
             { toolName: 'Bash', input: { command: 'git -C /tmp status' }, reason: '跑命令' },
@@ -634,7 +636,7 @@ test('同一回合两次挂起：send --wait 5 → approve → follow 再 5（�
   assert.equal(second.status, 5, `stderr: ${second.stderr}`);
   const pending2 = JSON.parse(second.stdout);
   assert.equal(pending2.kind, 'permission');
-  assert.notEqual(pending2.requestId, requestId1); // 第二次挂起是新 requestId
+  assert.notEqual(pending2.requestId, requestId1); // the second pending carries a new requestId
 
   const approve2 = runBin(env.env, ['approve', env.entry.id, '--json']);
   assert.equal(approve2.status, 0, approve2.stderr);
@@ -642,8 +644,9 @@ test('同一回合两次挂起：send --wait 5 → approve → follow 再 5（�
   assert.equal(approve2Out.applied, true);
   assert.equal(approve2Out.requestId, pending2.requestId);
 
-  // 第二次放行后回合结算为 done。不等最终 follow：follow 只报「新」结果（PRD），而 runner
-  // 消费完应答后几毫秒内就写完 last.json 退出，串行起的 follow 只会撞 runner-gone
+  // after the second approval the turn settles as done. Do not wait on a final follow: follow only reports "new"
+  // results (PRD), and the runner writes last.json and exits within milliseconds of consuming the answer, so a
+  // follow started afterwards just hits runner-gone
   await waitFor(
     async () => {
       const last = JSON.parse(await readFile(path.join(env.runsDir, 'last.json'), 'utf8').catch(() => '{}'));
@@ -651,26 +654,26 @@ test('同一回合两次挂起：send --wait 5 → approve → follow 再 5（�
     },
     { timeoutMs: 15000 },
   );
-  // mock 记录里两次审批请求都得到了 allow 应答
+  // both approval requests in the mock record received an allow answer
   const allows = readRecord(env.recordPath).filter((m) => m.id !== undefined && m.method === undefined && m.result?.decision === 'allow');
   assert.equal(allows.length, 2);
 });
 
 // ---------- T2.6b ----------
 
-test('挂起卡住回归：回合超时结算后 pending.json 清掉、status 为 exited（T2.6b 第 3 条）', async (t) => {
+test('stuck-pending regression: once the turn settles by timeout pending.json is cleared and status is exited (T2.6b item 3)', async (t) => {
   const env = await setupOps(t, {
     script: { turns: [{ permission: { toolName: 'Write', input: { file_path: 'x' }, reason: '副作用' } }] },
   });
-  // send --wait 撞上挂起立刻退 5；队列项里的 --timeout 2 让 runner 在 2 秒后把回合结算成 timeout
+  // send --wait hits the pending and exits 5 at once; the queue item's --timeout 2 makes the runner settle the turn as timeout after 2 seconds
   const run = runBin(env.env, ['send', env.entry.id, '挂着超时的活', '--timeout', '2', '--wait', '--json']);
   assert.equal(run.status, 5, `stderr: ${run.stderr}`);
   assert.equal(JSON.parse(run.stdout).kind, 'permission');
   trackRunnerPids(env.runsDir);
-  // 回合结束后挂起必须被清掉：残留会让观察点永远让路、status 谎报 pending、send --wait 立刻 5
+  // once the turn ends the pending must be cleared: a leftover keeps the watcher stepping aside forever, status lying about pending, and send --wait exiting 5 at once
   await waitFor(
     async () => (existsSync(path.join(env.runsDir, 'lock')) ? undefined : true),
-    { timeoutMs: 20000 }, // 2 秒超时 + session 层 5 秒停止宽限
+    { timeoutMs: 20000 }, // 2-second timeout + the session layer's 5-second stop grace
   );
   assert.equal(existsSync(path.join(env.runsDir, 'pending.json')), false);
   const out = JSON.parse(runBin(env.env, ['status', env.entry.id, '--json']).stdout);
@@ -679,34 +682,37 @@ test('挂起卡住回归：回合超时结算后 pending.json 清掉、status �
   assert.equal(last.outcome, 'timeout');
 });
 
-test('cancel 在挂起出现前被回合内观察点抢走 → 挂起轮询凭 cancelSeen 仍替人 decline（T2.6b 第 4 条真断言）', async (t) => {
+test('cancel lands before the pending appears and is taken by the in-turn watcher → the pending poll still declines on the user\'s behalf via cancelSeen (T2.6b item 4, real assertion)', async (t) => {
   const env = await setupOps(t, {
     script: {
-      // stopIgnored：runner 的 stop 请求照常发出，但 mock 不叫停回合——这条用例考的是
-      // 「cancel 文件先被回合内观察点消费、提问随后才挂起、挂起轮询凭 cancelSeen 替人 decline」
-      // 的竞态；没有它回合当场被叫停，提问永远发不出来（真机里叫停与提问赛跑，这一步的提问已经在路上）
+      // stopIgnored: the runner's stop request goes out as usual but the mock does not stop the turn — this case
+      // exercises the race where "the cancel file is consumed by the in-turn watcher first, the question hangs later,
+      // and the pending poll declines on the user's behalf via cancelSeen"; without it the turn is stopped on the
+      // spot and the question never goes out (on a real machine the stop races the question, and at this point the
+      // question is already in flight)
       stopIgnored: true,
       turns: [
         {
-          // 先拖 1.5 秒再发提问：给 cancel 文件留出「被回合内观察点先消费」的时间窗
+          // stall 1.5 seconds before asking: leaves a window for the cancel file to be consumed by the in-turn watcher first
           events: [{ type: 'model.streaming', payload: { kind: 'text_delta', delta: '想' }, delayMs: 1500 }],
           question: { questions: [{ question: '继续吗？', options: [{ value: 'yes', label: '继续' }, { value: 'no', label: '停' }] }] },
         },
       ],
     },
   });
-  // 这条用例要 runner 在挂起出现后还活着：单独把宽限放宽到 4 秒，别让宽限断开抢在提问之前
+  // this case needs the runner alive after the pending appears: widen the grace to 4 seconds just here, so the grace
+  // disconnect does not beat the question
   const queued = runBin({ ...env.env, ZCODE_EXECUTOR_CANCEL_GRACE_MS: '4000' }, ['send', env.entry.id, '要取消的提问']);
   assert.equal(queued.status, 0, queued.stderr);
   await waitFor(async () => (existsSync(path.join(env.runsDir, 'lock')) ? true : undefined));
   trackRunnerPids(env.runsDir);
   await waitFor(async () => (readEvents(env.runsDir).some((e) => e.type === 'executor.send') ? true : undefined));
-  const cancel = runBin(env.env, ['cancel', env.entry.id]); // 落在提问挂起出现之前
+  const cancel = runBin(env.env, ['cancel', env.entry.id]); // lands before the question pending appears
   assert.equal(cancel.status, 0, cancel.stderr);
   assert.equal(existsSync(path.join(env.runsDir, 'pending.json')), false);
-  // 回合内观察点 500ms 一轮会先吃掉 cancel 文件并置 cancelSeen；随后提问挂起出现，
-  // 挂起轮询必须凭 cancelSeen 替人 decline——没有这条通路 mock 就收不到拒答（删掉挂起
-  // 让路那行、旧代码下此用例必红）
+  // the in-turn watcher's 500ms loop eats the cancel file first and sets cancelSeen; when the question pending then
+  // appears, the pending poll must decline on the user's behalf via cancelSeen — without this path the mock never
+  // receives the refusal (delete the pending step-aside line and this case goes red on the old code)
   await waitFor(
     async () => {
       const answers = readRecord(env.recordPath).filter((m) => m.id !== undefined && m.method === undefined);
@@ -718,9 +724,9 @@ test('cancel 在挂起出现前被回合内观察点抢走 → 挂起轮询凭 c
     .filter((m) => m.id !== undefined && m.method === undefined)
     .find((m) => m.result?.action === 'decline');
   assert.equal(decline.result.reason, 'task cancelled');
-  // 事件也带 decline 标记（T2.6b 第 2 条）
+  // the event carries the decline marker too (T2.6b item 2)
   const denyEvent = readEvents(env.runsDir).find((e) => e.type === 'executor.deny' && e.decline === true);
-  assert.ok(denyEvent, 'events 里要有带 decline:true 的 executor.deny');
+  assert.ok(denyEvent, 'events must contain an executor.deny with decline:true');
   assert.equal(denyEvent.reason, 'task cancelled');
   await waitFor(
     async () => (existsSync(path.join(env.runsDir, 'lock')) ? undefined : true),
@@ -730,12 +736,12 @@ test('cancel 在挂起出现前被回合内观察点抢走 → 挂起轮询凭 c
 
 // ---------- T2.8 ----------
 
-test('结束摘要：闸门计数与文件/Bash 统计进人读输出（T2.8 第 1 条）', async (t) => {
+test('closing summary: gate counts and file/Bash stats go into the human output (T2.8 item 1)', async (t) => {
   const env = await setupOps(t, {
     script: {
       turns: [
         {
-          // 应答后留 1.5 秒时间窗：等挂起被消费后再起 follow，它能赶上本回合的 last（T2.8）
+          // leave a 1.5-second window after the answer: start follow once the pending is consumed and it catches this turn's last (T2.8)
           permission: { toolName: 'Write', input: { file_path: 'x' }, reason: '副作用' },
           completeDelayMs: 1500,
         },
@@ -745,8 +751,9 @@ test('结束摘要：闸门计数与文件/Bash 统计进人读输出（T2.8 第
   runBin(env.env, ['send', env.entry.id, '带闸门的活']);
   await waitFor(async () => (existsSync(path.join(env.runsDir, 'pending.json')) ? true : undefined));
   trackRunnerPids(env.runsDir);
-  // 挂起期间补本回合的合成事件：runner 的闸门已真实写了一条 review-disabled ask，
-  // 再补红线挂起、快筛放行、慢判放行、慢判转人工，以及带 toolCallId/input 的工具事件
+  // while the pending is up, append this turn's synthetic events: the runner's gate already wrote a real
+  // review-disabled ask; add a hard-rule suspension, a fast-review allow, a slow-review allow, a slow-review
+  // escalation to a human, and tool events carrying toolCallId/input
   const lines = [
     { type: 'executor.gate', stage: 'hard', decision: 'ask', ruleId: 'r1', reason: '越界' },
     { type: 'executor.gate', stage: 'review-fast', decision: 'allow', reason: '快筛过' },
@@ -764,7 +771,7 @@ test('结束摘要：闸门计数与文件/Bash 统计进人读输出（T2.8 第
     { type: 'tool.updated', payload: { kind: 'batch' } },
   ];
   await appendFile(path.join(env.runsDir, 'events.jsonl'), lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
-  // 轮询 300ms 才看 answer.json。CI 上 pending 可能还没落盘，不能假设它已经在。
+  // the pending poll only looks at answer.json every 300ms. On CI the pending may not be on disk yet; never assume it is.
   const pending = JSON.parse(await waitFor(async () => {
     try {
       return await readFile(path.join(env.runsDir, 'pending.json'), 'utf8');
@@ -773,17 +780,17 @@ test('结束摘要：闸门计数与文件/Bash 统计进人读输出（T2.8 第
     }
   }));
   await writeFile(path.join(env.runsDir, 'answer.json'), JSON.stringify({ requestId: pending.requestId, decision: 'allow' }));
-  // 等挂起被消费（pending 消失）再起 follow：有 completeDelayMs 的时间窗，赶得上本回合的 last
+  // wait for the pending to be consumed (pending disappears) before starting follow: with the completeDelayMs window it catches this turn's last
   await waitFor(async () => (existsSync(path.join(env.runsDir, 'pending.json')) ? undefined : true));
   const follow = runBin(env.env, ['follow', env.entry.id]);
   assert.equal(follow.status, 0, `stderr: ${follow.stderr}`);
-  // allow = 快筛 1 + 慢判 1；ask = 真实 review-disabled 1 + 红线 1 + 慢判 1
+  // allow = fast review 1 + slow review 1; ask = the real review-disabled 1 + the hard rule 1 + slow review 1
   assert.match(follow.stdout, /gate: allowed 2 \(hard-rule suspensions 1, fast review 1, slow review 2, escalated to human 3\)/);
-  // a.ts 由 Write/Edit 共用去重、b.ts 来自 inputOmitted 的兜底；Bash t4 两次是同一次调用
+  // a.ts is deduplicated across the shared Write/Edit call and b.ts comes from the inputOmitted fallback; Bash t4's two rows are one call
   assert.match(follow.stdout, /changes: a\.ts, b\.ts; 2 Bash call\(s\)/);
 });
 
-test('结束摘要 --json：文件去重且最多 10 个（T2.8 第 1 条）', async (t) => {
+test('closing summary --json: files deduplicated and capped at 10 (T2.8 item 1)', async (t) => {
   const env = await setupOps(t, {
     script: { turns: [{ events: [{ type: 'model.streaming', payload: { kind: 'text_delta', delta: 'x' }, delayMs: 800 }] }] },
   });
@@ -800,14 +807,14 @@ test('结束摘要 --json：文件去重且最多 10 个（T2.8 第 1 条）', a
   assert.equal(follow.status, 0, `stderr: ${follow.stderr}`);
   const out = JSON.parse(follow.stdout);
   assert.equal(out.outcome, 'done');
-  assert.equal(out.summary.files.length, 10); // 上限 10 个
+  assert.equal(out.summary.files.length, 10); // capped at 10
   assert.deepEqual(out.summary.files.slice(0, 4), ['f0.ts', 'f1.ts', 'f2.ts', 'f3.ts']);
-  assert.ok(out.summary.files.every((f, i, a) => a.indexOf(f) === i)); // 去重
+  assert.ok(out.summary.files.every((f, i, a) => a.indexOf(f) === i)); // deduplicated
   assert.equal(out.summary.bashCount, 0);
-  assert.deepEqual(out.summary.gate, { allow: 0, ask: 0, hard: 0, fast: 0, slow: 0 }); // 没进闸门全是 0
+  assert.deepEqual(out.summary.gate, { allow: 0, ask: 0, hard: 0, fast: 0, slow: 0 }); // the gate was never hit, so all zeros
 });
 
-test('结束摘要：inputOmitted 用 permission.requested 的 input 兜底（T2.8 第 1 条）', async (t) => {
+test('closing summary: inputOmitted falls back to the input of permission.requested (T2.8 item 1)', async (t) => {
   const env = await setupOps(t, {
     script: { turns: [{ events: [{ type: 'model.streaming', payload: { kind: 'text_delta', delta: 'x' }, delayMs: 800 }] }] },
   });
@@ -815,8 +822,8 @@ test('结束摘要：inputOmitted 用 permission.requested 的 input 兜底（T2
   await waitFor(async () => (readEvents(env.runsDir).some((e) => e.type === 'executor.send') ? true : undefined));
   trackRunnerPids(env.runsDir);
   const lines = [
-    // permission.requested 在 tool.updated 之后才到（verified.md「事件流」），兜底必须第二遍回填
-    // 真机 3.14.1：Read 也省略 input 但没有审批事件，不能让它借走 Write 的兜底（2026-09-22 冒烟发现）
+    // permission.requested arrives after tool.updated (verified.md "event stream"), so the fallback must backfill on a second pass
+    // real machine 3.14.1: Read also omits input but has no approval event; it must not borrow Write's fallback (found in the 2026-09-22 smoke run)
     { type: 'tool.updated', payload: { toolCallId: 't0', toolName: 'Read', kind: 'scheduled', inputOmitted: true } },
     { type: 'tool.updated', payload: { toolCallId: 't1', toolName: 'Write', kind: 'scheduled', inputOmitted: true } },
     { type: 'permission.requested', payload: { toolName: 'Write', input: { file_path: 'docs/fallback.md' } } },
@@ -826,11 +833,11 @@ test('结束摘要：inputOmitted 用 permission.requested 的 input 兜底（T2
   const follow = runBin(env.env, ['follow', env.entry.id, '--json']);
   assert.equal(follow.status, 0, `stderr: ${follow.stderr}`);
   const out = JSON.parse(follow.stdout);
-  assert.deepEqual(out.summary.files, ['fallback.md']); // 兜底拿到了真路径
-  assert.equal(out.summary.bashCount, 1); // Bash 省略 input 也照样计数
+  assert.deepEqual(out.summary.files, ['fallback.md']); // the fallback recovered the real path
+  assert.equal(out.summary.bashCount, 1); // Bash still counts even with its input omitted
 });
 
-test('status 最近工具：batch/result 跳过、toolCallId 反查、路径显示 basename（T2.8 第 2 条）', async (t) => {
+test('status recent tools: batch/result skipped, toolCallId reverse lookup, paths shown as basename (T2.8 item 2)', async (t) => {
   const env = await setupOps(t, {
     script: {
       turns: [
@@ -851,17 +858,17 @@ test('status 最近工具：batch/result 跳过、toolCallId 反查、路径显�
   assert.deepEqual(out.tools, [
     { toolName: 'Write', kind: 'scheduled', file: 'x.md', summary: 'docs/deep/x.md' },
     { toolName: 'Write', kind: 'started', file: 'x.md', summary: 'docs/deep/x.md' },
-    { toolName: 'Write', kind: 'result', file: 'x.md', summary: 'docs/deep/x.md' }, // result 行没有 toolName，靠 toolCallId 反查
-    { toolName: 'Bash', kind: 'scheduled', file: null, summary: 'ls' }, // batch 行没有 toolCallId，直接跳过
+    { toolName: 'Write', kind: 'result', file: 'x.md', summary: 'docs/deep/x.md' }, // the result row has no toolName; it is recovered via toolCallId
+    { toolName: 'Bash', kind: 'scheduled', file: null, summary: 'ls' }, // the batch row has no toolCallId and is skipped outright
   ]);
   const human = runBin(env.env, ['status', env.entry.id]);
-  // 人读的最近工具按调用去重（SPEC-watch-pane B）：Write 三行是同一次调用，摘要给相对路径
+  // the human-readable recent tools are deduplicated per call (SPEC-watch-pane B): Write's three rows are one call, and the summary gives the relative path
   assert.match(human.stdout, /recent tools: Write\(docs\/deep\/x\.md\), Bash\(ls\)/);
 });
 
-test('status 最近工具：3.12+ 形状参数在 model.streaming 的 tool_call 里，file 与 summary 有值', async (t) => {
-  // 真机的 file_path 是绝对路径，剧本在 mock 启动前就得定死，所以仓库先建好：
-  // realpath 与登记簿 cwd 同一写法（resolveWhitelist 会 realpath），两边字符串一致
+test('status recent tools: on 3.12+ the shape params sit in model.streaming\'s tool_call, and file and summary have values', async (t) => {
+  // on a real machine file_path is absolute and the script must be fixed before the mock starts, so build the repo first:
+  // the realpath and the registry cwd use the same spelling (resolveWhitelist realpaths), so both strings match
   const workParent = await mkdtemp(path.join(os.tmpdir(), 'zcode-ops-work-'));
   dirs.push(workParent);
   const repo = path.join(workParent, 'repo');
@@ -873,8 +880,8 @@ test('status 最近工具：3.12+ 形状参数在 model.streaming 的 tool_call 
     script: {
       turns: [
         {
-          // verified.md 2026-10-02（App 3.14.1）：scheduled 行 inputOmitted:true 不带 input，
-          // 参数只在同 toolCallId 的 model.streaming tool_call 里；真机 file_path 是绝对路径
+          // verified.md 2026-10-02 (App 3.14.1): a scheduled row with inputOmitted:true carries no input;
+          // the params live only in the model.streaming tool_call with the same toolCallId; a real machine's file_path is absolute
           events: [
             { type: 'tool.updated', payload: { toolCallId: 't1', toolName: 'Write', kind: 'scheduled', inputOmitted: true, inputRef: 'model_stream' } },
             { type: 'model.streaming', payload: { assistantMessageId: 'msg_1', kind: 'tool_call', toolCallId: 't1', toolName: 'Write', input: { file_path: `${repoReal}/docs/deep/x.md` } } },
@@ -886,7 +893,7 @@ test('status 最近工具：3.12+ 形状参数在 model.streaming 的 tool_call 
       ],
     },
   });
-  assert.equal(env.entry.cwd, repoReal); // 剧本里的绝对路径与登记簿 cwd 同源，summary 的相对路径才可信
+  assert.equal(env.entry.cwd, repoReal); // the script's absolute path and the registry cwd share a source, so the summary's relative path is trustworthy
   runBin(env.env, ['send', env.entry.id, '3.12 形状的活', '--wait']);
   const out = JSON.parse(runBin(env.env, ['status', env.entry.id, '--tools', '5', '--json']).stdout);
   assert.deepEqual(out.tools, [
@@ -898,7 +905,7 @@ test('status 最近工具：3.12+ 形状参数在 model.streaming 的 tool_call 
   assert.match(human.stdout, /recent tools: Write\(docs\/deep\/x\.md\)/);
 });
 
-test('list：pending 行末尾带「挂起: 工具名」（T2.8 第 3 条）', async (t) => {
+test('list: pending rows end with "pending: <tool name>" (T2.8 item 3)', async (t) => {
   const env = await setupOps(t, {
     script: { turns: [{ permission: { toolName: 'Write', input: { file_path: 'x' }, reason: '副作用' } }] },
   });
@@ -908,7 +915,7 @@ test('list：pending 行末尾带「挂起: 工具名」（T2.8 第 3 条）', a
   const human = runBin(env.env, ['list']);
   assert.match(human.stdout, /\[pending\] .* pending: Write$/m);
   const listed = runBin(env.env, ['list', '--json']);
-  assert.equal(JSON.parse(listed.stdout).sessions[0].phase, 'pending'); // --json 字段不动
+  assert.equal(JSON.parse(listed.stdout).sessions[0].phase, 'pending'); // the --json fields are untouched
   const pending = JSON.parse(await readFile(path.join(env.runsDir, 'pending.json'), 'utf8'));
   await writeFile(path.join(env.runsDir, 'answer.json'), JSON.stringify({ requestId: pending.requestId, decision: 'allow' }));
   await waitFor(
@@ -917,16 +924,16 @@ test('list：pending 行末尾带「挂起: 工具名」（T2.8 第 3 条）', a
   );
 });
 
-test('挂起人读输出带规则原文（T2.9 第 6 条）', async (t) => {
+test('the pending human output carries the rule text (T2.9 item 6)', async (t) => {
   const env = await setupOps(t, {
     script: { turns: [{ permission: { toolName: 'Write', input: { file_path: '/tmp/outside.txt' }, reason: '越界写' } }] },
   });
-  // file_path 指在执行副本（repo）之外：红线命中，pending.json 带 ruleId
+  // file_path points outside the execution copy (the repo): the hard rule hits, pending.json carries the ruleId
   const run = runBin(env.env, ['send', env.entry.id, '越界的活', '--wait']);
   assert.equal(run.status, 5, run.stderr);
   assert.match(run.stdout, /pending approval: Write/);
-  assert.match(run.stdout, /rule outside-worktree: /); // 规则原文被带出来
-  assert.match(run.stdout, /一律转人工/);
+  assert.match(run.stdout, /rule outside-worktree: /); // the rule text is carried through
+  assert.match(run.stdout, /always escalated to a human/);
   trackRunnerPids(env.runsDir);
   const pending = JSON.parse(await readFile(path.join(env.runsDir, 'pending.json'), 'utf8'));
   assert.equal(pending.ruleId, 'outside-worktree');
