@@ -1,4 +1,5 @@
-// test/runs-dir.test.mjs —— ensureRunsDir 收紧目录的用例（审计 D5 + 评审意见：收不紧不拦投递，但要说一声）。
+// test/runs-dir.test.mjs — cases for ensureRunsDir tightening the directory (audit D5 + review feedback: a directory
+// that cannot be tightened does not block deliveries, but it must be announced).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm, stat } from 'node:fs/promises';
@@ -11,7 +12,7 @@ test.after(async () => {
   for (const d of dirs) await rm(d, { recursive: true, force: true });
 });
 
-test('ensureRunsDir：收紧成功时 runs/ 与会话目录都是 0700，不出警告', async () => {
+test('ensureRunsDir: when tightening succeeds, runs/ and the session directory are both 0700 with no warning', async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'zcx-runsdir-'));
   dirs.push(home);
   const warnings = [];
@@ -24,7 +25,7 @@ test('ensureRunsDir：收紧成功时 runs/ 与会话目录都是 0700，不出�
   assert.deepEqual(warnings, []);
 });
 
-test('ensureRunsDir：chmod 失败不抛、照常返回目录，但每个收不紧的目录记一行警告（不静默）', async () => {
+test('ensureRunsDir: a chmod failure does not throw and still returns the directory, but records one warning per untightened directory (not silently)', async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'zcx-runsdir-'));
   dirs.push(home);
   const warnings = [];
