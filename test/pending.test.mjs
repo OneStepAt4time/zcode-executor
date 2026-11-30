@@ -186,7 +186,7 @@ test('permission 挂起全链路：pending 形状、answer(allow)、回合 done�
     const pending = await waitFor(() => gate.current());
     assert.equal(pending.kind, 'permission');
     assert.equal(pending.stage, 'pending');
-    assert.equal(pending.why, '等人');
+    assert.equal(pending.why, 'waiting for a human');
     assert.equal(pending.reason, '列目录'); // T1.2b 第 9 条：reason 字段
     assert.match(pending.at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/); // 带 Z 的 UTC
     assert.equal(pending.toolName, 'Bash');
