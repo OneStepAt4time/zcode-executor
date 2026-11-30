@@ -1,5 +1,6 @@
-// lib/offpeak.mjs 的行为测试：闲时服务器客户端对 test/mock-offpeak.mjs 的四个接口、错误分类与凭据不外泄。
-// 只连本机 mock，不碰真网络、不读真实 ~/.zcode（RULES §9）。
+// Behavior tests for lib/offpeak.mjs: the off-peak server client's four endpoints against
+// test/mock-offpeak.mjs, the error classification, and that credentials never leak.
+// Only the local mock is contacted; the real network is never touched and the real ~/.zcode is never read (RULES §9).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createOffPeakClient } from '../lib/offpeak.mjs';
@@ -21,29 +22,29 @@ async function mock(options = {}) {
   return m;
 }
 
-/** 断言抛的是 ExecutorError，并且 message 与 details 里查不到 JWT 和 key；返回 err 供后续断言。 */
+/** Asserts the rejection is an ExecutorError and that neither the JWT nor the key appears in the message or details; returns err for further assertions. */
 async function rejection(promise) {
   let caught;
   await assert.rejects(promise, (err) => {
     caught = err;
     return true;
   });
-  assert.ok(caught instanceof ExecutorError, `应是 ExecutorError，实际 ${caught?.name}`);
+  assert.ok(caught instanceof ExecutorError, `should be an ExecutorError, got ${caught?.name}`);
   const text = `${caught.message}\n${JSON.stringify(caught.details)}`;
-  assert.equal(text.includes(JWT), false, '错误里出现了 JWT');
-  assert.equal(text.includes(PLAN_KEY), false, '错误里出现了 plan key');
+  assert.equal(text.includes(JWT), false, 'the JWT appeared in the error');
+  assert.equal(text.includes(PLAN_KEY), false, 'the plan key appeared in the error');
   return caught;
 }
 
-// ---------- 正常形状 ----------
+// ---------- Normal shapes ----------
 
-test('闲时客户端：查资格返回 canTakeNumber', async () => {
+test('off-peak client: the eligibility check returns canTakeNumber', async () => {
   const m = await mock();
   const client = createOffPeakClient({ origin: m.origin, auth: AUTH });
   assert.deepEqual(await client.availability(), { canTakeNumber: true });
 });
 
-test('闲时客户端：额度用完时查资格带 nextTakeAt', async () => {
+test('off-peak client: when the quota is used up, the eligibility check carries nextTakeAt', async () => {
   const m = await mock({ quotaExhaustedCount: 1 });
   const client = createOffPeakClient({ origin: m.origin, auth: AUTH });
   const out = await client.availability();
@@ -51,7 +52,7 @@ test('闲时客户端：额度用完时查资格带 nextTakeAt', async () => {
   assert.equal(typeof out.nextTakeAt, 'number');
 });
 
-test('闲时客户端：取号返回号、状态、排位与轮询间隔（毫秒）', async () => {
+test('off-peak client: take returns the ticket, state, position and polling interval (ms)', async () => {
   const m = await mock({ readyDelayMs: 60000, nextPollS: 90 });
   const client = createOffPeakClient({ origin: m.origin, auth: AUTH });
   const out = await client.take('offpeak-task-1');
@@ -59,7 +60,7 @@ test('闲时客户端：取号返回号、状态、排位与轮询间隔（毫�
   assert.deepEqual(m.requests.at(-1).body, { task_id: 'offpeak-task-1' });
 });
 
-test('闲时客户端：取号时服务器没给 next_poll_after，轮询间隔按 60 秒', async () => {
+test('off-peak client: when the server gives no next_poll_after on take, the polling interval is 60 seconds', async () => {
   const m = await mock({
     failRoute: { take: { status: 200, body: { code: 0, msg: 'success', data: { ticket_id: 't-1', state: 'queued', position: 3 } } } },
   });
@@ -68,7 +69,7 @@ test('闲时客户端：取号时服务器没给 next_poll_after，轮询间隔�
   assert.equal(out.nextPollMs, 60000);
 });
 
-test('闲时客户端：查排位返回每个号的状态，就绪的带 readyDeadline，未知号是 not_found', async () => {
+test('off-peak client: the status check returns the state of each ticket, with readyDeadline for ready ones and not_found for unknown tickets', async () => {
   const m = await mock({ readyDelayMs: 0, nextPollS: 5 });
   const client = createOffPeakClient({ origin: m.origin, auth: AUTH });
   const { ticketId } = await client.take('offpeak-task-2');
@@ -82,7 +83,7 @@ test('闲时客户端：查排位返回每个号的状态，就绪的带 readyDe
   assert.deepEqual(out.tickets[1], { ticketId: '1000000000000000000', state: 'not_found', position: null });
 });
 
-test('闲时客户端：开跑后的号带 activeDeadline', async () => {
+test('off-peak client: an activated ticket carries activeDeadline', async () => {
   const m = await mock({ readyDelayMs: 0 });
   const client = createOffPeakClient({ origin: m.origin, auth: AUTH });
   const { ticketId } = await client.take('offpeak-task-3');
@@ -92,7 +93,7 @@ test('闲时客户端：开跑后的号带 activeDeadline', async () => {
   assert.equal(typeof out.tickets[0].activeDeadline, 'number');
 });
 
-test('闲时客户端：查排位一次最多 100 个号，正好 100 个照发', async () => {
+test('off-peak client: the status check accepts at most 100 tickets, and exactly 100 go out as they are', async () => {
   const m = await mock();
   const client = createOffPeakClient({ origin: m.origin, auth: AUTH });
   const ids = Array.from({ length: 100 }, (_, i) => String(i));
@@ -101,7 +102,7 @@ test('闲时客户端：查排位一次最多 100 个号，正好 100 个照发'
   assert.equal(out.tickets.length, 100);
 });
 
-test('闲时客户端：查排位超过 100 个号是用法错，不截断也不发请求', async () => {
+test('off-peak client: more than 100 tickets in a status check is a usage error; nothing is truncated and no request is sent', async () => {
   const m = await mock();
   const client = createOffPeakClient({ origin: m.origin, auth: AUTH });
   const ids = Array.from({ length: 101 }, (_, i) => String(i));
@@ -111,7 +112,7 @@ test('闲时客户端：查排位超过 100 个号是用法错，不截断也不
   assert.equal(m.requests.length, 0);
 });
 
-test('闲时客户端：服务器给的轮询间隔是 0 或负数时按 1 秒', async () => {
+test('off-peak client: a server polling interval of 0 or negative falls back to 1 second', async () => {
   for (const nextPoll of [0, -5]) {
     const m = await mock({
       failRoute: { take: { status: 200, body: { code: 0, msg: 'success', data: { ticket_id: 't-1', state: 'queued', next_poll_after: nextPoll } } } },
@@ -121,7 +122,7 @@ test('闲时客户端：服务器给的轮询间隔是 0 或负数时按 1 秒',
   }
 });
 
-test('闲时客户端：origin 只接受 https 或本机回环的 http，否则退出码 1 且不发请求', () => {
+test('off-peak client: origin accepts only https or http on the local loopback, otherwise exit code 1 and no request', () => {
   for (const origin of ['http://127.0.0.1:1234', 'http://localhost:8080', 'http://[::1]:9000', 'https://zcode.z.ai', 'https://example.test']) {
     assert.doesNotThrow(() => createOffPeakClient({ origin, auth: AUTH }), origin);
   }
@@ -129,7 +130,7 @@ test('闲时客户端：origin 只接受 https 或本机回环的 http，否则�
     assert.throws(() => createOffPeakClient({ origin, auth: AUTH }), (err) => {
       assert.ok(err instanceof ExecutorError, origin);
       assert.equal(err.exitCode, 1, origin);
-      assert.match(err.message, /https|本机/, origin);
+      assert.match(err.message, /https|loopback/, origin);
       return true;
     }, origin);
   }
@@ -139,7 +140,7 @@ test('闲时客户端：origin 只接受 https 或本机回环的 http，否则�
   );
 });
 
-test('闲时客户端：结算返回 settled 与结算时间；票号按 URL 编码', async () => {
+test('off-peak client: settle returns settled and the settle time; the ticket id is URL-encoded', async () => {
   const m = await mock();
   const client = createOffPeakClient({ origin: m.origin, auth: AUTH });
   const { ticketId } = await client.take('offpeak-task-4');
@@ -150,7 +151,7 @@ test('闲时客户端：结算返回 settled 与结算时间；票号按 URL 编
   assert.equal(m.requests.at(-1).path, '/api/v1/off-peak/ticket/a%2Fb/settle');
 });
 
-test('闲时客户端：同一任务再取号，旧号作废', async () => {
+test('off-peak client: taking a ticket for the same task again invalidates the old ticket', async () => {
   const m = await mock({ readyDelayMs: 60000 });
   const client = createOffPeakClient({ origin: m.origin, auth: AUTH });
   const first = await client.take('offpeak-task-5');
@@ -159,7 +160,7 @@ test('闲时客户端：同一任务再取号，旧号作废', async () => {
   assert.deepEqual(out.tickets.map((t) => t.state), ['expired', 'queued']);
 });
 
-test('闲时客户端：每个请求都带 Bearer JWT 与 Coding Plan key，有 body 的带 content-type', async () => {
+test('off-peak client: every request carries the Bearer JWT and the Coding Plan key, and ones with a body carry content-type', async () => {
   const m = await mock();
   const client = createOffPeakClient({ origin: m.origin, auth: AUTH });
   await client.availability();
@@ -167,20 +168,20 @@ test('闲时客户端：每个请求都带 Bearer JWT 与 Coding Plan key，有 
   await client.status([ticketId]);
   await client.settle(ticketId);
   assert.equal(m.requests.length, 4);
-  assert.ok(m.requests.every((r) => r.authOk), '有请求没带对鉴权头');
+  assert.ok(m.requests.every((r) => r.authOk), 'some request did not carry the right auth headers');
   assert.deepEqual(m.requests.map((r) => r.hasContentType), [false, true, true, false]);
 });
 
-test('闲时客户端：origin 缺省时取 ZCODE_EXECUTOR_OFFPEAK_ORIGIN', async () => {
+test('off-peak client: with no origin given, ZCODE_EXECUTOR_OFFPEAK_ORIGIN is used', async () => {
   const m = await mock();
   const client = createOffPeakClient({ auth: AUTH, env: { ZCODE_EXECUTOR_OFFPEAK_ORIGIN: m.origin } });
   assert.deepEqual(await client.availability(), { canTakeNumber: true });
   assert.equal(m.requests.length, 1);
 });
 
-// ---------- 错误分类 ----------
+// ---------- Error classification ----------
 
-test('闲时客户端：连不上服务器 → unavailable', async () => {
+test('off-peak client: the server cannot be reached → unavailable', async () => {
   const m = await mock();
   await m.close();
   const client = createOffPeakClient({ origin: m.origin, auth: AUTH });
@@ -190,7 +191,7 @@ test('闲时客户端：连不上服务器 → unavailable', async () => {
   assert.match(err.message, /take failed/);
 });
 
-test('闲时客户端：服务器超时不答 → unavailable', async () => {
+test('off-peak client: the server times out without answering → unavailable', async () => {
   const m = await mock({ failRoute: { status: { delayMs: 500 } } });
   const client = createOffPeakClient({ origin: m.origin, auth: AUTH, timeoutMs: 50 });
   const err = await rejection(client.status(['1']));
@@ -199,7 +200,7 @@ test('闲时客户端：服务器超时不答 → unavailable', async () => {
   assert.match(err.message, /timed out/);
 });
 
-test('闲时客户端：HTTP 5xx → unavailable，带 HTTP 状态与 logid', async () => {
+test('off-peak client: HTTP 5xx → unavailable, with the HTTP status and logid', async () => {
   const m = await mock({ failRoute: { settle: { status: 502, body: { code: 2001, msg: 'bad gateway', logid: 'log-502' } } } });
   const client = createOffPeakClient({ origin: m.origin, auth: AUTH });
   const err = await rejection(client.settle('t-1'));
@@ -209,7 +210,7 @@ test('闲时客户端：HTTP 5xx → unavailable，带 HTTP 状态与 logid', as
   assert.match(err.message, /settle failed/);
 });
 
-test('闲时客户端：业务码 3101 → not-applicable，说要 Coding Plan 订阅', async () => {
+test('off-peak client: business code 3101 → not-applicable, saying a Coding Plan subscription is required', async () => {
   const m = await mock({ eligible: false });
   const client = createOffPeakClient({ origin: m.origin, auth: AUTH });
   const err = await rejection(client.take('offpeak-task-x'));
@@ -218,7 +219,7 @@ test('闲时客户端：业务码 3101 → not-applicable，说要 Coding Plan �
   assert.match(err.message, /Coding Plan/);
 });
 
-test('闲时客户端：业务码 3103 → quota，带 nextTakeAt（毫秒时间戳）', async () => {
+test('off-peak client: business code 3103 → quota, with nextTakeAt (a millisecond timestamp)', async () => {
   const m = await mock({ quotaExhaustedCount: 1 });
   const client = createOffPeakClient({ origin: m.origin, auth: AUTH });
   const err = await rejection(client.take('offpeak-task-x'));
@@ -228,21 +229,21 @@ test('闲时客户端：业务码 3103 → quota，带 nextTakeAt（毫秒时间
   assert.ok(err.details.nextTakeAt > Date.now());
 });
 
-test('闲时客户端：3103 的 next_take_at 在顶层也认', async () => {
+test('off-peak client: a 3103 next_take_at at the top level is accepted too', async () => {
   const m = await mock({ failRoute: { take: { status: 429, body: { code: 3103, msg: 'limit', next_take_at: 1790000000000 } } } });
   const client = createOffPeakClient({ origin: m.origin, auth: AUTH });
   const err = await rejection(client.take('offpeak-task-x'));
   assert.equal(err.details.nextTakeAt, 1790000000000);
 });
 
-test('闲时客户端：3103 的 next_take_at 像秒级时间戳时换算成毫秒', async () => {
+test('off-peak client: a 3103 next_take_at that looks like a second-level timestamp is converted to milliseconds', async () => {
   const m = await mock({ failRoute: { take: { status: 429, body: { code: 3103, msg: 'limit', data: { next_take_at: 1790000000 } } } } });
   const client = createOffPeakClient({ origin: m.origin, auth: AUTH });
   const err = await rejection(client.take('offpeak-task-x'));
   assert.equal(err.details.nextTakeAt, 1790000000000);
 });
 
-test('闲时客户端：HTTP 429（不是 3103）→ unavailable，纯文本与别的业务码都一样', async () => {
+test('off-peak client: HTTP 429 (not 3103) → unavailable, the same as any other business code or plain text', async () => {
   for (const body of ['Too Many Requests', { code: 1302, msg: 'rate limited' }]) {
     const m = await mock({ failRoute: { take: { status: 429, body } } });
     const client = createOffPeakClient({ origin: m.origin, auth: AUTH });
@@ -252,7 +253,7 @@ test('闲时客户端：HTTP 429（不是 3103）→ unavailable，纯文本与�
   }
 });
 
-test('闲时客户端：服务器要求重定向时不跟随 → changed，另一端收不到任何请求', async () => {
+test('off-peak client: a server-requested redirect is not followed → changed, and the other end receives no request at all', async () => {
   const other = await mock();
   const m = await mock({
     failRoute: { availability: { status: 302, headers: { location: `${other.origin}/api/v1/off-peak/ticket/availability` }, body: '' } },
@@ -264,7 +265,7 @@ test('闲时客户端：服务器要求重定向时不跟随 → changed，另�
   assert.equal(other.requests.length, 0);
 });
 
-test('闲时客户端：服务器 msg 不是字符串时不进错误信息', async () => {
+test('off-peak client: a non-string server msg stays out of the error message', async () => {
   const m = await mock({ failRoute: { take: { status: 200, body: { code: 3999, msg: { detail: 'nested-detail' }, logid: 'log-obj' } } } });
   const client = createOffPeakClient({ origin: m.origin, auth: AUTH });
   const err = await rejection(client.take('offpeak-task-x'));
@@ -273,10 +274,11 @@ test('闲时客户端：服务器 msg 不是字符串时不进错误信息', asy
   assert.match(err.message, /log-obj/);
 });
 
-// ---------- 模拟服务器本身（后续 runner 测试依赖这些行为） ----------
+// ---------- The mock server itself (later runner tests depend on these behaviors) ----------
 
-test('模拟闲时服务器：就绪截止按取号时间算，到点没人查也算过期', async () => {
-  // 就绪在 20 毫秒、截止在 50 毫秒；100 毫秒后才第一次查，应已过期（而不是从「被查到就绪」那刻起算）
+test('mock off-peak server: the ready deadline is computed from the take time, expiring even when nobody checks by then', async () => {
+  // ready after 20 ms, deadline at 50 ms; the first status check happens after 100 ms, so it should
+  // already be expired (instead of counting from "ready when checked")
   const m = await mock({ readyDelayMs: 20, readyTtlMs: 30 });
   const client = createOffPeakClient({ origin: m.origin, auth: AUTH });
   const taken = await client.take('offpeak-task-ttl');
@@ -285,7 +287,7 @@ test('模拟闲时服务器：就绪截止按取号时间算，到点没人查�
   assert.equal(out.tickets[0].state, 'expired');
 });
 
-test('模拟闲时服务器：开跑超过 activeMs 算过期', async () => {
+test('mock off-peak server: running longer than activeMs counts as expired', async () => {
   const m = await mock({ readyDelayMs: 0, activeMs: 30 });
   const client = createOffPeakClient({ origin: m.origin, auth: AUTH });
   const { ticketId } = await client.take('offpeak-task-active');
@@ -294,7 +296,7 @@ test('模拟闲时服务器：开跑超过 activeMs 算过期', async () => {
   assert.equal((await client.status([ticketId])).tickets[0].state, 'expired');
 });
 
-test('模拟闲时服务器：failRoute 的 times 只让前 N 次失败，之后恢复', async () => {
+test('mock off-peak server: a failRoute times value fails only the first N attempts, then recovers', async () => {
   const m = await mock({ failRoute: { settle: { status: 500, times: 2 } } });
   const client = createOffPeakClient({ origin: m.origin, auth: AUTH });
   await rejection(client.settle('t-1'));
@@ -302,7 +304,7 @@ test('模拟闲时服务器：failRoute 的 times 只让前 N 次失败，之后
   assert.equal((await client.settle('t-1')).state, 'settled');
 });
 
-test('模拟闲时服务器：运行中可以设置与撤掉某条路由的失败行为', async () => {
+test('mock off-peak server: the failure behavior of a route can be set and cleared while running', async () => {
   const m = await mock();
   const client = createOffPeakClient({ origin: m.origin, auth: AUTH });
   await client.take('offpeak-task-7');
@@ -313,7 +315,7 @@ test('模拟闲时服务器：运行中可以设置与撤掉某条路由的失�
   assert.equal((await client.take('offpeak-task-7')).state, 'queued');
 });
 
-test('闲时客户端：JWT 失效（HTTP 401）→ not-applicable，提示在 ZCode App 里重新登录', async () => {
+test('off-peak client: an invalid JWT (HTTP 401) → not-applicable, telling the user to log in again in the ZCode App', async () => {
   const m = await mock();
   const client = createOffPeakClient({ origin: m.origin, auth: { jwt: 'another-stale-jwt-value', planKey: PLAN_KEY } });
   const err = await rejection(client.availability());
@@ -323,7 +325,7 @@ test('闲时客户端：JWT 失效（HTTP 401）→ not-applicable，提示在 Z
   assert.match(err.message, /availability check failed/);
 });
 
-test('闲时客户端：HTTP 404 → changed，提示跑 doctor --offpeak', async () => {
+test('off-peak client: HTTP 404 → changed, suggesting doctor --offpeak', async () => {
   const m = await mock({ failRoute: { availability: { status: 404 } } });
   const client = createOffPeakClient({ origin: m.origin, auth: AUTH });
   const err = await rejection(client.availability());
@@ -332,7 +334,7 @@ test('闲时客户端：HTTP 404 → changed，提示跑 doctor --offpeak', asyn
   assert.match(err.message, /zcode-executor doctor --offpeak/);
 });
 
-test('闲时客户端：没见过的业务码 → changed，带服务器原话、业务码与 logid', async () => {
+test('off-peak client: an unseen business code → changed, with the words from the server, the business code and the logid', async () => {
   const m = await mock({ failRoute: { take: { status: 200, body: { code: 3999, msg: 'something new', logid: 'log-3999' } } } });
   const client = createOffPeakClient({ origin: m.origin, auth: AUTH });
   const err = await rejection(client.take('offpeak-task-x'));
@@ -343,7 +345,7 @@ test('闲时客户端：没见过的业务码 → changed，带服务器原话�
   assert.match(err.message, /doctor --offpeak/);
 });
 
-test('闲时客户端：返回形状不对 → changed', async () => {
+test('off-peak client: a wrong response shape → changed', async () => {
   const cases = {
     availability: { code: 0, msg: 'success', data: { can_take_number: 'yes' } },
     take: { code: 0, msg: 'success', data: { ticket_id: 123, state: 'queued' } },
@@ -360,14 +362,14 @@ test('闲时客户端：返回形状不对 → changed', async () => {
   }
 });
 
-test('闲时客户端：返回不是 JSON → changed', async () => {
+test('off-peak client: a response that is not JSON → changed', async () => {
   const m = await mock({ failRoute: { availability: { status: 200, body: '<html>maintenance</html>' } } });
   const client = createOffPeakClient({ origin: m.origin, auth: AUTH });
   const err = await rejection(client.availability());
   assert.equal(err.details.kind, 'changed');
 });
 
-test('闲时客户端：服务器原话里带了凭据，错误里也查不到', async () => {
+test('off-peak client: even when the server echoes credentials in its own words, none can be found in the error', async () => {
   const m = await mock({
     failRoute: { take: { status: 200, body: { code: 3999, msg: `bad header Bearer ${JWT} key ${PLAN_KEY}`, logid: 'log-echo' } } },
   });
