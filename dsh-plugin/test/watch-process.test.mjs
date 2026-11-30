@@ -124,12 +124,12 @@ test('exit after synced: down with a reconnect note, restart after the short int
 });
 
 test('exit before synced: failed with the start-failure reason and the stderr tail, no retry', async (t) => {
-  const s = scenario(t, [{ line: { type: 'hello', repo: null } }, { stderr: '登记簿读不出来' }, { exitCode: 1 }]);
+  const s = scenario(t, [{ line: { type: 'hello', repo: null } }, { stderr: 'cannot read the ledger' }, { exitCode: 1 }]);
   const wp = makeWp(t);
   wp.start();
   await waitFor(() => wp.getSnapshot().link === 'failed');
   assert.match(wp.getSnapshot().message, /Failed to start watch/);
-  assert.match(wp.getSnapshot().message, /登记簿读不出来/);
+  assert.match(wp.getSnapshot().message, /cannot read the ledger/);
   await sleep(80);
   assert.equal(s.runs(), 1); // failed does not restart
 });
@@ -245,7 +245,7 @@ test('removed during the unsynced phase: deletes a session already seen from the
 test('non-JSON line: skipped, kept out of the stream, later lines unaffected', async (t) => {
   scenario(t, [
     { line: { type: 'hello', repo: null } },
-    { raw: '这不是 JSON 的一行输出' },
+    { raw: 'this line of output is not JSON' },
     { line: { type: 'session', session: { id: 'a', phase: 'running' } } },
     { line: { type: 'synced' } },
     { delayMs: 10000 },
@@ -262,6 +262,7 @@ test('non-JSON line: skipped, kept out of the stream, later lines unaffected', a
 });
 
 test('a Chinese line split mid-UTF-8-byte across two chunks: multi-byte characters survive the chunk boundary', async (t) => {
+  // CJK data (C): the line has to be multibyte so the split lands inside one of its characters
   // The split point falls inside the three bytes of 「中」: one byte arrives first, the remaining two after
   const splitAt = Buffer.byteLength('{"type":"session","session":{"id":"', 'utf8') + 1;
   scenario(t, [
