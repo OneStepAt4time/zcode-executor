@@ -9,7 +9,7 @@
 - `enc:v1:<iv>.<tag>.<ciphertext>` (three base64url segments): the candidate key order is `ZCODE_CREDENTIAL_SECRET` > `ZCODE_CREDENTIAL_SECRET_FILE` > `credential-secret` next to the credentials file > `fallback(platform:homedir:username)` (`ZCODE_CREDENTIAL_SECRET` and `ZCODE_CREDENTIAL_SECRET_FILE` are mutually exclusive — setting both is an error; both the untrimmed value and the trimmed one enter the candidate table).
 - `enc:v2:<source>:<key fingerprint>:<iv>.<tag>.<ciphertext>`: the source is `os` (a keychain 32-byte random number, fingerprint matched) or `env` (`sha256(managed secret)`); a fingerprint mismatch = the store is unusable, **no source switching** (matching the App's behavior).
 - `credential-source` pins the source file: only the content `os\n` counts as pinned to os; any other pinned value treats the whole store as unusable.
-- Other `enc:<unknown version>` prefixes are **not passed through as plaintext**; they raise "格式不认得" ("unrecognized format") outright (the root cause of the v0.6.2 plaintext leak).
+- Other `enc:<unknown version>` prefixes are **not passed through as plaintext**; they raise "Unrecognized encrypted credential format" outright (the root cause of the v0.6.2 plaintext leak).
 
 **Red lines**: the key file (`ZCODE_CREDENTIAL_SECRET_FILE`) has its permission bits unchecked (matching the App); temporary provider files must be `mkdtemp` + `0600` + `finally`-guaranteed deletion; JWTs/keys only ever live in memory.
 

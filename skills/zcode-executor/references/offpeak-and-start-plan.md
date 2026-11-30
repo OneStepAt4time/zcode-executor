@@ -5,7 +5,7 @@ The entry pointer is in the "Off-peak dispatch" section of SKILL.md; what follow
 ## Off-peak dispatch
 
 Off-peak dispatch runs turns on the free off-peak compute of a Coding Plan subscription and does not use plan quota; the cost is taking a ticket and queueing first — the start time is decided by the server and cannot be estimated.
-Acceptance, rework and suspensions work exactly like a normal dispatch. Older versions lack this feature: if `send` reports "不认识的参数 --offpeak" ("unrecognized argument --offpeak"), use a normal dispatch instead.
+Acceptance, rework and suspensions work exactly like a normal dispatch. Older versions lack this feature: if `send` reports "unknown flag --offpeak", use a normal dispatch instead.
 
 **When to use**: a dispatch defaults to normal; whether to go off-peak is the user's informed choice.
 
@@ -17,8 +17,8 @@ Acceptance, rework and suspensions work exactly like a normal dispatch. Older ve
 - Only send `--offpeak` after the user explicitly chose off-peak. Rework also defaults to a normal dispatch; off-peak is only offered as an option.
 - When the `quota` verdict is not "normal":
   - "not applicable" (not logged in, team edition): don't offer the off-peak option again in this conversation;
-  - the output says "接口变了" ("interface changed") (exit code 1): handle it per the "the off-peak interface may have changed" row in the table below;
-  - any other exit code 1 (the reason is on stderr, for example an old version that doesn't know the quota command) or "暂时不可用" ("temporarily unavailable"): tell the user that off-peak status cannot be checked right now, and dispatch normally as usual.
+  - the output says "API changed" (exit code 1): handle it per the "the off-peak interface may have changed" row in the table below;
+  - any other exit code 1 (the reason is on stderr, for example an old version that doesn't know the quota command) or "temporarily unavailable": tell the user that off-peak status cannot be checked right now, and dispatch normally as usual.
 - Later dispatches in the same conversation: don't run `quota` again and don't bring up off-peak; only run it again if the user asks about off-peak, or right before sending `--offpeak`.
 
 **How to use it**: off-peak dispatch requires the session to be idle (no runner, empty queue). For new tasks, open a separate session with its own execution copy and dispatch there;
@@ -28,7 +28,7 @@ for rework, the previous dispatch has already finished, so send `send <id> … -
 WT2=~/.zcode-executor/worktrees/<repo-name>-offpeak
 git -C <main-repo-absolute-path> worktree add "$WT2" -b task/T-xxx     # Put the task file inside $WT2
 zcode-executor new --cwd "$WT2" --title T-xxx-offpeak --tier fast --json
-zcode-executor send <id> "Execute tasks/T-xxx.md" --task "$WT2/tasks/T-xxx.md" --offpeak   # Returns right after the ticket: "已取号，排第 N 位" ("ticket taken, position N in the queue")
+zcode-executor send <id> "Execute tasks/T-xxx.md" --task "$WT2/tasks/T-xxx.md" --offpeak   # Returns right after the ticket: "send: took a ticket, queued in position N (off-peak dispatch <id>)"
 zcode-executor status <id>    # Queue position; running or finished
 ```
 
@@ -36,7 +36,7 @@ zcode-executor status <id>    # Queue position; running or finished
 - Free tickets: about 3 per day, reset at local midnight (measured 2026-09-28); one off-peak dispatch can use up to 3 tickets in the worst case. Don't take tickets repeatedly just to probe.
 - The turn's `--timeout` (default 3600 seconds) counts from the moment the turn starts running and includes suspension time: for off-peak turns that will wait for approval, give a more generous `--timeout`.
 - Expired or invalidated tickets are re-taken automatically by the runner, at most 3 tickets, and it ends with exit code 4 when they are used up. When it ends with exit code 4, run `status <id>` first:
-  if there is an "闲时：投递 … 没收尾" ("off-peak: dispatch … never wrapped up") line, use `--resume` (see below); if not, treat it as a normal turn failure — the changes stay in the execution copy.
+  if there is an "off-peak: dispatch … was left unclosed and the runner is gone" line, use `--resume` (see below); if not, treat it as a normal turn failure — the changes stay in the execution copy.
 - Suspensions: answer them as soon as you can (see the "Exit code 5" section of SKILL.md); off-peak turns can also require approvals. Once a ticket starts running it runs for at most 3 hours; whether a long suspension invalidates the ticket is unverified.
 - `--steer` only works once the turn has started running. `cancel` and re-dispatching while queueing takes a new ticket and re-queues, and uses up one free-ticket use; for small direction changes, wait for the turn to start and then `--steer`.
 
@@ -53,15 +53,15 @@ zcode-executor status <id>    # Queue position; running or finished
 | The off-peak interface may have changed | Run `zcode-executor doctor --offpeak`, relay the verdict to the user, and use a normal dispatch this time |
 | Dispatch … never wrapped up, the runner is gone | See "What to do when something goes wrong" below |
 
-**What to do when something goes wrong**: go by the "闲时：投递 … 没收尾，runner 已不在" ("off-peak: dispatch … never wrapped up, the runner is gone") line in `status`; a phase of `exited` by itself is just a normal finish, nothing to recover.
+**What to do when something goes wrong**: go by the "off-peak: dispatch … was left unclosed and the runner is gone" line in `status`; a phase of `exited` by itself is just a normal finish, nothing to recover.
 
 - That line is present (the turn exited or the runner is gone) → `zcode-executor send <id> --offpeak --resume`.
   It only restarts a runner to continue that dispatch; it does not take a new ticket and takes no body or `--task`.
 - You don't want it anymore → `zcode-executor cancel <id>`; the ticket is settled automatically at any stage.
-- If `status` shows "闲时：号 … 未结算" ("off-peak: ticket … unsettled") → tell the user the ticket numbers; the server failed to settle those tickets.
+- If `status` shows "off-peak: ticket(s) … not settled" → tell the user the ticket numbers; the server failed to settle those tickets.
 
 **Health check**: `zcode-executor doctor --offpeak` checks only the off-peak interface and costs no quota (it does touch the network, starting a fake-ticket turn).
-Only exit code 1, "接口变了" ("interface changed"), needs action: the reason is on stderr — tell the user the off-peak route is down for now and dispatch normally. "暂时不可用" ("temporarily unavailable") and "not applicable" exit 0; just relay that line to the user.
+Only exit code 1, "API changed", needs action: the reason is on stderr — tell the user the off-peak route is down for now and dispatch normally. "temporarily unavailable" and "not applicable" exit 0; just relay that line to the user.
 
 If the user wants a periodic check, suggest they hang it on their own cron (this tool does not run it automatically). Cron's PATH is short: use absolute paths for node and the script;
 stdout always has one verdict line — discard it and look only at the exit code and stderr:

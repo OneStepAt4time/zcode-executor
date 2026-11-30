@@ -3,4 +3,4 @@ node_modules/
 .preview/
 .DS_Store
 
-# lib/ 是构建产物但刻意入库（SPEC「打包与形态」：lib/ 产物入库），不要加进这里。
+# lib/ is build output but deliberately committed (SPEC "packaging and shape": lib/ artifacts are committed); do not add it here.
