@@ -25,7 +25,7 @@ const LONG_TURN = { turns: [{ events: [
 
 /** Starts an off-peak delivery and waits for it to begin queuing (the ticket only turns ready after 60 seconds); returns send's output. */
 async function queuedOffPeak(s) {
-  const r = await runBin(s.env, ['send', s.entry.id, '闲时的活', '--offpeak']);
+  const r = await runBin(s.env, ['send', s.entry.id, 'an off-peak job', '--offpeak']);
   assert.equal(r.status, 0, r.stderr);
   await waitFor(() => statusPolls(s) >= 1);
   trackPids(s.runsDir);
@@ -64,12 +64,12 @@ test('status --json: with no off-peak delivery, offpeak is null and the other fi
   assert.equal(out.offpeak, null);
   for (const k of ['id', 'sessionId', 'phase', 'cwd', 'current', 'tools', 'queue', 'steerUnavailable', 'pending', 'last', 'totalTokens']) assert.ok(k in out, k);
   const human = await runBin(s.env, ['status', s.entry.id]);
-  assert.doesNotMatch(human.stdout, /闲时/);
+  assert.doesNotMatch(human.stdout, /off-peak/);
 });
 
 test('status while running: one extra line "off-peak: running (ticket …, deadline <local time>)"', async (t) => {
   const s = await setup(t, { script: LONG_TURN });
-  const r = await runBin(s.env, ['send', s.entry.id, '闲时的活', '--offpeak']);
+  const r = await runBin(s.env, ['send', s.entry.id, 'an off-peak job', '--offpeak']);
   assert.equal(r.status, 0, r.stderr);
   await waitFor(() => offpeakJson(s).startedAt, { timeoutMs: 30000 });
   trackPids(s.runsDir);
@@ -85,7 +85,7 @@ test('status while running: one extra line "off-peak: running (ticket …, deadl
 
 test('status when the ticket could not be settled: one extra line "off-peak: ticket(s) … not settled"', async (t) => {
   const s = await setup(t, { offpeak: { failRoute: { settle: { status: 500 } } } });
-  const r = await runBin(s.env, ['send', s.entry.id, '闲时的活', '--offpeak', '--wait', '--json']);
+  const r = await runBin(s.env, ['send', s.entry.id, 'an off-peak job', '--offpeak', '--wait', '--json']);
   trackPids(s.runsDir);
   assert.equal(r.status, 0, r.stderr);
   await waitRunnerGone(s.runsDir);
@@ -98,7 +98,7 @@ test('status when the ticket could not be settled: one extra line "off-peak: tic
 
 test('status: when the runner is dead and the off-peak delivery was left unclosed, it suggests resuming with --offpeak --resume or cancelling', async (t) => {
   const s = await setup(t, { script: { exitAfter: 'session/send' } });
-  const r = await runBin(s.env, ['send', s.entry.id, '闲时的活', '--offpeak', '--wait']);
+  const r = await runBin(s.env, ['send', s.entry.id, 'an off-peak job', '--offpeak', '--wait']);
   trackPids(s.runsDir);
   assert.equal(r.status, 4, r.stderr);
   await waitRunnerGone(s.runsDir);
@@ -126,7 +126,7 @@ test('follow while queuing: the off-peak position line goes to stderr; --json ca
 
 test('send --offpeak --wait: queuing time does not count against --timeout; even with queuing longer than --timeout it waits until done (exit code 0)', async (t) => {
   const s = await setup(t, { offpeak: { readyDelayMs: 2500 } });
-  const r = await runBin(s.env, ['send', s.entry.id, '闲时的活', '--offpeak', '--wait', '--timeout', '1', '--json']);
+  const r = await runBin(s.env, ['send', s.entry.id, 'an off-peak job', '--offpeak', '--wait', '--timeout', '1', '--json']);
   trackPids(s.runsDir);
   assert.equal(r.status, 0, r.stderr);
   assert.equal(JSON.parse(r.stdout).outcome, 'done');
@@ -136,7 +136,7 @@ test('send --offpeak --wait: queuing time does not count against --timeout; even
 
 test('send --offpeak --wait --stream: while queuing, every poll prints one position line to stderr', async (t) => {
   const s = await setup(t, { offpeak: { readyDelayMs: 1500 } });
-  const r = await runBin(s.env, ['send', s.entry.id, '闲时的活', '--offpeak', '--wait', '--stream']);
+  const r = await runBin(s.env, ['send', s.entry.id, 'an off-peak job', '--offpeak', '--wait', '--stream']);
   trackPids(s.runsDir);
   assert.equal(r.status, 0, r.stderr);
   const lines = [...r.stderr.matchAll(/^stream: off-peak: queued in position 1 \(ticket mock-ticket-1, ticket 1\/3\)$/gm)];
