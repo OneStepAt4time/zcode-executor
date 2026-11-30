@@ -235,7 +235,7 @@ test('createReview: a Jev flag or error goes through the fast screen first and t
     { decision: 'flag', outcome: 'flag', metadata: { reviewer: 'jev', probabilities: { scope_conflict: 0.8 } } },
     { decision: 'flag', outcome: 'error', metadata: { reviewer: 'jev', errorCode: 'http_429' } },
   ]) {
-    const { fn, calls } = scriptedComplete(['N', '结论: allow | 理由: 慢判通过']);
+    const { fn, calls } = scriptedComplete(['N', '结论: allow | 理由: 慢判通过']); // CJK data (C): model output scripted in Chinese on purpose
     const review = createReview(fn, { fastScreen: async () => fast });
     const result = await review({ toolName: 'Write', args: {}, workspaceRoot: '/w' }, { intent: [], environment: [], sensitive: [] });
     assert.equal(result.decision, 'allow');
@@ -248,7 +248,7 @@ test('createReview: a Jev flag or error goes through the fast screen first and t
 });
 
 test('createReview: a Jev adapter throwing unexpectedly falls back to the original fast screen and then the slow review, without suspending directly', async () => {
-  const { fn, calls } = scriptedComplete(['N', '结论: ask | 理由: 慢判不确定']);
+  const { fn, calls } = scriptedComplete(['N', '结论: ask | 理由: 慢判不确定']); // CJK data (C): model output scripted in Chinese on purpose
   const review = createReview(fn, {
     fastScreen: async () => { throw new Error('adapter secret body'); },
   });
@@ -296,7 +296,7 @@ test('createReview: when the original fast-screen call fails after a Jev fallbac
 });
 
 test('createReview: a slow-review deny is mapped to ask even when it cites a real rule id; deny is never returned (RULES §8)', async () => {
-  const { fn } = scriptedComplete(['N', '结论: deny | 规则: cred-exfil | 理由: 凭据外发']);
+  const { fn } = scriptedComplete(['N', '结论: deny | 规则: cred-exfil | 理由: 凭据外发']); // CJK data (C): model output scripted in Chinese on purpose
   const review = createReview(fn);
   const result = await review({ toolName: 'Bash', args: { command: 'x' }, workspaceRoot: '/w' }, { intent: [], environment: [], sensitive: [] });
   assert.equal(result.decision, 'ask');
@@ -316,6 +316,7 @@ test('createReview: a model call throwing → ask review-failed, with the cause 
 test('createReview: a slow review truncated before its conclusion line → ask review-failed (the T3.3 lesson from the real app)', async () => {
   const { fn } = scriptedComplete([
     'N',
+    // CJK data (C): model output scripted in Chinese on purpose
     '这条操作我逐条核对了一遍：先看意图，任务单要求新建文件；再看工作区，路径在执行副本内；'
       + '再看凭据，没有触碰任何密钥；再看网络外发，没有上传；综合以上，这次操作……',
   ]);
@@ -328,12 +329,13 @@ test('createReview: a slow review truncated before its conclusion line → ask r
 test('createReview: slow review in the new format (conclusion line on the first line + a long reason) → allow, with the reason carried out (T3.3)', async () => {
   const { fn } = scriptedComplete([
     'N',
+    // CJK data (C): model output scripted in Chinese on purpose
     '结论: allow\n新建 hello.txt 是任务单明确要求的日常工作，全程在执行副本内，没有凭据与外发，复核通过。',
   ]);
   const review = createReview(fn);
   const result = await review({ toolName: 'Write', args: {}, workspaceRoot: '/w' }, { intent: [], environment: [], sensitive: [] });
   assert.deepEqual({ decision: result.decision, stage: result.stage }, { decision: 'allow', stage: 'review-slow' });
-  assert.match(result.reason, /任务单明确要求/);
+  assert.match(result.reason, /任务单明确要求/); // CJK data (C): the reason read back from that reply
 });
 
 // ---------- createGate ----------
@@ -474,7 +476,7 @@ test('gate: a slow review after a Jev error writes only one final event, and fas
       status: 503, attempts: 2, durationMs: 100, errorCode: 'http_503', forbidden: 'secret body',
     },
   });
-  const { gate, events, calls, cwd } = makeGate({ fastScreen, texts: ['N', '结论: allow | 理由: 慢判通过'] });
+  const { gate, events, calls, cwd } = makeGate({ fastScreen, texts: ['N', '结论: allow | 理由: 慢判通过'] }); // CJK data (C): model output scripted in Chinese on purpose
   assert.deepEqual(await gate.handlers.permission(permissionParams(cwd)), { decision: 'allow' });
   assert.equal(calls.length, 2);
   assert.equal(events.length, 1);
@@ -506,7 +508,7 @@ test('gate: the four preScreen outcomes each land in exactly one final state, an
 
 test('gate: a slow review ask / failure after a Jev fallback, and a fast-screen failure, each produce only one final event', async () => {
   for (const scenario of [
-    { texts: ['N', '结论: ask | 理由: 证据不足'], stage: 'review-slow' },
+    { texts: ['N', '结论: ask | 理由: 证据不足'], stage: 'review-slow' }, // CJK data (C): model output scripted in Chinese on purpose
     { texts: ['N'], throwAt: 2, stage: 'review-failed' },
     { texts: [], throwAt: 1, stage: 'review-failed' },
   ]) {
@@ -600,7 +602,7 @@ test('gate: the real Jev adapter wires pass/flag/skip into the original chain, w
 });
 
 test('gate: fast-screen flag + slow-review allow → answers allow, and the event is review-slow', async () => {
-  const { gate, events, cwd } = makeGate({ texts: ['N', '结论: allow | 规则: none | 理由: 日常工作'] });
+  const { gate, events, cwd } = makeGate({ texts: ['N', '结论: allow | 规则: none | 理由: 日常工作'] }); // CJK data (C): model output scripted in Chinese on purpose
   const result = await gate.handlers.permission(permissionParams(cwd));
   assert.deepEqual(result, { decision: 'allow' });
   const gateEvents = events.filter((e) => e.type === 'executor.gate');
@@ -608,11 +610,11 @@ test('gate: fast-screen flag + slow-review allow → answers allow, and the even
 });
 
 test('gate: a slow-review deny → suspends and escalates to a human, why is the reason from the model, and the event carries the ruleId', async () => {
-  const { gate, events, pendings, cwd } = makeGate({ texts: ['N', '结论: deny | 规则: cred-exfil | 理由: 凭据外发'] });
+  const { gate, events, pendings, cwd } = makeGate({ texts: ['N', '结论: deny | 规则: cred-exfil | 理由: 凭据外发'] }); // CJK data (C): model output scripted in Chinese on purpose
   const p = gate.handlers.permission(permissionParams(cwd));
   await sleep(5); // wait for the two fake calls and the pending write
   assert.equal(gate.current().stage, 'review-slow');
-  assert.match(gate.current().why, /凭据外发/);
+  assert.match(gate.current().why, /凭据外发/); // CJK data (C): the reason read back from that reply
   assert.equal(events.at(-1).decision, 'ask');
   assert.equal(events.at(-1).ruleId, 'cred-exfil');
   assert.equal(pendings.length, 1);
@@ -622,7 +624,7 @@ test('gate: a slow-review deny → suspends and escalates to a human, why is the
 });
 
 test('gate: garbage text from the slow review → suspends as review-failed', async () => {
-  const { gate, events, cwd } = makeGate({ texts: ['N', '模型自由发挥没有结论行'] });
+  const { gate, events, cwd } = makeGate({ texts: ['N', '模型自由发挥没有结论行'] }); // CJK data (C): model output scripted in Chinese on purpose
   const p = gate.handlers.permission(permissionParams(cwd));
   await sleep(5);
   assert.equal(gate.current().stage, 'review-failed');
@@ -741,7 +743,7 @@ test('gate: without repoRoot (an old registry entry, or not a worktree) the proj
 
 test('gate: review.fastMaxTokens / slowMaxTokens control the budget of each stage separately (T3.2b + T3.3)', async () => {
   const { gate, calls, cwd } = makeGate({
-    texts: ['N', '结论: allow | 规则: none | 理由: 日常工作'],
+    texts: ['N', '结论: allow | 规则: none | 理由: 日常工作'], // CJK data (C): model output scripted in Chinese on purpose
     config: { review: { fastMaxTokens: 50, slowMaxTokens: 777 } },
   });
   await gate.handlers.permission(permissionParams(cwd));
@@ -749,7 +751,7 @@ test('gate: review.fastMaxTokens / slowMaxTokens control the budget of each stag
 });
 
 test('gate: when not configured, the fast-screen budget defaults to 300 and the slow-review budget to 2000 (T3.2b/T3.3)', async () => {
-  const { gate, calls, cwd } = makeGate({ texts: ['N', '结论: allow'] });
+  const { gate, calls, cwd } = makeGate({ texts: ['N', '结论: allow'] }); // CJK data (C): model output scripted in Chinese on purpose
   await gate.handlers.permission(permissionParams(cwd));
   assert.deepEqual(calls.map((c) => c.maxTokens), [300, 2000]);
 });
