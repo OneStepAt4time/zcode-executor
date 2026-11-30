@@ -151,6 +151,7 @@ test('resolveModels: the available models from the handshake are missing one fro
 
 test('resolveModels: the handshake fails (create rejected) → it throws and the personal file is deleted all the same', async () => {
   const configPath = await writeZcodeConfig();
+  // CJK data (B): the app's own error text, fed back by the mock script
   const mock = await startMock({ script: { errors: { 'session/create': { code: -32603, message: 'Provider Registry 中不存在 Model' } } } });
   dirs.push(mock.dir);
   const { tmp } = await withTmpdir(() =>
