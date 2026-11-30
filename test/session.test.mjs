@@ -67,13 +67,13 @@ async function withSession(script, opts, fn) {
 test('settleTurn: completed → done, lastText joins text_delta, usage passed through; without assistantMessageId lastMessageText equals lastText', () => {
   const settled = settleTurn([
     { type: 'turn.started', payload: {} },
-    { type: 'model.streaming', payload: { kind: 'text_delta', delta: '你好' } },
-    { type: 'model.streaming', payload: { kind: 'reasoning_delta', delta: '不该出现' } },
-    { type: 'model.streaming', payload: { kind: 'text_delta', delta: '，世界' } },
+    { type: 'model.streaming', payload: { kind: 'text_delta', delta: 'hello' } },
+    { type: 'model.streaming', payload: { kind: 'reasoning_delta', delta: 'must not appear' } },
+    { type: 'model.streaming', payload: { kind: 'text_delta', delta: ', world' } },
     { type: 'turn.completed', payload: { resultType: 'success', usage: { totalTokens: 42 } } },
   ]);
   assert.deepEqual(settled, {
-    outcome: 'done', reason: null, lastText: '你好，世界', lastMessageText: '你好，世界',
+    outcome: 'done', reason: null, lastText: 'hello, world', lastMessageText: 'hello, world',
     usage: { totalTokens: 42 }, errorCode: null, errorReason: null,
   }); // events carry no assistantMessageId (old shape): all deltas count as one message, both fields equal
 });
@@ -81,14 +81,14 @@ test('settleTurn: completed → done, lastText joins text_delta, usage passed th
 test('settleTurn: lastMessageText only takes deltas of the last assistantMessageId (the final reply); lastText still joins the whole turn', () => {
   const settled = settleTurn([
     { type: 'turn.started', payload: {} },
-    { type: 'model.streaming', payload: { assistantMessageId: 'm1', kind: 'text_delta', delta: '我先读任务单。' } },
-    { type: 'model.streaming', payload: { assistantMessageId: 'm1', kind: 'text_delta', delta: '开始改代码。' } },
-    { type: 'model.streaming', payload: { assistantMessageId: 'm2', kind: 'text_delta', delta: '改完了，' } },
-    { type: 'model.streaming', payload: { assistantMessageId: 'm2', kind: 'text_delta', delta: '测试全绿。' } },
+    { type: 'model.streaming', payload: { assistantMessageId: 'm1', kind: 'text_delta', delta: 'Reading the task file first. ' } },
+    { type: 'model.streaming', payload: { assistantMessageId: 'm1', kind: 'text_delta', delta: 'Starting to change the code. ' } },
+    { type: 'model.streaming', payload: { assistantMessageId: 'm2', kind: 'text_delta', delta: 'Changes done, ' } },
+    { type: 'model.streaming', payload: { assistantMessageId: 'm2', kind: 'text_delta', delta: 'tests all green.' } },
     { type: 'turn.completed', payload: { resultType: 'success' } },
   ]);
-  assert.equal(settled.lastText, '我先读任务单。开始改代码。改完了，测试全绿。');
-  assert.equal(settled.lastMessageText, '改完了，测试全绿。');
+  assert.equal(settled.lastText, 'Reading the task file first. Starting to change the code. Changes done, tests all green.');
+  assert.equal(settled.lastMessageText, 'Changes done, tests all green.');
   assert.equal(settleTurn([]).lastMessageText, ''); // empty turn: both fields are empty strings
 });
 
@@ -166,18 +166,18 @@ test('send after attach: events land on disk in order, outcome done, lastText an
     turns: [
       {
         events: [
-          { type: 'model.streaming', payload: { kind: 'text_delta', delta: '你好' } },
-          { type: 'model.streaming', payload: { kind: 'text_delta', delta: '，世界' } },
+          { type: 'model.streaming', payload: { kind: 'text_delta', delta: 'hello' } },
+          { type: 'model.streaming', payload: { kind: 'text_delta', delta: ', world' } },
           { type: 'tool.updated', payload: { toolName: 'Bash' } },
         ],
       },
     ],
   };
   await withSession(script, {}, async ({ session, eventsPath }) => {
-    const result = await session.send('跑个命令');
+    const result = await session.send('run a command');
     assert.equal(result.outcome, 'done');
     assert.equal(result.reason, null);
-    assert.equal(result.lastText, '你好，世界');
+    assert.equal(result.lastText, 'hello, world');
     assert.deepEqual(result.usage, { totalTokens: 0 });
     assert.match(result.startedAt, /^\d{4}-\d{2}-\d{2}T/); // ISO 8601 (RULES §6)
     assert.match(result.endedAt, /^\d{4}-\d{2}-\d{2}T/);
@@ -195,7 +195,7 @@ test('send after attach: events land on disk in order, outcome done, lastText an
 });
 
 test('scenario enables runtimeHeaders and spawn gave no providerAuth → the turn fails before the model request, reason names the provider missing a key', async () => {
-  const script = { runtimeHeaders: true, turns: [{ events: [{ type: 'model.streaming', payload: { kind: 'text_delta', delta: '不该到' } }] }] };
+  const script = { runtimeHeaders: true, turns: [{ events: [{ type: 'model.streaming', payload: { kind: 'text_delta', delta: 'must not arrive' } }] }] };
   const mock = await startMock({ script });
   mockDirs.push(mock.dir);
   const client = await AppServerClient.spawn({ zcodePath: mock.zcodePath, cwd: mock.dir, env: mock.env, onStderr: () => {} });
@@ -272,16 +272,16 @@ test('exitAfter session/send → outcome exited, reason carries the exit code', 
 test('two sends run serially: the second turn has its own lastText, and both turns left events', async () => {
   const script = {
     turns: [
-      { events: [{ type: 'model.streaming', payload: { kind: 'text_delta', delta: '第一回合' } }] },
-      { events: [{ type: 'model.streaming', payload: { kind: 'text_delta', delta: '第二回合' } }] },
+      { events: [{ type: 'model.streaming', payload: { kind: 'text_delta', delta: 'turn one' } }] },
+      { events: [{ type: 'model.streaming', payload: { kind: 'text_delta', delta: 'turn two' } }] },
     ],
   };
   await withSession(script, {}, async ({ session, eventsPath }) => {
     const first = await session.send('a');
-    assert.equal(first.lastText, '第一回合');
+    assert.equal(first.lastText, 'turn one');
     const second = await session.send('b');
-    assert.equal(second.lastText, '第二回合');
-    assert.ok(!second.lastText.includes('第一回合'));
+    assert.equal(second.lastText, 'turn two');
+    assert.ok(!second.lastText.includes('turn one'));
     const raw = await readFile(eventsPath, 'utf8');
     const events = raw
       .split('\n')
@@ -296,7 +296,7 @@ test('steer mid-turn goes through v4/command sendText (requestedDelivery guide):
   // The session must first be created via session/create (the v4 gateway only accepts created sessions,
   // local probe 2026-09-21); attach uses the created id
   const script = {
-    turns: [{ events: [{ type: 'model.streaming', payload: { kind: 'text_delta', delta: '慢慢来' }, delayMs: 400 }] }],
+    turns: [{ events: [{ type: 'model.streaming', payload: { kind: 'text_delta', delta: 'take it slow' }, delayMs: 400 }] }],
   };
   const mock = await startMock({ script });
   mockDirs.push(mock.dir);
@@ -316,7 +316,7 @@ test('steer mid-turn goes through v4/command sendText (requestedDelivery guide):
     );
     const eventsPath = path.join(mock.dir, 'nested', 'events.jsonl');
     const session = await attachSession({ client, sessionId: created.session.sessionId, cwd: mock.dir, eventsPath, resume: false });
-    const sendPromise = session.send('慢慢跑');
+    const sendPromise = session.send('run slowly');
     // Wait for turn.started to land on disk before steering: the mock sets activeTurn as soon as the send arrives,
     // so at this moment the v4 sendText takes the queueing guide path
     await waitFor(async () => {
@@ -326,23 +326,23 @@ test('steer mid-turn goes through v4/command sendText (requestedDelivery guide):
         return undefined;
       }
     });
-    const ack = await session.steer('插一句');
+    const ack = await session.steer('a steer line');
     assert.equal(ack.accepted, true);
     assert.equal(ack.delivery, 'queue');
     assert.equal(ack.status, 'accepted');
     const result = await sendPromise;
     assert.equal(result.outcome, 'done');
-    assert.equal(result.lastText, '慢慢来'); // the steer text does not mix into this turn's body
+    assert.equal(result.lastText, 'take it slow'); // the steer text does not mix into this turn's body
     // Record file: the v4/command envelope really went out, with the right type and requestedDelivery
     const envelope = readRecord(mock.recordPath).filter((m) => m.method === 'v4/command').pop();
     assert.equal(envelope.params.type, 'sendText');
-    assert.equal(envelope.params.payload.text, '插一句');
+    assert.equal(envelope.params.payload.text, 'a steer line');
     assert.equal(envelope.params.payload.requestedDelivery, 'guide');
     // The old event stream still carries the steer lifecycle events (2026-09-21, checked against ZCode source:
     // steerQueued/steerDrained are ordinary turn events)
     const events = (await readFile(eventsPath, 'utf8')).split('\n').filter((l) => l.trim()).map((l) => JSON.parse(l));
     const queued = events.find((e) => e.type === 'turn.steerQueued');
-    assert.equal(queued.payload.input, '插一句');
+    assert.equal(queued.payload.input, 'a steer line');
     assert.equal(typeof queued.payload.queryId, 'string');
     assert.ok(events.some((e) => e.type === 'turn.steerDrained'));
   } finally {
@@ -359,7 +359,7 @@ test('steer while idle → throws ExecutorError (delivery=startNow) and automati
   // using turn 0 directly; delayMs 300 keeps the unplanned turn alive long enough that the v4 stop lands inside an
   // active turn (the stop ends it as cancelled)
   const script = {
-    turns: [{ events: [{ type: 'model.streaming', payload: { kind: 'text_delta', delta: '不该跑' }, delayMs: 300 }] }],
+    turns: [{ events: [{ type: 'model.streaming', payload: { kind: 'text_delta', delta: 'must not run' }, delayMs: 300 }] }],
   };
   const mock = await startMock({ script });
   mockDirs.push(mock.dir);
@@ -379,7 +379,7 @@ test('steer while idle → throws ExecutorError (delivery=startNow) and automati
     );
     const eventsPath = path.join(mock.dir, 'nested', 'events.jsonl');
     const session = await attachSession({ client, sessionId: created.session.sessionId, cwd: mock.dir, eventsPath, resume: false });
-    await assert.rejects(session.steer('插一句'), (err) => {
+    await assert.rejects(session.steer('a steer line'), (err) => {
       assert.match(err.message, /the turn had already ended when the steer arrived/);
       assert.match(err.message, /v4 stop/);
       assert.equal(err.details.delivery, 'startNow');
@@ -406,7 +406,7 @@ test('steer while idle → throws ExecutorError (delivery=startNow) and automati
 test('steer aimed at a nonexistent session → throws proto.sessionNotFound', async () => {
   // SESSION_ID was never session/create'd in the mock: the v4 gateway only checks session existence (local probe 2026-09-21)
   await withSession({}, {}, async ({ session }) => {
-    await assert.rejects(session.steer('插不进'), (err) => {
+    await assert.rejects(session.steer('a steer that cannot get in'), (err) => {
       assert.match(err.message, /proto\.sessionNotFound/);
       assert.equal(err.details.reasonCode, 'proto.sessionNotFound');
       assert.equal(err.details.type, 'sendText');
@@ -419,12 +419,12 @@ test('a second session/send mid-turn is still rejected with -32010 (steering mov
   const script = {
     turns: [
       {
-        events: [{ type: 'model.streaming', delayMs: 300, payload: { kind: 'text_delta', delta: '慢慢来' } }],
+        events: [{ type: 'model.streaming', delayMs: 300, payload: { kind: 'text_delta', delta: 'take it slow' } }],
       },
     ],
   };
   await withSession(script, {}, async ({ session, client, eventsPath, recordPath }) => {
-    const sendPromise = session.send('慢慢跑');
+    const sendPromise = session.send('run slowly');
     // Wait for turn.started to land on disk: the mock pushes it after setting activeTurn, so another session/send
     // now must hit -32010
     await waitFor(async () => {
@@ -437,7 +437,7 @@ test('a second session/send mid-turn is still rejected with -32010 (steering mov
     // 2026-09-21, checked against ZCode source: since 3.12.2 a session/send while a turn runs is rejected outright
     // (the 3.11 queued-interleave behavior is gone)
     await assert.rejects(
-      client.request('session/send', { sessionId: SESSION_ID, content: '插一句' }),
+      client.request('session/send', { sessionId: SESSION_ID, content: 'a steer line' }),
       (err) => {
         assert.match(err.message, /A prompt is already running for this session/);
         assert.equal(err.details.code, -32010);
@@ -446,17 +446,17 @@ test('a second session/send mid-turn is still rejected with -32010 (steering mov
     );
     const result = await sendPromise;
     assert.equal(result.outcome, 'done');
-    assert.equal(result.lastText, '慢慢来'); // the rejected delivery does not affect this turn
+    assert.equal(result.lastText, 'take it slow'); // the rejected delivery does not affect this turn
     const sends = readRecord(recordPath).filter((m) => m.method === 'session/send');
     assert.equal(sends.length, 2);
-    assert.equal(sends[1].params.content, '插一句'); // the second one really went out and was rejected by the mock
+    assert.equal(sends[1].params.content, 'a steer line'); // the second one really went out and was rejected by the mock
   });
 });
 
 test('handlers.permission: receives params (toolName/input/options), the answer goes back to the mock, and the turn continues', async () => {
   const seen = [];
   const script = {
-    turns: [{ permission: { toolName: 'Bash', input: { command: 'rm -rf /tmp/x' }, reason: '清理临时目录' } }],
+    turns: [{ permission: { toolName: 'Bash', input: { command: 'rm -rf /tmp/x' }, reason: 'clean up the temporary directory' } }],
   };
   await withSession(
     script,
@@ -464,12 +464,12 @@ test('handlers.permission: receives params (toolName/input/options), the answer 
       handlers: {
         permission: async (params) => {
           seen.push(params);
-          return { decision: 'allow', reason: '放行' };
+          return { decision: 'allow', reason: 'allow' };
         },
       },
     },
     async ({ session, recordPath }) => {
-      const result = await session.send('干活');
+      const result = await session.send('do the work');
       assert.equal(result.outcome, 'done');
       assert.equal(seen.length, 1);
       assert.equal(seen[0].toolName, 'Bash');
@@ -478,14 +478,14 @@ test('handlers.permission: receives params (toolName/input/options), the answer 
       assert.ok(seen[0].options.some((o) => o.kind === 'allow_once'));
       const record = readRecord(recordPath);
       const answers = record.filter((m) => m.id !== undefined && m.method === undefined && m.result?.headersApplied === undefined);
-      assert.deepEqual(answers[0].result, { decision: 'allow', reason: '放行' });
+      assert.deepEqual(answers[0].result, { decision: 'allow', reason: 'allow' });
     },
   );
 });
 
 test('the next turn reuses the previous requestId: the approval handler still runs again, never reusing the cached approval (audit D9-3)', async () => {
   const seen = [];
-  const permission = { toolName: 'Bash', input: { command: 'ls' }, reason: '列目录', requestId: 'req_reused' };
+  const permission = { toolName: 'Bash', input: { command: 'ls' }, reason: 'list the directory', requestId: 'req_reused' };
   const script = { turns: [{ permission }, { permission: { ...permission, input: { command: 'rm -rf ~' } } }] };
   await withSession(
     script,
@@ -494,13 +494,13 @@ test('the next turn reuses the previous requestId: the approval handler still ru
         permission: async (params) => {
           seen.push(params.input.command);
           // First turn approves; second turn, same requestId but a different command, denies this time
-          return seen.length === 1 ? { decision: 'allow' } : { decision: 'deny', reason: '人工拒绝' };
+          return seen.length === 1 ? { decision: 'allow' } : { decision: 'deny', reason: 'denied by a human' };
         },
       },
     },
     async ({ session, recordPath }) => {
-      assert.equal((await session.send('第一回合')).outcome, 'done');
-      assert.equal((await session.send('第二回合')).outcome, 'done');
+      assert.equal((await session.send('turn one')).outcome, 'done');
+      assert.equal((await session.send('turn two')).outcome, 'done');
       assert.deepEqual(seen, ['ls', 'rm -rf ~'], 'the second turn must go through the approval handler again');
       const answers = readRecord(recordPath)
         .filter((m) => m.id !== undefined && m.method === undefined && m.result?.decision !== undefined)
@@ -511,7 +511,7 @@ test('the next turn reuses the previous requestId: the approval handler still ru
 });
 
 test('resume failure → attachSession rejects, details.data passed through', async () => {
-  const script = { errors: { 'session/resume': { code: -32602, message: 'no such session', data: { details: ['会话不存在'] } } } };
+  const script = { errors: { 'session/resume': { code: -32602, message: 'no such session', data: { details: ['the session does not exist'] } } } };
   const mock = await startMock({ script });
   mockDirs.push(mock.dir);
   const client = await AppServerClient.spawn({ zcodePath: mock.zcodePath, cwd: mock.dir, env: mock.env });
@@ -526,7 +526,7 @@ test('resume failure → attachSession rejects, details.data passed through', as
       }),
       (err) => {
         assert.equal(err.details.code, -32602);
-        assert.deepEqual(err.details.data.details, ['会话不存在']);
+        assert.deepEqual(err.details.data.details, ['the session does not exist']);
         return true;
       },
     );
@@ -538,7 +538,7 @@ test('resume failure → attachSession rejects, details.data passed through', as
 
 test('events of other session ids are not written to disk', async () => {
   const script = {
-    turns: [{ events: [{ type: 'model.streaming', payload: { kind: 'text_delta', delta: '自己的' } }] }],
+    turns: [{ events: [{ type: 'model.streaming', payload: { kind: 'text_delta', delta: 'its own' } }] }],
     strayEvents: [{ sessionId: 'sess_other', type: 'turn.completed', payload: { resultType: 'success' } }],
   };
   await withSession(script, {}, async ({ session, eventsPath }) => {
@@ -576,7 +576,7 @@ test('the eventsPath directory is created automatically when missing (directory 
 
 test('the send timeout timer is canceled once the turn ends; the process does not keep spinning', async () => {
   const script = {
-    turns: [{ events: [{ type: 'model.streaming', payload: { kind: 'text_delta', delta: '很快' } }] }],
+    turns: [{ events: [{ type: 'model.streaming', payload: { kind: 'text_delta', delta: 'quickly' } }] }],
   };
   await withSession(script, {}, async ({ session }) => {
     const startedAt = Date.now();
@@ -676,7 +676,7 @@ test('background-task turns (inputSource=background_task) are ignored entirely',
         hang: true, // block the engine-pushed end event; the whole segment is on the "background" timeline
         events: [
           { type: 'turn.started', payload: { inputSource: 'background_task' } },
-          { type: 'model.streaming', payload: { kind: 'text_delta', delta: '后台的' } },
+          { type: 'model.streaming', payload: { kind: 'text_delta', delta: 'background ' } },
           { type: 'turn.completed', payload: { resultType: 'success' } },
         ],
       },
@@ -732,11 +732,11 @@ const OFFPEAK_EXTRA = {
 
 test('the send extraParams merge into the session/send params, and the JWT and key in the recorded requestAuth are redacted', async () => {
   await withSession({}, { authorizeOffPeak: true }, async ({ session, recordPath }) => {
-    const result = await session.send('闲时干活', { extraParams: OFFPEAK_EXTRA });
+    const result = await session.send('off-peak work', { extraParams: OFFPEAK_EXTRA });
     assert.equal(result.outcome, 'done');
     const sent = readRecord(recordPath).find((m) => m.method === 'session/send');
     assert.equal(sent.params.sessionId, SESSION_ID);
-    assert.equal(sent.params.content, '闲时干活');
+    assert.equal(sent.params.content, 'off-peak work');
     assert.deepEqual(sent.params.modelSelection, OFFPEAK_EXTRA.modelSelection);
     assert.equal(sent.params.offPeakTaskId, 'offpeak-test-1');
     assert.equal(sent.params.offPeakRunType, 'init');
@@ -761,8 +761,8 @@ test('the record keeps the ticket id verbatim and only redacts the JWT and plan 
     },
   };
   await withSession({}, { authorizeOffPeak: true }, async ({ session, recordPath }) => {
-    await session.send('第一回合', { extraParams: OFFPEAK_EXTRA });
-    await session.send('第二回合', { extraParams: lowerHeaders });
+    await session.send('turn one', { extraParams: OFFPEAK_EXTRA });
+    await session.send('turn two', { extraParams: lowerHeaders });
     const sends = readRecord(recordPath).filter((m) => m.method === 'session/send');
     assert.equal(sends[0].params.modelExecution.requestAuth.headers['X-Off-Peak-Ticket-ID'], '1000000000000000001');
     assert.equal(sends[1].params.modelExecution.requestAuth.headers['x-off-peak-ticket-id'], '1000000000000000002');
@@ -807,11 +807,11 @@ test('an error thrown when session/send is rejected has its message and details 
 
 test('extraParams cannot override the sessionId and content of session/send', async () => {
   await withSession({}, {}, async ({ session, recordPath }) => {
-    const result = await session.send('真正的正文', { extraParams: { sessionId: 'sess_hijack', content: '被换掉的正文', offPeakTaskId: 'offpeak-x' } });
+    const result = await session.send('the real body', { extraParams: { sessionId: 'sess_hijack', content: 'the swapped-out body', offPeakTaskId: 'offpeak-x' } });
     assert.equal(result.outcome, 'done');
     const sent = readRecord(recordPath).find((m) => m.method === 'session/send');
     assert.equal(sent.params.sessionId, SESSION_ID);
-    assert.equal(sent.params.content, '真正的正文');
+    assert.equal(sent.params.content, 'the real body');
     assert.equal(sent.params.offPeakTaskId, 'offpeak-x');
   });
 });
@@ -834,6 +834,7 @@ test('an off-peak turn without the account config pushed → failed with errorCo
     const result = await session.send('hi', { extraParams: OFFPEAK_EXTRA });
     assert.equal(result.outcome, 'failed');
     assert.equal(result.errorCode, 'provider_not_found');
+    // CJK data (B): the app's own provider_not_found message, reproduced verbatim by the mock
     assert.match(result.reason, /Provider Registry 中不存在 Provider: account:bigmodel-offpeak-idle-plan/);
   });
 });
