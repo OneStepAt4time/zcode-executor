@@ -37,7 +37,7 @@ const ZCODE_CONFIG = {
 };
 
 // What zcode.cjs accepts as an approval: `approve` under the one fixed key it compares by exact value
-// (docs/verified.md「AskUserQuestion 应答的处理」, source read 2026-09-08)
+// (docs/verified.md "AskUserQuestion reply handling", source read 2026-09-08)
 const PLAN_APPROVAL_QUESTION = 'Review this implementation plan.';
 
 /** A scripted plan proposal: what ExitPlanMode sends (schema.interaction plan_approval + input.plan, no questions). */
