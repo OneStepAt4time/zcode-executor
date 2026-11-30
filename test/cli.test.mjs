@@ -260,15 +260,15 @@ test('new: no zcode session is created (D13); since 3.12 the model list is compu
 
 test('new: two new calls leave two entries in the registry', async () => {
   const env = await setupNew();
-  const a = runNew(env, ['--cwd', env.cwd, '--title', '第一单', '--json']);
-  const b = runNew(env, ['--cwd', env.cwd, '--title', '第二单', '--json']);
+  const a = runNew(env, ['--cwd', env.cwd, '--title', 'first ticket', '--json']);
+  const b = runNew(env, ['--cwd', env.cwd, '--title', 'second ticket', '--json']);
   assert.equal(a.status, 0, `stderr: ${a.stderr}`);
   assert.equal(b.status, 0, `stderr: ${b.stderr}`);
   const registry = JSON.parse(await readFile(path.join(env.home, 'sessions.json'), 'utf8'));
   assert.equal(Object.keys(registry.sessions).length, 2);
   assert.deepEqual(
     Object.values(registry.sessions).map((s) => s.title).sort(),
-    ['第一单', '第二单'],
+    ['first ticket', 'second ticket'],
   );
 });
 
@@ -369,8 +369,8 @@ test('the repo of list/status --json: null when the cwd is not a git repo or no 
   const plain = await mkdtemp(path.join(os.tmpdir(), 'zcode-repo-plain-')); // exists but is not a git repo
   dirs.push(plain);
   const entries = [
-    { id: 'x_00000004', sessionId: null, title: '非仓库', cwd: plain },
-    { id: 'x_00000005', sessionId: null, title: '已删除', cwd: '/nonexistent/xyz' },
+    { id: 'x_00000004', sessionId: null, title: 'not a repo', cwd: plain },
+    { id: 'x_00000005', sessionId: null, title: 'deleted', cwd: '/nonexistent/xyz' },
   ];
   const { run } = await setupRegistry(entries);
   const listed = run(['list', '--json']);
@@ -735,7 +735,7 @@ test('new: four concurrent new calls → all four entries land in the registry (
   await writeFile(path.join(home, 'config.json'), JSON.stringify({ allowedRoots: [workParent] }));
   const env = { ...process.env, ZCODE_BIN: mock.zcodePath, ZCODE_EXECUTOR_HOME: home, ZCODE_CONFIG_PATH: await writeZcodeConfig(), ...mock.env };
   const children = repos.map((repo, i) =>
-    spawn(process.execPath, [BIN, 'new', '--cwd', repo, '--title', `并发${i}`, '--json'], { env }).on('close', () => {}),
+    spawn(process.execPath, [BIN, 'new', '--cwd', repo, '--title', `concurrent-${i}`, '--json'], { env }).on('close', () => {}),
   );
   await Promise.all(
     children.map(
@@ -750,7 +750,7 @@ test('new: four concurrent new calls → all four entries land in the registry (
   assert.equal(entries.length, 4); // not a single one missing
   assert.deepEqual(
     entries.map((e) => e.title).sort(),
-    ['并发0', '并发1', '并发2', '并发3'],
+    ['concurrent-0', 'concurrent-1', 'concurrent-2', 'concurrent-3'],
   );
 });
 
@@ -759,16 +759,16 @@ test('new: four concurrent new calls → all four entries land in the registry (
 test('a plain Error (not ExecutorError) → exit 1, one stderr line; the stack is printed only with ZCODE_EXECUTOR_DEBUG=1 (T2.6 item 2)', async () => {
   const plain = spawnSync(process.execPath, [BIN, 'doctor'], {
     encoding: 'utf8',
-    env: { ...process.env, ZCODE_EXECUTOR_TEST_THROW: '故意的普通错误' },
+    env: { ...process.env, ZCODE_EXECUTOR_TEST_THROW: 'deliberate plain error' },
     timeout: 60_000,
   });
   assert.equal(plain.status, 1, `stdout: ${plain.stdout} stderr: ${plain.stderr}`);
-  assert.match(plain.stderr, /^doctor: 故意的普通错误\n$/m); // one message line, no stack
+  assert.match(plain.stderr, /^doctor: deliberate plain error\n$/m); // one message line, no stack
   assert.doesNotMatch(plain.stderr, / at /);
 
   const debug = spawnSync(process.execPath, [BIN, 'doctor'], {
     encoding: 'utf8',
-    env: { ...process.env, ZCODE_EXECUTOR_TEST_THROW: '故意的普通错误', ZCODE_EXECUTOR_DEBUG: '1' },
+    env: { ...process.env, ZCODE_EXECUTOR_TEST_THROW: 'deliberate plain error', ZCODE_EXECUTOR_DEBUG: '1' },
     timeout: 60_000,
   });
   assert.equal(debug.status, 1);
@@ -803,9 +803,9 @@ async function setupSessionWithState(t, state) {
 test('send --steer: state.steerUnavailable non-empty and phase running → exit code 2, nothing enqueued', async (t) => {
   const env = await setupSessionWithState(t, {
     phase: 'running',
-    steerUnavailable: 'session/send 被拒绝：A prompt is already running for this session',
+    steerUnavailable: 'session/send rejected: A prompt is already running for this session',
   });
-  const run = spawnSync(process.execPath, [BIN, 'send', env.entry.id, '插句话', '--steer'], {
+  const run = spawnSync(process.execPath, [BIN, 'send', env.entry.id, 'a steer note', '--steer'], {
     encoding: 'utf8',
     env: env.spawnEnv,
     timeout: 60_000,
@@ -821,7 +821,7 @@ test('send --steer: state.steerUnavailable non-empty and phase running → exit 
 test('status --json carries a steerUnavailable field (string or null), and text mode shows a "steer: unavailable" line', async (t) => {
   const marked = await setupSessionWithState(t, {
     phase: 'running',
-    steerUnavailable: 'session/send 被拒绝：A prompt is already running for this session',
+    steerUnavailable: 'session/send rejected: A prompt is already running for this session',
   });
   const jsonRun = spawnSync(process.execPath, [BIN, 'status', marked.entry.id, '--json'], {
     encoding: 'utf8',
@@ -844,7 +844,7 @@ test('status --json carries a steerUnavailable field (string or null), and text 
     timeout: 60_000,
   });
   assert.equal(JSON.parse(cleanRun.stdout).steerUnavailable, null);
-  assert.doesNotMatch(cleanRun.stdout, /插话/);
+  assert.doesNotMatch(cleanRun.stdout, /steer note/);
 });
 
 test('ZCE-10: an investigate turn unsettled past 900s → status gives a steerHint with a copyable command; a mismatched type or no timeout gives null', async (t) => {
@@ -866,7 +866,7 @@ test('ZCE-10: an investigate turn unsettled past 900s → status gives a steerHi
 
   // the investigate turn has run 1000 seconds and is still running: over the threshold, give the cut-loss hint
   await writeLock();
-  await writeState({ text: '排查注入失效', startedAt: new Date(Date.now() - 1000 * 1000).toISOString(), taskType: 'investigate' });
+  await writeState({ text: 'chase the broken injection check', startedAt: new Date(Date.now() - 1000 * 1000).toISOString(), taskType: 'investigate' });
   const over = await statusJson();
   assert.equal(over.phase, 'running');
   assert.equal(over.steerHint.taskType, 'investigate');
@@ -879,14 +879,14 @@ test('ZCE-10: an investigate turn unsettled past 900s → status gives a steerHi
   assert.match(human.stdout, /cut losses: investigate/);
 
   // the same task ran only 100 seconds: not yet due, null
-  await writeState({ text: '排查注入失效', startedAt: new Date(Date.now() - 100 * 1000).toISOString(), taskType: 'investigate' });
+  await writeState({ text: 'chase the broken injection check', startedAt: new Date(Date.now() - 100 * 1000).toISOString(), taskType: 'investigate' });
   assert.equal((await statusJson()).steerHint, null);
 
   // a feature task never gets a cut-loss hint, however long it runs
-  await writeState({ text: '做功能', startedAt: new Date(Date.now() - 2000 * 1000).toISOString(), taskType: 'feature' });
+  await writeState({ text: 'build the new button', startedAt: new Date(Date.now() - 2000 * 1000).toISOString(), taskType: 'feature' });
   assert.equal((await statusJson()).steerHint, null);
 
   // an untyped delivery (an older one) gets none either
-  await writeState({ text: '做功能', startedAt: new Date(Date.now() - 2000 * 1000).toISOString(), taskType: null });
+  await writeState({ text: 'build the new button', startedAt: new Date(Date.now() - 2000 * 1000).toISOString(), taskType: null });
   assert.equal((await statusJson()).steerHint, null);
 });
