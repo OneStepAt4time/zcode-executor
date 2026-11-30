@@ -1,14 +1,19 @@
-# zcode-executor — DSH bundle patch layer（一个包，一行 insert）
+# zcode-executor — DSH bundle patch layer (one package, one insert)
 #
-# 定义在根 package.json 的 dsh.bundle.patch；DSH 桌面端按 npm 包名装本包后，
-# 当 profile 的 dsh.profile.bundles 列了本包时整层生效（App 插件页会自动写进去）。
+# Defined under dsh.bundle.patch in the root package.json; once the DSH desktop app
+# installs this package by npm name and the profile's dsh.profile.bundles lists it,
+# the whole layer takes effect (the app's plugin page writes that in automatically).
 #
-# 行 id 必须是 `zcode-executor`：行 id 是设置页寻址本插件 volatile Config
-# 的条目 id（同 dsh-llm-verifier / dsh-auto-approve 的约束），不是包名。
+# The row id must be `zcode-executor`: the row id is the settings page's entry id for
+# addressing this plugin's volatile Config (the same constraint as
+# dsh-llm-verifier / dsh-auto-approve), not the package name.
 - insert:
-    # host 半边：watch 子进程管理与 stream/snapshot/repo 路由（Task 3 起）；
-    # 浏览器半边（右栏「zcode 任务」面板）经 package.json 的 dsh.client 发现。
+    # host half: watch subprocess management and stream/snapshot/repo routing (since Task 3);
+    # the browser half (the right-sidebar "zcode tasks" panel) is discovered via
+    # dsh.client in package.json.
     - id: zcode-executor
-      # name 是加载器 import 的模块名，必须是 npm 包名（d3cee88 上移定义后曾漏改成
-      # 旧包名 dsh-zcode-executor，导致插件行加载不到、状态一直「未运行」）。
+      # name is the module name the loader imports, so it must be the npm package name
+      # (after the definition moved up in d3cee88 it was briefly left as the old package
+      # name dsh-zcode-executor, which made the plugin row fail to load and the status
+      # stay stuck at "not running").
       name: zcode-executor

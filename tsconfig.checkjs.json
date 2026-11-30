@@ -1,5 +1,5 @@
 {
-  "//": "ZCE-2：高风险状态文件的渐进式类型护栏。纯检查（noEmit），不进 files 发布白名单、不加构建步骤；tsc 是 devDependencies，运行时 dependencies 仍为空。放宽 strict 换「先跑起来」：真相是这些文件写于 checkJs 之前，逐文件收紧是后续工单。",
+  "//": "ZCE-2: a progressive type guardrail for the high-risk state files. Check-only (noEmit), not added to the files publish whitelist, and no build step; tsc is a devDependency and the runtime dependencies stay empty. strict is relaxed in exchange for 'get it running first': the truth is these files were written before checkJs, and tightening them file by file is a follow-up ticket.",
   "compilerOptions": {
     "target": "es2023",
     "lib": ["es2023"],

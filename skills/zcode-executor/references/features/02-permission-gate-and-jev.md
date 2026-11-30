@@ -1,37 +1,37 @@
-# 02 · 审批闸门与 Jev 前筛
+# 02 · The approval gate and the Jev pre-screen
 
-## 三级审批链
+## The three-level review chain
 
 ```
-permission.requested → 红线硬规则（本地零成本）
-                     → Jev 前筛（可选，apiKey 配置启用）
-                     → ZCode 快筛（与慢判共用 `review.model`/fast 档与 `review.thought`，默认 low；预算 300 tokens）
-                     → ZCode 慢判（同模型同思考档；预算 2000 tokens）
-                     → 仍不确定 → 挂起转人工（pending.json + 退出码 5）
+permission.requested → hard-rule red lines (local, zero cost)
+                     → Jev pre-screen (optional, enabled by apiKey config)
+                     → ZCode fast screen (shares `review.model`/the fast tier and `review.thought` with the slow judge, default low; 300-token budget)
+                     → ZCode slow judge (same model and thought level; 2000-token budget)
+                     → still unsure → suspend to a human (pending.json + exit code 5)
 ```
 
-## 不变量（违反即 bug）
+## Invariants (violating one is a bug)
 
-1. **裁决器只产出 `allow` 或 `ask`，绝不静默 `deny`**——拒绝动作只能由人工 `deny` 命令触发。模型给 `deny` 一律降级为 `ask`。
-2. **任何解析异常/超时一律安全降级为 `ask`**（写 `pending.json`）。解析器容忍 Markdown 加粗（`**允许**`）、前后空行与常见中文同义结论行；「Y 和 N 都出现」当 N——默认落到更谨慎的那边。
-3. **两条机械红线**先于一切模型调用：① `outside-worktree` 覆盖所有带路径参数的读写工具及缺有效路径参数的写工具（`ApplyPatch` 等），按内核语义逐段解析（`../` 与符号链接穿透同判），`os.tmpdir()` 本体（macOS 为 `/var/folders/...`，不是 `/tmp`；符号链接穿出仍拦）在白名单内；② `self-modify-approval` 拦截触碰数据目录或调用 `zcode-executor` CLI 的操作。
-4. **tool-summary 补全 `inputOmitted` 参数时严格按同名工具匹配**——绝不跨工具借用（3.14.1 真实 bug：`Read` 偷走过 `Write` 的参数）。
+1. **The adjudicator only produces `allow` or `ask`, never a silent `deny`** — a refusal can only be triggered by a human `deny` command. A model `deny` is always downgraded to `ask`.
+2. **Any parse error/timeout degrades safely to `ask`** (writes `pending.json`). The parser tolerates Markdown bold (`**允许**` — "allowed"), surrounding blank lines and common Chinese synonymous verdict lines; "both Y and N appear" counts as N — it defaults to the more cautious side.
+3. **The two mechanical red lines** run before any model call: ① `outside-worktree` covers all read/write tools with path arguments and write tools lacking a valid path argument (`ApplyPatch` etc.), parsing segment by segment with kernel semantics (`../` and symlink traversal are judged the same), with `os.tmpdir()` itself (on macOS `/var/folders/...`, not `/tmp`; symlink escapes are still blocked) inside the whitelist; ② `self-modify-approval` intercepts operations that touch the data directory or invoke the `zcode-executor` CLI.
+4. **When tool-summary fills in `inputOmitted` arguments it matches strictly by the same tool name** — it never borrows across tools (a real bug in 3.14.1: `Read` stole `Write`'s arguments).
 
-## 人工应答
+## Human answers
 
-- `approve <id>` / `deny <id>` / `answer <id> <文字>`：应答写 `answer.json`（带 requestId 防串答），runner 轮询拾取继续回合。
-- 陈年 `answer.json`（缺 `requestId` 或与当前挂起 `requestId` 不一致）会被直接丢弃——防止应答错位打到新挂起上。
-- 已挂起的会话再 `send --wait` 立刻退出码 5，不重复等待。
+- `approve <id>` / `deny <id>` / `answer <id> <text>`: the answer is written to `answer.json` (with requestId to prevent cross-answering); the runner polls it, picks it up and the turn continues.
+- A stale `answer.json` (missing `requestId`, or with a `requestId` different from the current suspension) is discarded outright — this prevents a misplaced answer from landing on a new suspension.
+- `send --wait` on an already-suspended session exits 5 immediately, without waiting again.
 
-## Jev 前筛
+## The Jev pre-screen
 
-- 配置：`~/.zcode-executor/config.json` 的 `review.jev.apiKey`（非空白即启用）。**key 绝不进命令行参数、环境变量、任务单或仓库文件**；配置文件必须 `chmod 600`（权限宽于 0600 直接报配置错误）。
-- 行为：pass 直接 allow 并结束审批（ZCode 零调用）；flag/error/skip 回落原 ZCode 链。正文省略、缺有效意图或必要输入截断时**本地 skip 不发 HTTP**（零成本保护）。
-- 没有环境变量 fallback，没有 mode/shadow 开关。`review.enabled:false` 关闭全部模型审批（此时 runner 连付费请求都不发）。
+- Config: `review.jev.apiKey` in `~/.zcode-executor/config.json` (any non-blank value enables it). **The key never goes into command-line arguments, environment variables, task files or repository files**; the config file must be `chmod 600` (permissions wider than 0600 are a hard config error).
+- Behavior: pass allows directly and ends the review (zero ZCode calls); flag/error/skip fall back to the original ZCode chain. When the body is omitted, there is no valid intent, or a required input was truncated, it **skips locally without an HTTP call** (zero-cost protection).
+- No environment-variable fallback, no mode/shadow switches. `review.enabled:false` turns off **all** model review (the runner then does not even send paid requests).
 
 ## Gotchas
 
-1. **排障先读 `error.data.details`**——模型调用报错的真原因（方法名/错误码）在 details，顶层 message 常为套话。
-2. **挂起不是危险判据也不是放行依据**——先核对任务单与已有授权，能确认的按规则应答；越界或无法确认带依据转用户。
-3. **复杂命令本身不是 Jev skip 的理由**——skip 只看输入完整性，不看命令复杂度。
-4. **`createComplete` 超时先 `cancelGenerateText`（operationId 一致）再抛**——孤儿 generateText 会继续烧钱。
+1. **For troubleshooting, read `error.data.details` first** — the real cause of a model-call error (method name/error code) is in details; the top-level message is often boilerplate.
+2. **A suspension is not a danger signal, nor grounds for approval** — check the task file and the existing authorization first; answer what you can confirm per the rules; escalate what is out of scope or unverifiable to the user with the evidence.
+3. **A complex command by itself is not a reason for Jev to skip** — skip looks only at input completeness, not at command complexity.
+4. **On `createComplete` timeout, call `cancelGenerateText` first (same operationId), then throw** — orphaned generateText calls keep burning money.

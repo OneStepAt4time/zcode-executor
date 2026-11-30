@@ -1,26 +1,26 @@
-# 04 · 观察面板与 DSH 插件
+# 04 · The watch pane and the DSH plugin
 
-## watch --json 行协议
+## The watch --json line protocol
 
-`watch` 只读、常驻：盯登记簿里所有会话，某条快照有变化就输出一次**完整快照**（单行 JSON）。这是 Claude Code 观察面板 mod 与 `dsh-plugin/` 唯一的数据来源——插件与 CLI 的耦合仅此一条行协议。
+`watch` is read-only and long-lived: it watches all sessions in the registry and, whenever a snapshot changes, outputs one **complete snapshot** (single-line JSON). It is the only data source for the Claude Code watch-pane mod and `dsh-plugin/` — the plugin's only coupling to the CLI is this line protocol.
 
-**行为契约**：
+**Behavior contract**:
 
-1. 快照是完整的不是增量的——消费方不需要合并状态，直接整条替换。
-2. 退出条件全以 0 退：stdout EPIPE（读方断开）、父进程没了（ppid 变 1）、SIGTERM/SIGINT。不靠 stdin。
-3. 单条会话读文件出错只跳过这条（stderr 一行 `watch: <id> <原因>`）；登记簿连续 10 轮读不出才以 1 退出。
-4. 轮询参数走环境变量（`ZCODE_EXECUTOR_WATCH_POLL_MS` 等，默认 200ms/2000ms idle/300ms debounce），不是 CLI 旗标。
+1. Snapshots are complete, not incremental — consumers don't merge state; they replace the whole line.
+2. All exit conditions exit with 0: stdout EPIPE (the reader disconnected), the parent process is gone (ppid became 1), SIGTERM/SIGINT. It does not rely on stdin.
+3. A file-read error for a single session only skips that session (one stderr line, `watch: <id> <reason>`); only 10 consecutive failed reads of the registry exit with 1.
+4. The polling parameters come from environment variables (`ZCODE_EXECUTOR_WATCH_POLL_MS` etc., defaults 200ms / 2000ms idle / 300ms debounce), not from CLI flags.
 
-## Claude Code hooks（hooks/）
+## Claude Code hooks (hooks/)
 
-**红线：hooks/ 运行环境没有完整 Node 能力，绝对禁止 import 根 `lib/`（含 `lib/errors.mjs`）**——静态扫描（check-boundaries）直接红；共用的小逻辑保持自包含在 `hooks/` 内。hooks 与后端的通信只有 stdio 单行 JSON。
+**Red line: hooks/ runs in an environment without full Node capabilities; importing root `lib/` (including `lib/errors.mjs`) is absolutely forbidden** — the static scan (check-boundaries) goes red immediately; keep shared small logic self-contained inside `hooks/`. The only channel between hooks and the backend is stdio single-line JSON.
 
 ## dsh-plugin/
 
-与 CLI 唯一耦合是 spawn `watch --json` 并逐行消费。**不得 import 根 `lib/`**（同一条静态红线）。插件自身的 SPEC 与 mockup 在 `dsh-plugin/` 目录内自治。
+Its only coupling to the CLI is spawning `watch --json` and consuming it line by line. **Importing root `lib/` is forbidden** (the same static red line). The plugin's own SPEC and mockup live autonomously inside the `dsh-plugin/` directory.
 
 ## Gotchas
 
-1. **输出终端控制字符会被中和**（审计 D9-①）：执行端可控文本（挂起回显、流式回复）里的控制字符换成可见转义，但换行/制表保留，`--json` 解析回来一字不差——消费方不要再做二次转义。
-2. **watch 的 phase 文本是中文人读形**（执行中/挂起/执行进程已中断）——机器消费用 `phase` 字段原值，别解析中文。
-3. **`watch` 快照不含 `proofSummary`**：`proofSummary` 只在 `status --json`、`runs/<id>/last.json` 与 `send`/`follow` 结束摘要里提供；`prematureStop` 或失败命令是打回信号，没有 `proof.json` 时为 `null`（不打扰）。
+1. **Control characters in the output are neutralized** (audit D9-①): control characters in executor-controlled text (suspension echoes, streamed replies) are replaced with visible escapes, but newlines/tabs are kept, and `--json` parses them back exactly — consumers must not escape a second time.
+2. **watch's phase text is the Chinese human-readable form** (执行中 / 挂起 / 执行进程已中断 — "running" / "suspended" / "run process interrupted") — machine consumers use the raw `phase` field value; don't parse the Chinese.
+3. **The `watch` snapshot does not include `proofSummary`**: `proofSummary` is provided only in `status --json`, `runs/<id>/last.json` and the end-of-turn summaries of `send`/`follow`; `prematureStop` or failed commands are the reject signal, and it is `null` when there is no `proof.json` (simply absent, not an error).

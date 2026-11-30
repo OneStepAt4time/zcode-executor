@@ -52,14 +52,19 @@
 //   serverRequestsDelayMs: 0                               这些请求延后多少毫秒再发（留时间给 attach）
 //   strayEvents:       [{sessionId, type?, params?, method?}]  回合结束后发的事件通知；
 //                                                          method 缺省 session/event，sessionId 可指别人的，params 透传
-//   turns:             [{ events, permission, permissions, question, hang, fail }]
-//                                                          第 n 次 session/send 用第 n 个 turn
+//   turns:             [{ events, permission, permissions, question, questions, hang, fail }]
+//                          第 n 次 session/send 用第 n 个 turn
 //     events:     [{type, payload, delayMs?}]              turn.started 之后依次推的 session/event
 //     permission: {toolName, input, reason, options?, requestId?}  发 interaction/requestPermission 并等应答；
 //                                                         requestId 给了就原样用（测对端复用 requestId），不给自己编
 //     permissions: [同上, …]                              一回合连续多次挂起（T2.6 真机形状），依序发
-//     question:   {questions, schema?, toolCallId?}       发 interaction/requestUserInput 并等应答；
-//                                                         schema/toolCallId 透传，可造 ExitPlanMode 形状
+//     question:   {questions, schema?, toolCallId?, input?}
+//                                                         发 interaction/requestUserInput 并等应答；
+//                                                         schema/toolCallId 透传，可造 ExitPlanMode 形状.
+//                                                         input is passed through as well: a plan proposal (ExitPlanMode) is
+//                                                         schema {interaction:"plan_approval"} + input.plan and no questions
+//     questions:  [same as question, …]                   several requestUserInput requests in one turn (for example feedback,
+//                                                         then the revised plan), sent in order; turn.question is the one-item form
 //     completeDelayMs: 800                                    应答之后到 completed 之间睡多少毫秒（T2.8）
 //     hang:       true                                    不再推任何事件
 //     fail:       {code, message}                         推 turn.failed（payload.error）。闲时号失效用
@@ -427,6 +432,23 @@ const pushEvent = (sessionId, type, payload) => {
 // hang / fail 没走正常收尾的残留不该排进下一回合（权宜：mock 单会话假设，与 activeTurn 同）
 const pendingSteers = [];
 
+// ExitPlanMode is announced as requestUserInput with schema.interaction "plan_approval". zcode.cjs compares this
+// one answer by exact value: the key is the fixed "Review this implementation plan." and the value must be
+// `approve` (docs/verified.md「AskUserQuestion 应答的处理」, source read 2026-09-08); anything else, including an
+// empty answers object, leaves the plan unapproved. On approve the session switches to build and the same turn
+// goes on building. That switch was not observed on a real machine (only the AskUserQuestion answer path was,
+// verified.md 2026-09-08): it follows the source rule and the app's plan-then-build flow. What the mock made of
+// the answer goes to the record file, so a test can tell an approval the app-server would accept from one it would not.
+const PLAN_APPROVAL_QUESTION = 'Review this implementation plan.';
+function settlePlanApproval(sessionId, question, answer) {
+  if (question.schema?.interaction !== 'plan_approval') return;
+  const approved = answer?.action === 'accept' && answer.content?.answers?.[PLAN_APPROVAL_QUESTION] === 'approve';
+  const session = state.sessions.find((s) => s.sessionId === sessionId); // a resumed session was never created here
+  const modeBefore = session?.mode ?? 'unknown';
+  if (approved && session) session.mode = 'build';
+  record({ recorded: 'planApproval', sessionId, approved, modeBefore, modeAfter: approved ? 'build' : modeBefore });
+}
+
 async function runTurn(sessionId, sendParams) {
   const turn = script.turns?.[state.sendCount] ?? {};
   state.sendCount += 1;
@@ -526,13 +548,16 @@ async function runTurn(sessionId, sendParams) {
     });
     log(`permission answered: ${JSON.stringify(answer)}`);
   }
-  if (turn.question) {
+  // Several user-input requests in one turn go out in order, like permissions; turn.question is the one-item form
+  for (const question of turn.questions ?? (turn.question ? [turn.question] : [])) {
     if (stopped()) return;
-    const params = { sessionId, questions: turn.question.questions };
-    if (turn.question.schema !== undefined) params.schema = turn.question.schema; // T0.3c 第 12 条：透传可造 ExitPlanMode 形状
-    if (turn.question.toolCallId !== undefined) params.toolCallId = turn.question.toolCallId;
+    const params = { sessionId, questions: question.questions };
+    if (question.schema !== undefined) params.schema = question.schema; // T0.3c 第 12 条：透传可造 ExitPlanMode 形状
+    if (question.toolCallId !== undefined) params.toolCallId = question.toolCallId;
+    if (question.input !== undefined) params.input = question.input; // a plan proposal carries its plan here
     const answer = await askServer('interaction/requestUserInput', params);
     log(`question answered: ${JSON.stringify(answer)}`);
+    settlePlanApproval(sessionId, question, answer);
   }
   // T2.8：应答之后到 completed 之间留时间窗，让测试能在「挂起已消费、回合未结束」时起 follow
   if (turn.completeDelayMs) await sleep(turn.completeDelayMs);

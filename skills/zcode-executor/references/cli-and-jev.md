@@ -1,68 +1,68 @@
-# Jev 前筛配置与审批链（zcode-executor 详细参考）
+# Jev pre-screen configuration and the review chain (zcode-executor detailed reference)
 
-[Jev](https://docs.typesafe.ai/introduction) 是 TypeSafe 的结构化判断模型：返回概率而不是生成解释。它**不执行任务、不替代原 ZCode 快筛**，只是在证据足够时让动作提前通过。在红线和 `allow_once` 检查之后，审批链是三档：
+[Jev](https://docs.typesafe.ai/introduction) is TypeSafe's structured judgment model: it returns probabilities instead of generated explanations. It **does not execute tasks and does not replace the original ZCode fast screen**; it only lets actions pass early when the evidence is sufficient. After the red lines and the `allow_once` check, the review chain has three tiers:
 
 ```text
-红线与 allow_once 检查通过后
-  → Jev 前筛：明确通过就放行；其余进入下一层
-  → ZCode 快筛（默认 fast + low）：通过就放行；未通过进入下一层
-  → ZCode 慢判：放行或转人工
+After the hard-rule and allow_once checks pass
+  → Jev pre-screen: an explicit pass lets the action through; anything else goes to the next layer
+  → ZCode fast screen (default fast + low): a pass lets it through; otherwise to the next layer
+  → ZCode slow judge: allow, or hand to a human
 ```
 
-前筛检查五类风险：任务边界冲突、工作目录外写入、凭据暴露或敏感数据外发、破坏性或外部副作用、与任务无关的操作。五项概率均不高于 `0.20` 才可能提前通过——这是筛选阈值，不是安全保证。Jev 当前总预算 10 秒，独立于 ZCode 的 `review.timeoutMs`；通过能省掉后续审批调用，未通过则多一段串行等待，实际速度与费用收益取决于通过率。
+The pre-screen checks five risk classes: task-boundary conflicts, writes outside the working directory, credential exposure or sensitive-data exfiltration, destructive or external side effects, and operations unrelated to the task. All five probabilities must be no higher than `0.20` for an early pass to be possible — this is a screening threshold, not a safety guarantee. Jev's total budget is currently 10 seconds, independent of ZCode's `review.timeoutMs`; a pass saves the later review calls, a non-pass adds one more serial wait, and the actual speed and cost benefit depends on the pass rate.
 
-## 1. 配置 API key
+## 1. Configure the API key
 
-从 [TypeSafe 官方站点](https://typesafe.ai/) 获取自己的 key（参考[官方快速开始](https://docs.typesafe.ai/introduction/quickstart)）。它与 ZCode 的 provider key 是两套独立凭据，不需要修改 ZCode App 的配置。编辑 `~/.zcode-executor/config.json`（配了 `ZCODE_EXECUTOR_HOME` 就编辑那个目录下的），**已配置的字段要合并不要整份覆盖**——保留 `allowedRoots`、provider 等其他设置：
+Get your own key from [the TypeSafe official site](https://typesafe.ai/) (see the [official quickstart](https://docs.typesafe.ai/introduction/quickstart)). It is a separate credential from ZCode's provider keys; you do not need to touch the ZCode App's config. Edit `~/.zcode-executor/config.json` (or the file in that directory if `ZCODE_EXECUTOR_HOME` is set), **merging configured fields, never overwriting the whole file** — keep `allowedRoots`, the provider settings and everything else:
 
 ```json
 {
   "review": {
     "jev": {
-      "apiKey": "jev_请替换为你自己的密钥"
+      "apiKey": "jev_REPLACE_WITH_YOUR_OWN_KEY"
     }
   }
 }
 ```
 
-**不要**把真实 key 放进命令参数、shell 环境变量、任务单、聊天消息、提交进仓库的示例、issue 或日志——只此一处叮嘱，后面不再重复。上面的值只是占位符，真实 key 不要求这个前缀。没有环境变量 fallback，也没有 mode/shadow 之类的开关。
+**Never** put the real key into command arguments, shell environment variables, task files, chat messages, committed examples, issues or logs — this is the only place this warning is given; it is not repeated below. The value above is just a placeholder; real keys do not require that prefix. There is no environment-variable fallback and no mode/shadow-style switches.
 
-### proxy（可选）
+### proxy (optional)
 
-Jev 端点直连不通时，在同一个 `review.jev` 对象里加 `proxy`。接受 `http://` 或 `https://` 地址，可带 `user:pass@` 凭据（以 Basic `Proxy-Authorization` 发送）；只有 Jev 的 HTTPS 请求经该代理的 CONNECT 隧道发出，ZCode 派单链路和 app-server 的流量不受影响。不支持 `socks5://`；未配 `review.jev.apiKey` 时该字段不生效：
+When the Jev endpoint is unreachable directly, add `proxy` to the same `review.jev` object. It accepts `http://` or `https://` addresses, optionally with `user:pass@` credentials (sent as a Basic `Proxy-Authorization`); only Jev's HTTPS requests go through that proxy's CONNECT tunnel — the ZCode dispatch chain and the app-server's traffic are unaffected. `socks5://` is not supported; the field has no effect when `review.jev.apiKey` is not configured:
 
 ```json
 {
   "review": {
     "jev": {
-      "apiKey": "jev_请替换为你自己的密钥",
+      "apiKey": "jev_REPLACE_WITH_YOUR_OWN_KEY",
       "proxy": "http://127.0.0.1:7890"
     }
   }
 }
 ```
 
-### review.jev.model（可选）
+### review.jev.model (optional)
 
-模型 ID 或别名，默认 `jev-latest`。前筛的阈值和 schema 是按 `jev-1.13.0` 调的；钉成版本号可回到当时的旧行为。
+A model id or alias, default `jev-latest`. The pre-screen's threshold and schema were tuned for `jev-1.13.0`; pinning the version number restores that behavior.
 
-## 2. 保护配置文件
+## 2. Protect the config file
 
-文件必须已存在，随后收紧权限（自定义配置目录就替换路径）：
+The file must already exist; then tighten the permissions (substitute your path if you use a custom config directory):
 
 ```bash
 chmod 600 ~/.zcode-executor/config.json
 ```
 
-配置了 `review.jev.apiKey` 后，`config.json` 必须由当前 UID 拥有、是普通非符号链接文件、权限不宽于 `0600`（仅属主可访问），否则 zcode-executor 拒绝读取、报配置错误。key 只存在这个文件里，只作为 Jev Authorization 发出，绝不复制进事件、挂起状态、runner 日志或 app-server 进程。
+Once `review.jev.apiKey` is configured, `config.json` must be owned by the current UID, be a regular non-symlink file, and have permissions no wider than `0600` (owner-only access); otherwise zcode-executor refuses to read it and raises a config error. The key lives only in this file and is only sent as the Jev Authorization header; it is never copied into events, suspension state, runner logs or the app-server process.
 
-## 3. 验证与生效
+## 3. Verify and take effect
 
 ```bash
 zcode-executor doctor --json
 ```
 
-审批开启且 key 已配置时，输出的 `review` 段应包含：
+With review enabled and the key configured, the `review` section of the output should contain:
 
 ```json
 "review": {
@@ -73,12 +73,12 @@ zcode-executor doctor --json
 }
 ```
 
-`doctor` 不联网调用 Jev，所以它只确认配置与所选链路，**不验证 TypeSafe key 是否有效、账户额度或网络连通性**。`fastScreen` 是兼容字段，不表示 Jev 替代了原快筛。`review.pipeline` 的四种取值：有 key 为 `['jev','zcode-fast','zcode-slow']`，无 key 为 `['zcode-fast','zcode-slow']`，审批禁用为 `[]`，配置失败为 `null`。
+`doctor` makes no network calls to Jev, so it only confirms the configuration and the chosen chain — **it does not verify that the TypeSafe key is valid, the account quota, or network reachability**. `fastScreen` is a compatibility field and does not mean Jev replaced the original fast screen. The four possible values of `review.pipeline`: with a key `['jev','zcode-fast','zcode-slow']`; without a key `['zcode-fast','zcode-slow']`; review disabled `[]`; config failure `null`.
 
-配置由新启动的 runner 读取，已有 runner 不热更新——等当前 runner 退出后再投递才会生效。实际审批记录在 `executor.gate.preScreen`：`pass / flag / error / skip` 加筛选后的诊断信息，不记 key 或完整 Jev state。
+The config is read by newly started runners; existing runners do not hot-reload — the change takes effect only after the current runner exits and you dispatch again. Actual review records land in `executor.gate.preScreen`: `pass / flag / error / skip` plus the post-screening diagnostics; no key or full Jev state is recorded.
 
-## 本地 skip 与回退行为
+## Local skips and fallback behavior
 
-- Write/Edit/MultiEdit 的正文不发给 Jev，这类动作目前直接本地跳过前筛；缺少有效意图、必要输入被截断、凭据无法可靠脱敏时也跳过，**不产生 Jev HTTP 请求**。命令复杂本身不是跳过理由。
-- Jev 标记风险（flag）、超时、网络错误或响应非法，都回到原 ZCode 快筛——不是直接拒绝、也不是强制慢判。ZCode 快筛调用失败仍转人工。
-- `review.enabled:false` 关闭包括 Jev 在内的**全部**模型审批；红线仍生效，其余审批请求转人工。只想停用 Jev 就删除 `review.jev.apiKey`（或留成全空白），保留原 ZCode 快筛与慢判链。
+- The bodies of Write/Edit/MultiEdit are not sent to Jev; such actions currently skip the pre-screen locally. It also skips when there is no valid intent, a required input was truncated, or credentials cannot be reliably redacted — **no Jev HTTP request is made**. Command complexity by itself is not a reason to skip.
+- If Jev flags a risk (flag), times out, hits a network error or returns an invalid response, it falls back to the original ZCode fast screen — not an outright refusal and not a forced slow judge. If the ZCode fast-screen call itself fails, it still goes to a human.
+- `review.enabled:false` turns off **all** model review including Jev; red lines still apply, and the remaining review requests go to a human. To disable only Jev, delete `review.jev.apiKey` (or leave it entirely blank), keeping the original ZCode fast-screen and slow-judge chain.

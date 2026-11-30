@@ -1,24 +1,24 @@
 #!/usr/bin/env node
-// 本文件负责：zcode-executor 的子命令分发——--json 与退出码表（PRD 第 4 节）在这里收口，
-// 每个子命令的实现拆在 lib/cli/<name>.mjs（评审 T2.3b 第 12 条）。不含协议细节，
-// 也不直接 import 协议层；未知命令列出可用命令。
+// This file: subcommand dispatch for zcode-executor — the --json and exit-code tables (PRD section 4) converge here;
+// each subcommand's implementation lives in lib/cli/<name>.mjs (review T2.3b item 12). Contains no protocol details,
+// and does not import the protocol layer directly; unknown commands list the available commands.
 import process from 'node:process';
 import { ExecutorError } from '../lib/errors.mjs';
 import { redactSecrets } from '../lib/scrub.mjs';
 import { COMMANDS, USAGE } from '../lib/cli/common.mjs';
 import { guardOutput } from '../lib/cli/terminal.mjs';
 
-// 先于任何输出：执行端可控的文本不带着终端控制字符上屏（审计 D9-①，lib/cli/terminal.mjs）
+// Before any output: text the executor controls never reaches the screen carrying terminal control characters (audit D9-①, lib/cli/terminal.mjs)
 guardOutput(process.stdout, process.stderr);
 
 const argv = process.argv.slice(2);
 const cmd = argv[0];
 
 try {
-  // 测试钩子（T2.6 第 2 条）：注入一个普通 Error 走下面的统一出口，验证非 ExecutorError
-  // 一律退 1（RULES §5）、不打堆栈。正常使用不会带这个环境变量
+  // Test hook (T2.6 item 2): injects a plain Error through the unified exit below, verifying that non-ExecutorError
+  // always exits 1 (RULES §5) with no stack trace. Normal use never sets this env var
   if (process.env.ZCODE_EXECUTOR_TEST_THROW) throw new Error(process.env.ZCODE_EXECUTOR_TEST_THROW);
-  // 内部命令：detached runner 的入口，不走公开命令表
+  // Internal command: the detached runner's entry point, not part of the public command table
   if (cmd === '_runner') {
     const { run } = await import('../lib/cli/runner.mjs');
     await run(argv.slice(1));
@@ -28,15 +28,16 @@ try {
   } else if (cmd === '--help' || cmd === '-h') {
     console.log(USAGE);
   } else if (!COMMANDS.includes(cmd)) {
-    console.error(`zcode-executor: 不认识的命令 ${cmd}。可用命令：${COMMANDS.join('、')}`);
+    console.error(`zcode-executor: unknown command ${cmd}. Available commands: ${COMMANDS.join(', ')}`);
     process.exitCode = 1;
   } else {
     const { run } = await import(`../lib/cli/${cmd}.mjs`);
     await run(argv.slice(1));
   }
 } catch (err) {
-  // 未接住的错统一一行 stderr + 退出码（RULES §5）；非 ExecutorError 默认只打 message，
-  // 设 ZCODE_EXECUTOR_DEBUG=1 才打堆栈（评审 T2.1b 第 11 条），且多打一行脱敏后的 details（T2.9 第 9 条）
+  // An uncaught error uniformly becomes one stderr line + exit code (RULES §5); non-ExecutorError prints only the
+  // message by default, with a stack trace only when ZCODE_EXECUTOR_DEBUG=1 (review T2.1b item 11), plus one extra
+  // line with the scrubbed details (T2.9 item 9)
   const prefix = cmd && (COMMANDS.includes(cmd) || cmd === '_runner') ? cmd : 'zcode-executor';
   const isOurs = err instanceof ExecutorError;
   const detail = isOurs || !process.env.ZCODE_EXECUTOR_DEBUG ? err?.message : err?.stack;

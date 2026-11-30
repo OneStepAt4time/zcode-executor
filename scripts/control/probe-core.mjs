@@ -1,13 +1,16 @@
-// 本文件负责：零 token 探针（AGENTS.md 硬约束：先走零 token 路径）——按 3.12.2 协议（decisions D14）
-// 走一遍 读表 → pickProvider → writePersonalProviderFile → spawn（personalProviderFile、providerAuth、
-// secrets）→ 确认两个被删方法/字段仍报错（workspace/updateProviderRegistry → -32601，
-// create 带 runtimeModel → -32602）→ 新形状 create（model + 顶层 thoughtLevel + toolDenylist 试探）→
-// session/subscribe → session/list → session/resume → session/close → 收场，每步打一行 JSON 到 stdout，
-// 给 docs/verified.md 攒真机事实。
-// 不负责：发 session/send（绝不发，探针零 token）、会话编排（那是上层的事）。
-// 用法：node scripts/probe.mjs。单步失败不中断，能继续的步骤继续；全局兜底见 main() 的 catch。
-// 所有 stdout 输出先过 redactSecrets 再过 scrubValues（按值抹 apiKey）；个人 provider 文件用完
-// 在 finally 里 dispose（RULES §6：密钥只落这一个临时文件，收场即删）。
+// This file: the zero-token probe (AGENTS.md hard constraint: take the zero-token path first) — following the
+// 3.12.2 protocol (decisions D14), it walks read registry → pickProvider → writePersonalProviderFile → spawn
+// (personalProviderFile, providerAuth, secrets) → confirm the two removed methods/fields still error
+// (workspace/updateProviderRegistry → -32601, create with runtimeModel → -32602) → the new-shape create
+// (model + top-level thoughtLevel + a toolDenylist probe) → session/subscribe → session/list → session/resume →
+// session/close → wrap up, printing one JSON line per step to stdout, accumulating real-device facts for
+// docs/verified.md.
+// Not responsible for: sending session/send (never sent; the probe is zero-token) or session orchestration
+// (that belongs to higher layers).
+// Usage: node scripts/probe.mjs. A failed step does not abort the run; steps that can continue do continue.
+// The global safety net is main()'s catch.
+// All stdout output passes redactSecrets first, then scrubValues (scrubs apiKey by value); the personal provider
+// file is disposed in finally when done (RULES §6: the key lands only in this one temp file and is deleted at wrap-up).
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -26,7 +29,7 @@ import {
 } from '../../lib/providers.mjs';
 import { redactSecrets, scrubValues } from '../../lib/scrub.mjs';
 
-// registry 里的 apiKey 值，读表后填上；每行输出序列化后先按值抹一遍、再按键名抹一遍
+// apiKey values from the registry, filled in after reading it; every output line is scrubbed by value first, then by key name, after serialization
 let outSecrets = [];
 const emit = (obj) => console.log(scrubValues(JSON.stringify(redactSecrets(obj)), outSecrets));
 const okStep = (step, extra) => emit({ step, ok: true, ...extra });
@@ -38,20 +41,21 @@ function errorOf(err) {
 }
 
 /**
- * 期望这个请求被拒——3.12 删掉的方法/字段必须报 expectedCode。报别的错误码或者意外成功
- * 都算 ok:false（协议可能又变了，值得留意）；报对了打 ok:true，意思是「确认已删」。
+ * Expects this request to be rejected — a method/field removed in 3.12 must report expectedCode. A different error
+ * code or an unexpected success counts as ok:false (the protocol may have changed again, worth noting); reporting
+ * the right code emits ok:true, meaning "confirmed removed".
  */
 async function expectGone(step, request, expectedCode) {
   try {
     const result = await request();
-    emit({ step, ok: false, note: '预期报错却成功了，协议可能又变了', result });
+    emit({ step, ok: false, note: 'expected an error but the request succeeded; the protocol may have changed again', result });
   } catch (err) {
     const code = err instanceof ExecutorError ? err.details?.code : undefined;
     emit({ step, ok: code === expectedCode, expectedCode, actualCode: code, message: err.message });
   }
 }
 
-/** 会话列表的形状协议文档没写死，防御式提取所有 sessionId。 */
+/** The protocol docs do not pin down the session list's shape; defensively extract every sessionId. */
 function extractSessionIds(result) {
   const list = Array.isArray(result) ? result : result?.sessions ?? result?.items;
   if (!Array.isArray(list)) return [];
@@ -61,11 +65,11 @@ function extractSessionIds(result) {
 async function main() {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'zcode-probe-'));
   try {
-    // workspace 是个 git 仓库更接近真实；init 失败只警告，不挡探针
+    // A git repo as the workspace is closer to reality; an init failure only warns and does not block the probe
     try {
       execFileSync('git', ['init', '--quiet'], { cwd: dir, stdio: 'ignore' });
     } catch (err) {
-      console.error(`probe: git init 失败（${err.message}），继续用普通目录`);
+      console.error(`probe: git init failed (${err.message}); continuing with a plain directory`);
     }
     await runProbe(dir);
   } finally {
@@ -74,7 +78,7 @@ async function main() {
 }
 
 async function runProbe(dir) {
-  // 读表 → pickProvider：失败就没法往下走个人文件与 spawn，直接报错收场
+  // Read registry → pickProvider: on failure the personal file and spawn cannot proceed, so report the error and wrap up
   let provider;
   try {
     const registry = readProviderRegistry();
@@ -87,7 +91,7 @@ async function runProbe(dir) {
     return;
   }
 
-  // 个人 provider 文件（D14）：里面的 apiKey 和 registry 里的同一个值，重复加一次也无妨（outSecrets 去重）
+  // Personal provider file (D14): its apiKey holds the same value as the registry's; adding it again is harmless (outSecrets dedupes)
   let personalFile;
   try {
     personalFile = writePersonalProviderFile(provider);
@@ -103,7 +107,7 @@ async function runProbe(dir) {
     await runWithClient(dir, provider, personalFile);
   } finally {
     personalFile.dispose();
-    const existsAfter = existsSync(personalFile.path); // 应为 false：确认密钥文件真的删了
+    const existsAfter = existsSync(personalFile.path); // should be false: confirm the key file is really gone
     emit({ step: 'dispose', ok: !existsAfter, existsAfter });
   }
 }
@@ -126,7 +130,8 @@ async function runWithClient(dir, provider, personalFile) {
 
   const workspace = { workspacePath: dir, workspaceKey: dir };
 
-  // 两个 3.12 删掉的方法/字段：确认已删（verified.md「3.12.2 直连探针实测」表第 2、3 行；decisions D10、D11）
+  // The two methods/fields removed in 3.12: confirm they are gone (rows 2 and 3 of the "3.12.2 direct-probe field
+  // results" table in verified.md; decisions D10, D11)
   await expectGone(
     'updateProviderRegistry-gone',
     () =>
@@ -154,13 +159,14 @@ async function runWithClient(dir, provider, personalFile) {
     -32602,
   );
 
-  // 新形状 create 共用的模型选择（deferred 与 immediate 两条链都用）
+  // Model selection shared by the new-shape create (both the deferred and immediate chains use it)
   const modelId = provider.models[0]?.modelId;
   const model = buildModelSelection(provider, modelId, 'high');
 
-  // 规格零额度链（R1-7）：deferred create → list 断言【不含】→ close。
-  // 真机事实（verified.md 198 行）：deferred 建的会话 create 成功、close 回 {closed:true}，
-  // 前后 session/list 都不列它——deferred 链的列表契约是「不出现」，与 immediate 相反。
+  // Spec zero-credit chain (R1-7): deferred create → list asserting [absent] → close.
+  // Real-device facts (verified.md line 198): a deferred session's create succeeds and close returns {closed:true},
+  // while session/list before and after never lists it — the deferred chain's list contract is "not present",
+  // the opposite of immediate.
   let deferredId = null;
   try {
     const dc = await client.request(
@@ -188,11 +194,11 @@ async function runWithClient(dir, provider, personalFile) {
       failStep('close-deferred', err);
     }
   } else {
-    emit({ step: 'list-excludes-deferred', ok: false, error: 'deferred create 未成功，无法断言列表契约' });
-    emit({ step: 'close-deferred', ok: false, error: 'deferred create 未成功' });
+    emit({ step: 'list-excludes-deferred', ok: false, error: 'deferred create did not succeed; cannot assert the list contract' });
+    emit({ step: 'close-deferred', ok: false, error: 'deferred create did not succeed' });
   }
 
-  // 新形状 create：model + 顶层 thoughtLevel + toolDenylist 试探（docs/reference/zcode-app-server-protocol.md「3.12.2 变化」）
+  // New-shape create: model + top-level thoughtLevel + a toolDenylist probe ("3.12.2 changes" in docs/reference/zcode-app-server-protocol.md)
   const createParams = {
     workspace,
     mode: 'build',
@@ -208,7 +214,7 @@ async function runWithClient(dir, provider, personalFile) {
     okStep('create', { result: created });
   } catch (err) {
     failStep('create', err);
-    // toolDenylist 可能不被接受，去掉再建一次看结果
+    // toolDenylist may not be accepted; drop it and create once more to see the result
     const { toolDenylist: _dropped, ...withoutDenylist } = createParams;
     try {
       created = await client.request('session/create', withoutDenylist, { timeoutMs: 20_000 });
@@ -232,7 +238,7 @@ async function runWithClient(dir, provider, personalFile) {
       failStep('subscribe', err);
     }
   } else {
-    console.error('probe: 没拿到 sessionId，跳过 session/subscribe');
+    console.error('probe: no sessionId, skipping session/subscribe');
   }
 
   try {
@@ -253,7 +259,7 @@ async function runWithClient(dir, provider, personalFile) {
       failStep('resume', err);
     }
   } else {
-    console.error('probe: 没拿到 sessionId，跳过 session/resume');
+    console.error('probe: no sessionId, skipping session/resume');
   }
 
   if (sessionId !== undefined) {
@@ -264,7 +270,7 @@ async function runWithClient(dir, provider, personalFile) {
       failStep('close', err);
     }
   } else {
-    console.error('probe: 没拿到 sessionId，跳过 session/close');
+    console.error('probe: no sessionId, skipping session/close');
   }
 
   const exitInfo = await client.close();
@@ -272,7 +278,7 @@ async function runWithClient(dir, provider, personalFile) {
   process.exitCode = exitInfo.code ?? 1;
 }
 
-/** 可编程入口：跑完整探针，返回退出码（0 全绿）；供 control zero-token 子进程调用。 */
+/** Programmable entry: runs the full probe and returns the exit code (0 = all green); called as a subprocess by the control zero-token command. */
 export async function runZeroTokenProbe() {
   try {
     await main();
@@ -283,7 +289,7 @@ export async function runZeroTokenProbe() {
   return process.exitCode ?? 0;
 }
 
-// 直接执行时（node scripts/control/probe-core.mjs）自动跑
+// Runs automatically when executed directly (node scripts/control/probe-core.mjs)
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   await runZeroTokenProbe();
 }
