@@ -1,6 +1,8 @@
-// 三个 HTTP 路由（src/routes.ts）的测试：fake deps 收集 webServer.register 调用、假 admit、
-// 假 watch（结构同 WatchProcess），断言只看外部行为——注册了什么、admit 拒没拒、响应写了什么、
-// 订阅/退订与连接计数、repo 判定与缓存。真 git 仓用临时目录（git init + worktree），零额度。
+// Tests for the three HTTP routes (src/routes.ts): fake deps collect the webServer.register
+// calls, with a fake admit and a fake watch (same structure as WatchProcess); assertions only
+// look at external behavior — what was registered, whether admit refused, what was written in
+// responses, subscribe/unsubscribe and the connection count, and repo resolution plus caching.
+// Real git repos use temp directories (git init + worktree), costing zero quota.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync as realExecFileSync } from 'node:child_process';
@@ -15,7 +17,7 @@ const STREAM = '/zcode-executor/stream';
 const SNAPSHOT = '/zcode-executor/snapshot';
 const REPO = '/zcode-executor/repo';
 
-/** 假响应：记下头、状态码与写出的块；'close' 靠 emit 模拟客户端断开。 */
+/** Fake response: records headers, the status code and written chunks; 'close' is simulated by emitting. */
 class FakeRes extends EventEmitter {
   headers = {};
   status = null;
@@ -31,7 +33,7 @@ class FakeRes extends EventEmitter {
 
 const fakeReq = (url) => ({ method: 'GET', url, headers: {} });
 
-/** 假 watch：结构同 WatchProcess，能手动喂行与连接事件，记下订阅与计数。 */
+/** Fake watch: same structure as WatchProcess, able to hand-feed lines and link events, recording subscriptions and counts. */
 function fakeWatch(snapshot = { link: 'live', message: null, synced: true, table: { a: { id: 'a', phase: 'running' } } }) {
   const listeners = new Set();
   const counts = { add: 0, remove: 0 };
@@ -49,7 +51,7 @@ function fakeWatch(snapshot = { link: 'live', message: null, synced: true, table
   };
 }
 
-/** 收集 register 调用（照真 webServer.register 的形状），返回按路径取路由的探针。 */
+/** Collects register calls (shaped like the real webServer.register), returning a probe that fetches routes by path. */
 function mounted({ admit, watch, ...over } = {}) {
   const registered = [];
   registerRoutes({
@@ -61,7 +63,7 @@ function mounted({ admit, watch, ...over } = {}) {
   return { registered, byPath: (p) => registered.find((r) => r.path === p) };
 }
 
-/** 临时真 git 仓 + 一个 worktree，返回两者的真实路径。 */
+/** A temp real git repo + one worktree, returning both real paths. */
 function gitRepo(t) {
   const main = mkdtempSync(path.join(tmpdir(), 'zexec-repo-'));
   const git = (...args) => realExecFileSync('git', ['-C', main, ...args], { stdio: ['ignore', 'ignore', 'ignore'] });
@@ -77,14 +79,14 @@ function gitRepo(t) {
   return { main: realpathSync(main), wt: realpathSync(wt) };
 }
 
-test('注册三条 exact 路由：stream / snapshot / repo', () => {
+test('registers the three exact routes: stream / snapshot / repo', () => {
   const { registered } = mounted();
   assert.deepEqual(registered.map((r) => r.path).sort(), [REPO, SNAPSHOT, STREAM].sort());
   for (const route of registered) assert.equal(route.kind, 'exact');
   for (const route of registered) assert.equal(typeof route.handler, 'function');
 });
 
-test('admit 拒绝：三条路由都原样回 401/403/503，stream 不计连接数', () => {
+test('admit refusal: all three routes return 401/403/503 verbatim and stream does not count connections', () => {
   const expectedCode = {
     401: 'unauthorized',
     403: 'forbidden',
@@ -101,11 +103,11 @@ test('admit 拒绝：三条路由都原样回 401/403/503，stream 不计连接�
       assert.equal(body.ok, false);
       assert.equal(body.error.code, expectedCode[rejection]);
     }
-    assert.deepEqual(fake.counts, { add: 0, remove: 0 }); // 被拒的请求不占连接计数
+    assert.deepEqual(fake.counts, { add: 0, remove: 0 }); // refused requests do not occupy the connection count
   }
 });
 
-test('method 校验：POST / HEAD 一律 405 + Allow: GET（admit 放行时也拦，zen-remote 同款墙）', () => {
+test('method check: POST / HEAD always get 405 + Allow: GET (blocked even when admit lets them through, the same wall as zen-remote)', () => {
   for (const method of ['POST', 'HEAD']) {
     const fake = fakeWatch();
     const { byPath } = mounted({ watch: fake.watch });
@@ -119,12 +121,12 @@ test('method 校验：POST / HEAD 一律 405 + Allow: GET（admit 放行时也�
       assert.equal(body.error.code, 'method-not-allowed');
       assert.equal(body.error.message, 'Use GET');
     }
-    assert.deepEqual(fake.counts, { add: 0, remove: 0 }); // method 墙挡下的请求不算流连接
+    assert.deepEqual(fake.counts, { add: 0, remove: 0 }); // requests stopped by the method wall do not count as stream connections
   }
 });
 
-test('stream：连接即写当前连接态；已同步时补一轮 hello+表+synced 让新客户端直接拿到全量', () => {
-  const fake = fakeWatch(); // 默认快照 synced:true、表里有 a
+test('stream: the current link state is written on connect; when already synced, a replay of hello+table+synced hands a new client the full picture immediately', () => {
+  const fake = fakeWatch(); // default snapshot synced:true, table containing a
   const { byPath } = mounted({ watch: fake.watch });
   const res = new FakeRes();
   byPath(STREAM).handler(fakeReq(STREAM), res);
@@ -137,7 +139,7 @@ test('stream：连接即写当前连接态；已同步时补一轮 hello+表+syn
   assert.deepEqual(fake.counts, { add: 1, remove: 0 });
 });
 
-test('stream：未同步时不补基线，只报连接态', () => {
+test('stream: while unsynced there is no baseline replay, only the link state', () => {
   const fake = fakeWatch({ link: 'starting', message: null, synced: false, table: {} });
   const { byPath } = mounted({ watch: fake.watch });
   const res = new FakeRes();
@@ -145,20 +147,20 @@ test('stream：未同步时不补基线，只报连接态', () => {
   assert.deepEqual(res.jsonLines(), [{ type: 'connection', link: 'starting', message: null }]);
 });
 
-test('stream：订阅到的行原样转发，连接事件转成 connection 行', () => {
+test('stream: subscribed lines are forwarded verbatim and link events become connection lines', () => {
   const fake = fakeWatch();
   const { byPath } = mounted({ watch: fake.watch });
   const res = new FakeRes();
   byPath(STREAM).handler(fakeReq(STREAM), res);
   const before = res.chunks.length;
   fake.emitLine({ type: 'session', session: { id: 'a', phase: 'pending' } });
-  fake.emitLink('down', '实时连接中断，5 秒后重连');
+  fake.emitLink('down', 'Live stream connection lost; reconnecting in 5 s');
   const lines = res.jsonLines().slice(before);
   assert.deepEqual(lines[0], { type: 'session', session: { id: 'a', phase: 'pending' } });
-  assert.deepEqual(lines[1], { type: 'connection', link: 'down', message: '实时连接中断，5 秒后重连' });
+  assert.deepEqual(lines[1], { type: 'connection', link: 'down', message: 'Live stream connection lost; reconnecting in 5 s' });
 });
 
-test('stream：响应关闭即退订并归还连接计数', () => {
+test('stream: closing the response unsubscribes and returns the connection count', () => {
   const fake = fakeWatch();
   const { byPath } = mounted({ watch: fake.watch });
   const res = new FakeRes();
@@ -167,13 +169,13 @@ test('stream：响应关闭即退订并归还连接计数', () => {
   res.emit('close');
   assert.equal(fake.listenerCount(), 0);
   assert.deepEqual(fake.counts, { add: 1, remove: 1 });
-  const before = res.chunks.length; // 初始 replay 的行不算：退订后喂的行不再写出
+  const before = res.chunks.length; // the initial replay lines do not count: lines fed after unsubscribing are no longer written
   fake.emitLine({ type: 'synced' });
   assert.equal(res.chunks.length, before);
 });
 
-test('snapshot：一次性全量（连接态 + 快照表），JSON 响应', () => {
-  const snapshot = { link: 'down', message: '实时连接中断，5 秒后重连', synced: false, table: { a: { id: 'a' } } };
+test('snapshot: one-shot full state (link state + snapshot table) as a JSON response', () => {
+  const snapshot = { link: 'down', message: 'Live stream connection lost; reconnecting in 5 s', synced: false, table: { a: { id: 'a' } } };
   const { byPath } = mounted({ watch: fakeWatch(snapshot).watch });
   const res = new FakeRes();
   byPath(SNAPSHOT).handler(fakeReq(SNAPSHOT), res);
@@ -182,7 +184,7 @@ test('snapshot：一次性全量（连接态 + 快照表），JSON 响应', () =
   assert.deepEqual(JSON.parse(res.body()), snapshot);
 });
 
-test('repo：主仓与它的 worktree 都判回主仓根（git 共同数据目录规则）', (t) => {
+test('repo: both the main repo and its worktree resolve to the main repo root (the git common-data-dir rule)', (t) => {
   const { main, wt } = gitRepo(t);
   const { byPath } = mounted();
   const ask = (cwd) => {
@@ -194,7 +196,7 @@ test('repo：主仓与它的 worktree 都判回主仓根（git 共同数据目�
   assert.equal(ask(wt), main);
 });
 
-test('repo：非 git 目录、不存在的路径、非绝对路径、缺参都回 { repo: null }', (t) => {
+test('repo: non-git directories, nonexistent paths, non-absolute paths and missing params all return { repo: null }', (t) => {
   const plain = mkdtempSync(path.join(tmpdir(), 'zexec-plain-'));
   t.after(() => rmSync(plain, { recursive: true, force: true }));
   const { byPath } = mounted();
@@ -204,15 +206,15 @@ test('repo：非 git 目录、不存在的路径、非绝对路径、缺参都�
     assert.equal(res.status, 200);
     return JSON.parse(res.body()).repo;
   };
-  assert.equal(ask(`?cwd=${encodeURIComponent(plain)}`), null); // 目录在但不是 git 仓
+  assert.equal(ask(`?cwd=${encodeURIComponent(plain)}`), null); // the directory exists but is not a git repo
   assert.equal(ask(`?cwd=${encodeURIComponent(path.join(plain, 'missing'))}`), null);
   assert.equal(ask('?cwd=relative/path'), null);
   assert.equal(ask(''), null);
 });
 
-test('repo：同一 cwd 只调一次 git（进程内缓存），git 失败不缓存', (t) => {
+test('repo: git runs at most once per cwd (in-process cache), and a git failure is not cached', (t) => {
   const dir = mkdtempSync(path.join(tmpdir(), 'zexec-cache-'));
-  mkdirSync(path.join(dir, '.git')); // fake git 回 '.git'，真实路径换算后得存在才能 realpath
+  mkdirSync(path.join(dir, '.git')); // fake git answers '.git'; the derived real path must exist for realpath
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   let calls = 0;
   const execFileSync = () => {
@@ -220,19 +222,19 @@ test('repo：同一 cwd 只调一次 git（进程内缓存），git 失败不缓
     return '.git\n';
   };
   const resolver = createRepoResolver({ execFileSync });
-  // common dir 叫 .git 时取它的上一级（仓库根），照 zcode-executor 的口径
+  // when the common dir is named .git, its parent (the repo root) is used, matching zcode-executor's convention
   assert.equal(resolver.resolve(dir), realpathSync(dir));
   assert.equal(resolver.resolve(dir), realpathSync(dir));
   assert.equal(calls, 1);
-  const failing = createRepoResolver({ execFileSync: () => { calls += 1; throw new Error('git 炸了'); } });
+  const failing = createRepoResolver({ execFileSync: () => { calls += 1; throw new Error('git exploded'); } });
   assert.equal(failing.resolve(dir), null);
-  assert.equal(failing.resolve(dir), null); // null 不缓存：git 一时出错不该永久记成无仓库
+  assert.equal(failing.resolve(dir), null); // null is not cached: a transient git error should not be permanently recorded as "no repo"
   assert.equal(calls, 3);
 });
 
-// ---- PB-6：repo 路由的 sessionId 分支（远程会话由插件桥转发，只带 sessionId） ----
+// ---- PB-6: the repo route's sessionId branch (remote sessions arrive via the plugin bridge carrying only a sessionId) ----
 
-/** mounted 的扩展：给 repo 路由挂 resolveSessionCwd。 */
+/** mounted extended for the repo route with resolveSessionCwd attached. */
 const askRepo = (deps, query) => {
   const { byPath } = mounted(deps);
   const res = new FakeRes();
@@ -241,36 +243,36 @@ const askRepo = (deps, query) => {
   return JSON.parse(res.body()).repo;
 };
 
-test('repo?sessionId= 命中：宿主 sessions 的会话 cwd 走同一套仓库解析', (t) => {
+test('repo?sessionId= hit: a session cwd from the host sessions service goes through the same repo resolution', (t) => {
   const { main } = gitRepo(t);
   const resolveSessionCwd = (id) => (id === 'sess_live' ? main : null);
   assert.equal(askRepo({ resolveSessionCwd }, '?sessionId=sess_live'), main);
 });
 
-test('repo?sessionId= 会话不存在 / 服务缺席 / 解析空串：一律 { repo: null }，不碰 git', (t) => {
+test('repo?sessionId= with the session missing / service absent / an empty resolve: always { repo: null }, git untouched', (t) => {
   let gitCalls = 0;
   const repoResolver = createRepoResolver({ execFileSync: () => { gitCalls += 1; return '.git\n'; } });
-  // 会话不存在：解析回 null
+  // session missing: resolution returns null
   assert.equal(askRepo({ resolveSessionCwd: () => null, repoResolver }, '?sessionId=sess_gone'), null);
-  // sessions 服务缺席（resolveSessionCwd 缺省）：同样 null
+  // sessions service absent (resolveSessionCwd defaulted): also null
   assert.equal(askRepo({ repoResolver }, '?sessionId=sess_any'), null);
-  assert.equal(gitCalls, 0); // 两条路都没拿到 cwd，不该发起 git
+  assert.equal(gitCalls, 0); // neither path obtained a cwd, so git must not be invoked
 });
 
-test('repo?sessionId= 与 ?cwd= 都给时以 sessionId 为准（桥转发只带 sessionId）', (t) => {
+test('repo?sessionId= wins when both sessionId and cwd are given (bridge forwarding carries only the sessionId)', (t) => {
   const { main, wt } = gitRepo(t);
   const resolveSessionCwd = (id) => (id === 'sess_live' ? main : null);
-  // cwd 指向 worktree、sessionId 指向主仓：sessionId 赢
+  // cwd points at the worktree, sessionId at the main repo: sessionId wins
   assert.equal(askRepo({ resolveSessionCwd }, `?sessionId=sess_live&cwd=${encodeURIComponent(wt)}`), main);
-  // sessionId 解析不出时也不回落 cwd（桥的语义：会话就是不存在，cwd 是过时参数）
+  // when sessionId cannot be resolved there is no fallback to cwd (bridge semantics: the session simply does not exist, cwd is a stale parameter)
   assert.equal(askRepo({ resolveSessionCwd }, `?sessionId=sess_gone&cwd=${encodeURIComponent(wt)}`), null);
 });
 
-test('repo?cwd= 分支不回归：sessionId 缺席时 cwd 照旧解析（含空参回 null）', (t) => {
+test('repo?cwd= branch without regression: cwd still resolves when sessionId is absent (including an empty query returning null)', (t) => {
   const { main } = gitRepo(t);
   let sessionAsked = 0;
   const resolveSessionCwd = () => { sessionAsked += 1; return main; };
   assert.equal(askRepo({ resolveSessionCwd }, `?cwd=${encodeURIComponent(main)}`), main);
   assert.equal(askRepo({ resolveSessionCwd }, ''), null);
-  assert.equal(sessionAsked, 0); // 纯 cwd 调用不碰会话解析
+  assert.equal(sessionAsked, 0); // pure cwd calls never touch session resolution
 });
