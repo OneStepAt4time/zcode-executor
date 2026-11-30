@@ -507,7 +507,7 @@ test('_runner：已有活 runner → 退出码 2；死 pid 的陈年锁 → 新 
   trackRunnerPids(env.runsDir); // 这个 runner 最后要靠 after() 杀
   const second = runBin(env.env, ['_runner', env.entry.id]);
   assert.equal(second.status, 2, `stderr: ${second.stderr}`);
-  assert.match(second.stderr, /已有 runner/);
+  assert.match(second.stderr, /a runner is already running/);
 
   // 杀掉活 runner（留下死锁与未消费的队列项），写一个死 pid 的锁，新 runner 应当覆盖锁、
   // 重投队列里那一条并正常退出。先把剧本换成能完成的：新 runner 起来时读到的是新剧本
@@ -1087,7 +1087,7 @@ test('ZCE-6 F1：并发 4 个 _runner 竞争死锁时恰好 1 个成功持锁，
   const deadLockPath = path.join(tmpLockDir, 'dead.lock');
   await writeFile(deadLockPath, JSON.stringify({ pid: 999999999, startedAt: '2026-01-01T00:00:00Z' }));
   await writeFile(`${deadLockPath}.reclaim`, JSON.stringify({ pid: 999999998, startedAt: new Date().toISOString() }));
-  assert.throws(() => acquireSessionLock(deadLockPath, 's_reclaim'), (err) => err?.exitCode === 2 && /交接窗口/.test(err.message));
+  assert.throws(() => acquireSessionLock(deadLockPath, 's_reclaim'), (err) => err?.exitCode === 2 && /handover window/.test(err.message));
   assert.equal(existsSync(`${deadLockPath}.reclaim`), true);
 
   const env = await setupSend(t, {

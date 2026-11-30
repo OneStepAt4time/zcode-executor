@@ -110,7 +110,7 @@ test('send --offpeak --task：任务单读不了 → 退出码 1，在取号之�
   t.after(() => chmod(task, 0o600).catch(() => {}));
   const r = await runBin(s.env, ['send', s.entry.id, '活', '--offpeak', '--task', task]);
   assert.equal(r.status, 1, r.stderr);
-  assert.match(r.stderr, /--task 文件读不了/);
+  assert.match(r.stderr, /cannot read the --task file/);
   assert.equal(s.server.requests.length, 0, '没有向闲时服务发过任何请求');
   assert.equal(existsSync(path.join(s.runsDir, 'offpeak.json')), false);
 });
