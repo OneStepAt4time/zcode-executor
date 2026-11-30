@@ -9,8 +9,9 @@
 // real zcode-builtin.json, 2026-09-21 checked against ZCode source 3.14.0); optionally writes an encrypted
 // credentials.json. ZCODE_DATA_BASE_DIR always points into the fixture temp dir and ZCODE_CREDENTIAL_SECRET is a
 // fixed test value — the tests never read the real ~/.zcode, and key derivation does not depend on the machine.
-import { mkdtemp, mkdir, symlink, writeFile, rm } from 'node:fs/promises';
+import { copyFile, mkdtemp, mkdir, symlink, writeFile, rm } from 'node:fs/promises';
 import { mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { createCipheriv, randomBytes, randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
@@ -159,7 +160,8 @@ export const BUILTIN_PROVIDER_FIXTURE = {
  *   auth, D20)
  * @param {string} [opts.appVersion] when given, puts the mock into a fake App directory layout
  *   (<dir>/ZCode.app/Contents/Resources/glm/zcode.mjs, a symlink to the mock), with the neighboring Contents/Info.plist
- *   carrying this CFBundleShortVersionString; the returned zcodePath points at that link. Without it, zcodePath is the
+ *   carrying this CFBundleShortVersionString; the returned zcodePath points at that link (a copy of the mock where
+ *   this process cannot create symlinks, see startMock). Without it, zcodePath is the
  *   mock itself (no App version can be derived)
  * @returns {Promise<{zcodePath: string, env: object, recordPath: string, dir: string,
  *   personalProviderFile: string, apiKey: string, credentialsPath: string,
@@ -214,11 +216,14 @@ export async function startMock({ script, record, version, credentials, appVersi
     // Stopgap: the <App>.app/Contents/Resources/glm/zcode.cjs and <App>.app/Contents/Info.plist layout is what the
     // local App 3.14.1 showed on 2026-09-27; not recorded in verified.md, unverified; if other platforms or versions
     // use different layouts, change this and appVersionOf in lib/offpeak-check.mjs.
-    // The mock is ESM, so the link name uses .mjs: .cjs would be loaded as CommonJS
+    // The mock is ESM, so the link name uses .mjs: .cjs would be loaded as CommonJS.
+    // Without the symlink privilege (Windows without Developer Mode) the mock is copied to the same place instead:
+    // nothing in these tests depends on the path being a link, only on it running the mock from inside the App layout
     const glm = path.join(dir, 'ZCode.app', 'Contents', 'Resources', 'glm');
     await mkdir(glm, { recursive: true });
     zcodePath = path.join(glm, 'zcode.mjs');
-    await symlink(MOCK_PATH, zcodePath);
+    if (canCreateSymlinks()) await symlink(MOCK_PATH, zcodePath);
+    else await copyFile(MOCK_PATH, zcodePath);
     await writeFile(
       path.join(dir, 'ZCode.app', 'Contents', 'Info.plist'),
       `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0">\n<dict>\n    <key>CFBundleShortVersionString</key>\n    <string>${appVersion}</string>\n</dict>\n</plist>\n`,
@@ -293,6 +298,19 @@ export function killAll(pids) {
     }
   }
   pids.length = 0;
+}
+
+/**
+ * Command line of every process on the machine, one per line — for asserting that a subprocess started with a given
+ * path in its command line has exited. POSIX lists them with ps; Windows has no ps, so the same list comes from
+ * PowerShell's CIM query (wmic is no longer installed on recent Windows versions).
+ */
+export function processCommandLines() {
+  const [command, args] =
+    process.platform === 'win32'
+      ? ['powershell', ['-NoProfile', '-NonInteractive', '-Command', '[Console]::OutputEncoding = [Text.Encoding]::UTF8; Get-CimInstance Win32_Process | ForEach-Object { $_.CommandLine }']]
+      : ['ps', ['-Ao', 'command']];
+  return execFileSync(command, args, { encoding: 'utf8' });
 }
 
 // ---------- platform probes ----------

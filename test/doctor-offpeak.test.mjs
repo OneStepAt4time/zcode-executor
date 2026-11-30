@@ -5,11 +5,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { BUILTIN_PROVIDER_FIXTURE, readRecord, startMock } from './helpers.mjs';
+import { BUILTIN_PROVIDER_FIXTURE, processCommandLines, readRecord, startMock } from './helpers.mjs';
 import { startMockOffPeak } from './mock-offpeak.mjs';
 import { runOffPeakCheck } from '../lib/offpeak-check.mjs';
 
@@ -72,7 +72,7 @@ async function allFileText(dir) {
 // found in any output or on disk
 async function assertCleanAndSecretFree(r) {
   assert.deepEqual(await readdir(r.tmp), [], 'the personal provider file and the events temp dir should both be deleted');
-  const ps = execFileSync('ps', ['-Ao', 'command'], { encoding: 'utf8' });
+  const ps = processCommandLines();
   assert.equal(ps.includes(r.mock.dir), false, 'the app-server subprocess should have wrapped up');
   const secrets = [TEST_JWT, r.mock.accountKeys.individual, r.mock.accountKeys.team].filter(Boolean);
   const texts = [r.stdout, r.stderr, await allFileText(r.home), await readFile(r.mock.recordPath, 'utf8').catch(() => '')];
