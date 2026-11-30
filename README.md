@@ -332,7 +332,7 @@ npm run verify    # checkJs type check across core workflow/gate modules
 node --check lib/**/*.mjs
 ```
 
-Releases are tag-driven: `npm version patch` bumps `package.json`, syncs the version into both READMEs and every host's plugin manifest, and commits and tags; `git push --follow-tags` triggers the workflow that runs the tests, publishes to npm (Trusted Publishing, no token) and creates the GitHub Release. Commit messages are the changelog.
+Releases are tag-driven: `npm version patch` bumps `package.json`, syncs the version into the README and every host's plugin manifest, and commits and tags; `git push --follow-tags` triggers the workflow that runs the tests, publishes to npm (Trusted Publishing, no token) and creates the GitHub Release. Commit messages are the changelog.
 
 Pure `.mjs`, zero runtime dependencies, no build step. Design documents live in `docs/`: [PRD](docs/PRD.md), [SPEC](docs/SPEC.md), [CONTEXT](docs/CONTEXT.md) (glossary), [RULES](docs/RULES.md) (the coding rules — the contributor entry point, human or agent), [decisions](docs/decisions.md), [verified](docs/verified.md) (facts measured against the real app-server).
 
