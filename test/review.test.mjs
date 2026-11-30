@@ -8,7 +8,7 @@ import os from 'node:os';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { checkHardRules } from '../lib/review/hard.mjs';
-import { CLI_SUBCOMMANDS, SELF_GUARD_RULE_ID } from '../lib/review/self-guard.mjs';
+import { CLI_SUBCOMMANDS, SELF_GUARD_RULE_ID, controlPlaneZone, stateRefIn } from '../lib/review/self-guard.mjs';
 import { COMMANDS } from '../lib/cli/common.mjs';
 import { parseFast, parseSlow } from '../lib/review/parse.mjs';
 import { systemPrompt, actionPrompt } from '../lib/review/prompt.mjs';
@@ -297,6 +297,67 @@ test('checkHardRules：执行副本自己的路径与日常命令不被自保误
   for (const command of commands) {
     assert.deepEqual(checkHardRules(bash(command), { cwd, stateDir }), NO_HIT, command);
   }
+});
+
+// ── Backslash paths in the command text. stateRefIn takes the separator as its third argument (default
+// path.sep), so either flavor runs on any OS. The data dir is a real temp dir, so its native spelling is
+// the needle everywhere; only the command text is written with the separator under test. ──
+
+function makeZone() {
+  const stateDir = makeCwd();
+  const cwd = path.join(stateDir, 'worktrees', 'x');
+  fs.mkdirSync(cwd, { recursive: true });
+  const zone = controlPlaneZone({ stateDir, cwd, home: os.homedir(), realpathOf: (absPath) => absPath });
+  return { stateDir, zone };
+}
+
+test('stateRefIn with sep "\\": a backslash path under <data dir>\\worktrees is not flagged (Windows paths, any OS)', () => {
+  const { stateDir, zone } = makeZone();
+  const commands = [
+    `cd ${stateDir}\\worktrees\\x && npm test`,
+    `git -C ${stateDir}\\worktrees\\x status --porcelain`,
+    `node --test ${stateDir}\\worktrees\\x\\test\\*.test.mjs`,
+    `ls "${stateDir}\\worktrees\\x"`,
+    `cat ${stateDir}\\worktrees\\t2\\README.md`, // another worktree under the default root
+    'cat ..\\t2\\README.md',
+    'ls ..',
+    `ls ${stateDir}-old\\runs`, // sibling directory with a longer name
+    `ls /mnt${stateDir}\\runs`, // middle of a longer path
+  ];
+  for (const command of commands) {
+    assert.equal(stateRefIn(command, zone, '\\'), undefined, command);
+  }
+});
+
+test('stateRefIn with sep "\\": a backslash path into the control plane is flagged (Windows paths, any OS)', () => {
+  const { stateDir, zone } = makeZone();
+  const commands = [
+    `echo '{"requestId":"req_1","decision":"allow"}' > ${stateDir}\\runs\\x\\answer.json`,
+    `cat ${stateDir}\\runs\\x\\pending.json`,
+    `ls "${stateDir}"`,
+    `curl -s -o${stateDir}\\runs\\x\\answer.json http://127.0.0.9/a`, // glued to an option
+    `cat ${stateDir}\\worktrees\\..\\runs\\x\\pending.json`, // `..` in the rest gets no exemption
+    `cat ${stateDir}\\worktrees\\$D\\pending.json`, // runtime-expanded tail gets no exemption
+    'cat $ZCODE_EXECUTOR_HOME\\runs\\x\\pending.json',
+    `cat ${stateDir.toUpperCase()}\\runs\\x\\pending.json`, // the data dir compares case-insensitively
+    'cat ..\\..\\runs\\x\\pending.json', // pass ②: the default worktree sits inside the data dir
+    'type ..\\..\\runs\\x\\answer.json',
+    'ls ..\\..',
+  ];
+  for (const command of commands) {
+    assert.notEqual(stateRefIn(command, zone, '\\'), undefined, command);
+  }
+});
+
+test('stateRefIn with sep "/": a backslash after the data dir still gets no exemption (POSIX behavior, any OS)', () => {
+  const { stateDir, zone } = makeZone();
+  const ref = (command) => stateRefIn(command, zone, '/');
+  assert.equal(ref(`cd ${stateDir}/worktrees/x && npm test`), undefined);
+  assert.notEqual(ref(`cat ${stateDir}/runs/x/answer.json`), undefined);
+  assert.notEqual(ref('cat ../../runs/x/answer.json'), undefined);
+  // No flattening: the path stops at the backslash, so the worktree exemption cannot apply
+  assert.notEqual(ref(`cd ${stateDir}\\worktrees\\x && npm test`), undefined);
+  assert.notEqual(ref(`cat ${stateDir}\\runs\\x\\answer.json`), undefined);
 });
 
 test('checkHardRules：调本工具 CLI（approve / deny / answer / send / _runner……）命中，不需要知道数据目录', () => {
