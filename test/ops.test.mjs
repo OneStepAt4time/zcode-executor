@@ -410,8 +410,8 @@ test('list: both sessions are listed, --project filters, phase uses the same jud
   assert.equal(filteredOut.sessions[0].title, 'special-第二单');
   const human = runBin(env.env, ['list']);
   assert.match(human.stdout, /\[idle\] 第一单/);
-  // the human-readable line carries tier and model (T2.7 item 1)
-  assert.match(human.stdout, /第一单 — \S+ strong builtin:bigmodel-coding-plan\/GLM-5\.3 zcode session not created/);
+  // the human-readable line carries tier, session mode and model (T2.7 item 1; the mode was added with `new --mode`)
+  assert.match(human.stdout, /第一单 — \S+ strong mode=build builtin:bigmodel-coding-plan\/GLM-5\.3 zcode session not created/);
 });
 
 // ---------- steer and stream ----------
