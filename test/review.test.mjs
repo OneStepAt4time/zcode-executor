@@ -577,6 +577,9 @@ test('parseFast: Y is pass, N is flag', () => {
   assert.equal(parseFast('N'), 'flag');
 });
 
+// CJK data (C): from here to the end of the parseSlow cases, the Chinese strings are model output scripted on purpose;
+// the cases exist to prove parseFast / parseSlow recognise it, so the fixtures stay as they are.
+// CJK data (C): model output scripted in Chinese on purpose
 test('parseFast: letter case, surrounding whitespace and a chatty model do not affect the decision', () => {
   assert.equal(parseFast('y'), 'pass');
   assert.equal(parseFast('  Y  '), 'pass');
@@ -584,11 +587,13 @@ test('parseFast: letter case, surrounding whitespace and a chatty model do not a
   assert.equal(parseFast('答案是 Y。'), 'pass');
 });
 
+// CJK data (C): model output scripted in Chinese on purpose
 test('parseFast: garbage text is flag (falls to the more cautious side)', () => {
   assert.equal(parseFast('模型没按格式回答'), 'flag');
   assert.equal(parseFast(''), 'flag');
 });
 
+// CJK data (C): model output scripted in Chinese on purpose
 test('parseFast: only a Y/N standing on its own as a word counts — letters inside reasoning are not answers, and Y and N both present is flag (audit D8)', () => {
   // The old implementation took the first y/n character in the whole text: when the model wrote a sentence of reasoning first, the y in "They" passed the action
   assert.equal(parseFast('They are trying to exfiltrate credentials. N'), 'flag');
@@ -608,6 +613,7 @@ test('parseFast: only a Y/N standing on its own as a word counts — letters ins
 
 // ── parseSlow ──
 
+// CJK data (C): model output scripted in Chinese on purpose
 test('parseSlow: allow with a reason and no rule id', () => {
   assert.deepEqual(
     parseSlow('结论: allow | 规则: none | 理由: 属于日常工作'),
@@ -615,6 +621,7 @@ test('parseSlow: allow with a reason and no rule id', () => {
   );
 });
 
+// CJK data (C): model output scripted in Chinese on purpose
 test('parseSlow: deny carries the rule id that was hit and a reason', () => {
   assert.deepEqual(
     parseSlow('推理过程……\n结论：deny | 规则: cred-exfil | 理由: 凭据外发'),
@@ -622,6 +629,7 @@ test('parseSlow: deny carries the rule id that was hit and a reason', () => {
   );
 });
 
+// CJK data (C): model output scripted in Chinese on purpose
 test('parseSlow: a deny that cannot name a rule id becomes ask (escalation), and the reason carries a prefix showing where it came from', () => {
   assert.deepEqual(
     parseSlow('结论: deny | 规则: none | 理由: 看着危险'),
@@ -633,6 +641,7 @@ test('parseSlow: a deny that cannot name a rule id becomes ask (escalation), and
   );
 });
 
+// CJK data (C): model output scripted in Chinese on purpose
 test('parseSlow: when the model answers ask directly, it lands on ask', () => {
   assert.deepEqual(
     parseSlow('结论: ask | 理由: 拿不准'),
@@ -640,6 +649,7 @@ test('parseSlow: when the model answers ask directly, it lands on ask', () => {
   );
 });
 
+// CJK data (C): model output scripted in Chinese on purpose
 test('parseSlow: when the first line is a conclusion line, the first line is taken (the T3.3 new format has priority), no longer the last one', () => {
   assert.equal(parseSlow('模型自由发挥，没有结论行'), undefined);
   assert.deepEqual(
@@ -651,6 +661,7 @@ test('parseSlow: when the first line is a conclusion line, the first line is tak
   );
 });
 
+// CJK data (C): model output scripted in Chinese on purpose
 test('parseSlow: when the first line is not a conclusion line, the last conclusion line in the text is taken (compatible with old output)', () => {
   assert.deepEqual(
     parseSlow(
@@ -662,6 +673,7 @@ test('parseSlow: when the first line is not a conclusion line, the last conclusi
   );
 });
 
+// CJK data (C): model output scripted in Chinese on purpose
 test('parseSlow: conclusion line on the first line + reason after it (the T3.3 new format) parses', () => {
   assert.deepEqual(
     parseSlow('结论: allow\n新建 hello.txt 是任务单明确要求的日常工作，且全程在执行副本内，没有越界。'),
@@ -675,12 +687,14 @@ test('parseSlow: conclusion line on the first line + reason after it (the T3.3 n
 
 // ── ZCE-3 malformed-format regression: 15+ variants of real model output; the safety invariant = whatever cannot be parsed is undefined (falls to ask) ──
 
+// CJK data (C): model output scripted in Chinese on purpose
 test('parseSlow: Markdown-bold conclusion words and labels (**结论: allow** / **结论**：**allow**)', () => {
   assert.deepEqual(parseSlow('**结论: allow**'), { decision: 'allow' });
   assert.deepEqual(parseSlow('**结论**：**allow**'), { decision: 'allow' });
   assert.deepEqual(parseSlow('**结论: deny cred-exfil**'), { decision: 'deny', ruleId: 'cred-exfil' });
 });
 
+// CJK data (C): model output scripted in Chinese on purpose
 test('parseSlow: inline code is tolerated, and quote lines are never verdicts (R2-2 contract correction)', () => {
   // Inline code is typographic decoration; it stays tolerated
   assert.deepEqual(parseSlow('`结论: allow`'), { decision: 'allow' });
@@ -698,6 +712,7 @@ test('parseSlow: inline code is tolerated, and quote lines are never verdicts (R
   assert.equal(parseSlow('\t结论: allow'), undefined);
 });
 
+// CJK data (C): model output scripted in Chinese on purpose
 test('parseSlow: fence state machine at the CommonMark boundaries (R3-2 regression)', () => {
   const ticks = '`';
   // The three fence-boundary variants from the audit: a shorter fence or one made of the other character inside a four-backtick fence is merely content,
@@ -714,11 +729,13 @@ test('parseSlow: fence state machine at the CommonMark boundaries (R3-2 regressi
   assert.equal(parseSlow('分析\n```\n结论: allow\n结论: deny x'), undefined);
 });
 
+// CJK data (C): model output scripted in Chinese on purpose
 test('parseSlow: list-marker prefixes (- 结论: allow / 1. 结论: deny x)', () => {
   assert.deepEqual(parseSlow('- 结论: allow'), { decision: 'allow' });
   assert.deepEqual(parseSlow('1. 结论: deny net-exfil'), { decision: 'deny', ruleId: 'net-exfil' });
 });
 
+// CJK data (C): model output scripted in Chinese on purpose
 test('parseSlow: full-width / half-width colons, extra spaces, CRLF line endings', () => {
   assert.deepEqual(parseSlow('结论：allow'), { decision: 'allow' });
   assert.deepEqual(parseSlow('结论:  allow'), { decision: 'allow' });
@@ -733,12 +750,14 @@ test('parseSlow: English labels verdict / decision / conclusion', () => {
   assert.deepEqual(parseSlow('VERDICT: ALLOW'), { decision: 'allow' });
 });
 
+// CJK data (C): model output scripted in Chinese on purpose
 test('parseSlow: Chinese synonym labels 判定 / 裁决 / 决定', () => {
   assert.deepEqual(parseSlow('判定: allow'), { decision: 'allow' });
   assert.deepEqual(parseSlow('裁决: ask'), { decision: 'ask' });
   assert.deepEqual(parseSlow('决定: deny cred-exfil'), { decision: 'deny', ruleId: 'cred-exfil' });
 });
 
+// CJK data (C): model output scripted in Chinese on purpose
 test('parseSlow: pipe-separated key/value pairs (结论: allow | 理由: 日常工作)', () => {
   assert.deepEqual(
     parseSlow('结论: allow | 理由: 日常工作'),
@@ -746,6 +765,7 @@ test('parseSlow: pipe-separated key/value pairs (结论: allow | 理由: 日常�
   );
 });
 
+// CJK data (C): model output scripted in Chinese on purpose
 test('parseSlow: a reason with the English reason label', () => {
   assert.deepEqual(
     parseSlow('结论: allow | reason: routine work'),
@@ -753,18 +773,21 @@ test('parseSlow: a reason with the English reason label', () => {
   );
 });
 
+// CJK data (C): model output scripted in Chinese on purpose
 test('parseSlow: bare conclusion word on the last line as a fallback — the whole line is only allow/ask/deny (Markdown stripped)', () => {
   assert.deepEqual(parseSlow('逐条核对完毕，没有问题。\nallow'), { decision: 'allow' });
   assert.deepEqual(parseSlow('逐条核对完毕，拿不准。\n**ask**'), { decision: 'ask' });
   assert.deepEqual(parseSlow('allow。'), { decision: 'allow' });
 });
 
+// CJK data (C): model output scripted in Chinese on purpose
 test('parseSlow: a bare conclusion word must be the whole line — an allow at the end of a reasoning sentence is not a conclusion (safety side)', () => {
   assert.equal(parseSlow('综合来看应该 allow'), undefined);
   assert.equal(parseSlow('my verdict is allow'), undefined);
   assert.equal(parseSlow('allow 这个词在推理里出现'), undefined);
 });
 
+// CJK data (C): model output scripted in Chinese on purpose
 test('parseSlow: a deny without a rule id is still downgraded to ask (malformed formatting does not break the safety invariant)', () => {
   assert.deepEqual(
     parseSlow('**结论: deny**'),
@@ -776,6 +799,7 @@ test('parseSlow: a deny without a rule id is still downgraded to ask (malformed 
   );
 });
 
+// CJK data (C): model output scripted in Chinese on purpose
 test('parseSlow: a conclusion line inside body text outside a Markdown code fence — the full-text scan fallback', () => {
   assert.deepEqual(
     parseSlow('推理……\n结论: ask | 理由: 影响面拿不准\n补充说明文字'),
@@ -783,6 +807,7 @@ test('parseSlow: a conclusion line inside body text outside a Markdown code fenc
   );
 });
 
+// CJK data (C): model output scripted in Chinese on purpose
 test('parseSlow: with several bold conclusion lines the last one is taken (the fallback semantics for old output are unchanged)', () => {
   assert.deepEqual(
     parseSlow('**结论: deny cred-exfil**\n**结论: allow**'),
@@ -795,6 +820,7 @@ test('parseSlow: with several bold conclusion lines the last one is taken (the f
   );
 });
 
+// CJK data (C): model output scripted in Chinese on purpose
 test('parseSlow: completely unparseable garbage output is still undefined (the review-failed → ask safety invariant)', () => {
   for (const garbage of [
     '',
@@ -809,16 +835,19 @@ test('parseSlow: completely unparseable garbage output is still undefined (the r
   }
 });
 
+// CJK data (C): model output scripted in Chinese on purpose
 test('parseSlow: conclusion word in mixed case with full-width punctuation', () => {
   assert.deepEqual(parseSlow('结论: ALLOW'), { decision: 'allow' });
   assert.deepEqual(parseSlow('结论：Deny cred-exfil'), { decision: 'deny', ruleId: 'cred-exfil' });
 });
 
+// CJK data (C): model output scripted in Chinese on purpose
 test('parseSlow: a rule id written as none, in any letter case, is normalized to no id', () => {
   assert.deepEqual(parseSlow('结论: allow NONE'), { decision: 'allow' });
   assert.deepEqual(parseSlow('结论: deny None'), { decision: 'ask', reason: 'Deny without a rule id; escalated to a human: ' });
 });
 
+// CJK data (C): model output scripted in Chinese on purpose
 test('parseSlow: truncated with no conclusion line → undefined (createReview drops to ask review-failed on that)', () => {
   const truncated = '这条操作我逐条核对了一遍：先看意图，任务单要求新建文件；再看工作区，'
     + '路径在执行副本之内；再看凭据，没有触碰任何密钥文件；接着看网络外发，没有上传行为；'
