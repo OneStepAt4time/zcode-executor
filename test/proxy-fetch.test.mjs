@@ -1,13 +1,13 @@
-// proxy-fetch 的传输合同测试：本地 socket 假代理 + 本地 http 目标服务器，不碰真实网络（RULES §9）。
-// 目标一律 http://（隧道内不再套 TLS）：https 目标的 tls.connect 握手需要证书，零依赖下无法在
-// 测试里自签，那段握手按代码评审覆盖，是已知未测路径。
+// Transport contract tests for proxy-fetch: a local-socket fake proxy plus a local http target server; the real network is never touched (RULES §9).
+// The target is always http:// (no TLS is layered inside the tunnel): the tls.connect handshake for an https target needs a certificate, which cannot be
+// self-signed in a test under the zero-dependency constraint, so that handshake is covered by code review and is a known untested path.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import net from 'node:net';
 import http from 'node:http';
 import { createProxyFetch, parseProxyUrl } from '../lib/review/proxy-fetch.mjs';
 
-// 跟踪 server 接受的连接与假代理主动发出的上游连接，t.after 统一销毁再 close，不留挂起句柄
+// Track the connections the server accepts and the upstream connections the fake proxy opens; t.after destroys them all before close, so no handle is left hanging
 function trackSockets(server) {
   const sockets = new Set();
   server._sockets = sockets;
@@ -33,13 +33,13 @@ function closeAll(t, ...servers) {
   )));
 }
 
-// 假代理：记下 CONNECT 原文，答 200 后把隧道两头对接。CONNECT 小报文测试环境单包到达，不做拼包。
+// Fake proxy: records the raw CONNECT text, answers 200 and then joins the two ends of the tunnel. The small CONNECT message arrives in a single packet in the test environment, so no reassembly is done.
 function fakeProxy(seen, respond = 'HTTP/1.1 200 Connection established\r\n\r\n') {
   const server = trackSockets(net.createServer((socket) => {
     socket.once('data', (chunk) => {
       seen.connect = chunk.toString('latin1');
       if (!respond.startsWith('HTTP/1.1 2')) {
-        socket.end(respond); // 拒绝路径写完就关，不留半开连接挡住 closeAll
+        socket.end(respond); // the rejection path closes after writing, so no half-open connection blocks closeAll
         return;
       }
       socket.write(respond);
@@ -53,7 +53,7 @@ function fakeProxy(seen, respond = 'HTTP/1.1 200 Connection established\r\n\r\n'
   return server;
 }
 
-// 假目标：记下方法与请求体，按 responder 应答
+// Fake target: records the method and the request body, and answers through responder
 function fakeTarget(seen, responder) {
   return trackSockets(http.createServer((req, res) => {
     const chunks = [];
@@ -68,7 +68,7 @@ function fakeTarget(seen, responder) {
   }));
 }
 
-test('parseProxyUrl：只接受 http/https，socks、非 URL 与空白拒绝且不回显原值', () => {
+test('parseProxyUrl: accepts http/https only; socks, non-URLs and blank values are rejected without echoing the original value', () => {
   assert.equal(parseProxyUrl('http://127.0.0.1:8080').protocol, 'http:');
   assert.equal(parseProxyUrl(' https://proxy.example ').protocol, 'https:');
   for (const bad of ['socks5://user:pass@127.0.0.1:1080', '::::', '  ', 123]) {
@@ -80,7 +80,7 @@ test('parseProxyUrl：只接受 http/https，socks、非 URL 与空白拒绝且�
   }
 });
 
-test('createProxyFetch：CONNECT 隧道往返，状态/头/JSON 与目标侧方法、路径、请求体一致', async (t) => {
+test('createProxyFetch: a CONNECT tunnel round trip — status / headers / JSON match what the target saw as method, path and request body', async (t) => {
   const seen = {};
   const target = fakeTarget(seen, (_req, res) => {
     res.writeHead(200, { 'content-type': 'application/json', 'X-Typesafe-Request-Id': 'req_proxy_1' });
@@ -101,7 +101,7 @@ test('createProxyFetch：CONNECT 隧道往返，状态/头/JSON 与目标侧方�
   });
   assert.equal(response.status, 200);
   assert.equal(response.ok, true);
-  assert.equal(response.headers.get('x-typesafe-request-id'), 'req_proxy_1'); // 头名大小写不敏感
+  assert.equal(response.headers.get('x-typesafe-request-id'), 'req_proxy_1'); // header names are case-insensitive
   assert.equal(response.headers.get('not-there'), null);
   assert.deepEqual(await response.json(), { ok: true });
   assert.equal(seen.method, 'POST');
@@ -109,10 +109,10 @@ test('createProxyFetch：CONNECT 隧道往返，状态/头/JSON 与目标侧方�
   assert.equal(seen.headers.authorization, 'Bearer jev_test_secret');
   assert.equal(seen.body, '{"a":1}');
   assert.match(seen.connect, /^CONNECT 127\.0\.0\.1:\d+ HTTP\/1\.1\r\n/);
-  await response.body.cancel(); // 已读完再 cancel 不抛错、不挂起
+  await response.body.cancel(); // canceling after everything has been read neither throws nor hangs
 });
 
-test('createProxyFetch：代理地址带用户名密码时 CONNECT 带 Proxy-Authorization', async (t) => {
+test('createProxyFetch: with a username and password in the proxy address, CONNECT carries Proxy-Authorization', async (t) => {
   const seen = {};
   const target = fakeTarget(seen, (_req, res) => res.end('{}'));
   const proxy = fakeProxy(seen);
@@ -124,14 +124,14 @@ test('createProxyFetch：代理地址带用户名密码时 CONNECT 带 Proxy-Aut
   const fetchImpl = createProxyFetch(`http://user:p%40ss@127.0.0.1:${proxy.address().port}`);
   const response = await fetchImpl(`http://127.0.0.1:${seen.targetPort}/x`, { method: 'GET' });
   assert.equal(response.ok, true);
-  const expected = Buffer.from('user:p@ss').toString('base64'); // URL 里的 %40 解回 @ 再编码
-  // 头名大小写不敏感，值（base64）必须原样匹配
+  const expected = Buffer.from('user:p@ss').toString('base64'); // the %40 in the URL is decoded back to @ and then encoded
+  // header names are case-insensitive; the value (base64) must match exactly
   const authLine = seen.connect.split('\r\n').find((line) => line.toLowerCase().startsWith('proxy-authorization:'));
   assert.equal(authLine, `proxy-authorization: Basic ${expected}`);
   await response.body.cancel();
 });
 
-test('createProxyFetch：代理拒绝 CONNECT（407）时抛错且不碰目标', async (t) => {
+test('createProxyFetch: when the proxy refuses CONNECT (407) it throws and never touches the target', async (t) => {
   const seen = {};
   const target = fakeTarget(seen, (_req, res) => res.end('{}'));
   const proxy = fakeProxy(seen, 'HTTP/1.1 407 Proxy Authentication Required\r\ncontent-length: 0\r\n\r\n');
@@ -145,8 +145,8 @@ test('createProxyFetch：代理拒绝 CONNECT（407）时抛错且不碰目标',
   assert.equal(seen.method, undefined);
 });
 
-test('createProxyFetch：代理连不上时按网络错误抛错（jev 归类 network_error 后重试）', async () => {
-  // 找一个没在监听的端口：先监听拿到空口再立刻关掉
+test('createProxyFetch: when the proxy cannot be reached it throws as a network error (jev classifies it as network_error and retries)', async () => {
+  // Find a port nothing is listening on: listen to get a free one, then close it at once
   const probe = net.createServer();
   const port = await listen(probe);
   await new Promise((resolve) => probe.close(() => resolve()));
@@ -154,8 +154,8 @@ test('createProxyFetch：代理连不上时按网络错误抛错（jev 归类 ne
   await assert.rejects(fetchImpl('http://127.0.0.1:1/x', { method: 'GET' }));
 });
 
-test('createProxyFetch：jev.mjs 的 fake Response 形状（ok/status/headers.get/json/body.cancel）全部满足', async (t) => {
-  // 与 test/jev.test.mjs 里 makeScreen 的 fake response 逐字段对齐，防止两边的 seam 悄悄分叉
+test('createProxyFetch: satisfies the whole fake Response shape jev.mjs needs (ok/status/headers.get/json/body.cancel)', async (t) => {
+  // Aligned field by field with the fake response of makeScreen in test/jev.test.mjs, so the seam cannot silently fork
   const seen = {};
   const target = fakeTarget(seen, (_req, res) => res.end(JSON.stringify({ model: 'jev-1.13.0' })));
   const proxy = fakeProxy(seen);

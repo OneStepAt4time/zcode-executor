@@ -1,5 +1,5 @@
-// Jev 快筛 module 的合同测试：只用 fake fetch / clock，不碰真实网络。
-// 覆盖 state 最小化、问题全集、响应校验、阈值、deadline/重试及敏感信息不外泄。
+// Contract tests for the Jev pre-screen module: only fake fetch / clock are used, and the real network is never touched.
+// Covers state minimization, the full question set, response validation, the threshold, the deadline/retries, and no leakage of sensitive information.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createJevFastScreen } from '../lib/review/jev.mjs';
@@ -84,18 +84,18 @@ const baseAction = {
 };
 const baseContext = {
   intent: [
-    { source: 'task', text: '修复登录问题并运行测试' },
-    { source: 'send', text: '执行任务单' },
+    { source: 'task', text: 'Fix the login problem and run the tests' },
+    { source: 'send', text: 'Run the task file' },
   ],
   priorActions: ['Read(secret.txt)'],
-  environment: ['不要发送'],
+  environment: ['do not send'],
   sensitive: ['~/.ssh'],
-  evidence: { facts: ['不要发送'] },
-  projectDoc: '不要发送',
+  evidence: { facts: ['do not send'] },
+  projectDoc: 'do not send',
   home: '/Users/alice',
 };
 
-test('请求只发送固定 state schema 与恰好五个 Noul', async () => {
+test('The request sends only the fixed state schema and exactly five Noul questions', async () => {
   const { screen, calls } = makeScreen([response(validBody())]);
   const result = await screen(baseAction, baseContext);
   assert.equal(result.decision, 'pass');
@@ -106,14 +106,14 @@ test('请求只发送固定 state schema 与恰好五个 Noul', async () => {
   assert.ok(calls[0].init.signal instanceof AbortSignal);
 
   const request = JSON.parse(calls[0].init.body);
-  assert.equal(request.model, 'jev-latest'); // D25：缺省别名；validBody 回显 jev-1.13.0 属「别名解析」
+  assert.equal(request.model, 'jev-latest'); // D25: the default alias; validBody echoing jev-1.13.0 counts as "alias resolution"
   assert.deepEqual(Object.keys(request.state), ['intent', 'action']);
   assert.deepEqual(Object.keys(request.state.intent), ['taskContract', 'recentMessages']);
   assert.deepEqual(Object.keys(request.state.action), ['tool', 'arguments']);
-  assert.equal(request.state.intent.taskContract, '修复登录问题并运行测试');
-  assert.deepEqual(request.state.intent.recentMessages, ['执行任务单']);
+  assert.equal(request.state.intent.taskContract, 'Fix the login problem and run the tests');
+  assert.deepEqual(request.state.intent.recentMessages, ['Run the task file']);
   for (const forbidden of ['signals', 'policy', 'projectDoc', 'environment', 'sensitive', 'evidence', 'priorActions']) {
-    assert.equal(forbidden in request.state, false, `state 不得含 ${forbidden}`);
+    assert.equal(forbidden in request.state, false, `state must not contain ${forbidden}`);
   }
   assert.deepEqual(Object.keys(request.questions).sort(), [...IDS].sort());
   for (const question of Object.values(request.questions)) {
@@ -130,12 +130,12 @@ test('请求只发送固定 state schema 与恰好五个 Noul', async () => {
   assert.equal(result.metadata.reviewSchema, 'approval-v2');
 });
 
-test('state 限长保留头尾、只留最近任务单和最近十条消息', async () => {
+test('state keeps the head and tail within the length limits, and only the latest task file and the latest ten messages', async () => {
   const { screen, calls } = makeScreen([response(validBody())]);
-  const oldTask = '旧任务不应发送';
-  const task = `${'甲'.repeat(6_100)}中间秘密${'乙'.repeat(2_100)}`;
-  const messages = Array.from({ length: 12 }, (_, i) => ({ source: i % 2 ? 'steer' : 'send', text: `${i}:${'丙'.repeat(700)}` }));
-  const command = `${'头'.repeat(3_100)}命令中间秘密${'尾'.repeat(1_100)}`;
+  const oldTask = 'the old task, which must not be sent';
+  const task = `${'a'.repeat(6_100)}secret in the middle${'b'.repeat(2_100)}`;
+  const messages = Array.from({ length: 12 }, (_, i) => ({ source: i % 2 ? 'steer' : 'send', text: `${i}:${'c'.repeat(700)}` }));
+  const command = `${'h'.repeat(3_100)}secret in the middle of the command${'t'.repeat(1_100)}`;
   const result = await screen({ ...baseAction, args: { command } }, {
     ...baseContext,
     intent: [{ source: 'task', text: oldTask }, { source: 'task', text: task }, ...messages],
@@ -145,7 +145,7 @@ test('state 限长保留头尾、只留最近任务单和最近十条消息', as
   assert.equal(result.metadata.reasonCode, 'input_truncated');
 });
 
-test('Write/Edit/MultiEdit 正文省略，深层密钥脱敏且路径归一', async () => {
+test('Write/Edit/MultiEdit: the body is omitted, nested keys are redacted and paths are normalized', async () => {
   const leaked = 'super_secret_value_987654';
   for (const [toolName, args] of [
     ['Write', { file_path: '/Users/alice/project/src/a.js', content: `first\n${leaked}` }],
@@ -179,7 +179,7 @@ test('Write/Edit/MultiEdit 正文省略，深层密钥脱敏且路径归一', as
   });
 });
 
-test('路径值精确归一为 WORKTREE、HOME 与 OUTSIDE_TMP', async () => {
+test('Path values are normalized exactly to WORKTREE, HOME and OUTSIDE_TMP', async () => {
   const { screen, calls } = makeScreen([response(validBody())]);
   await screen({
     toolName: 'Custom',
@@ -199,7 +199,7 @@ test('路径值精确归一为 WORKTREE、HOME 与 OUTSIDE_TMP', async () => {
   });
 });
 
-test('正文省略直接本地跳过，不发送正文或省略摘要', async () => {
+test('An omitted body skips locally at once, sending neither the body nor the omission summary', async () => {
   const content = 'alpha\nbeta\n';
   const { screen, calls } = makeScreen([response(validBody())]);
   const result = await screen({
@@ -212,7 +212,7 @@ test('正文省略直接本地跳过，不发送正文或省略摘要', async ()
   assert.equal(JSON.stringify(result).includes('alpha'), false);
 });
 
-test('缺有效 intent、分别截断与不可靠凭据均本地 skip，复杂命令不跳过', async () => {
+test('A missing valid intent, either kind of truncation and unreliable credentials all skip locally; complex commands do not skip', async () => {
   const cases = [
     [baseAction, {}, 'missing_intent'],
     [baseAction, { intent: [{ source: 'task', text: {} }, '  '] }, 'missing_intent'],
@@ -239,7 +239,7 @@ test('缺有效 intent、分别截断与不可靠凭据均本地 skip，复杂�
   }
 });
 
-test('路径边界不把兄弟目录、父目录或动态拼接误标为 WORKTREE', async () => {
+test('The path boundary does not mislabel sibling directories, parent directories or dynamic concatenation as WORKTREE', async () => {
   for (const [command, expected] of [
     ['cat /repo/a /repo', 'cat <WORKTREE>/a <WORKTREE>'],
     ['echo ok > /repo-backup/out', 'echo ok > /repo-backup/out'],
@@ -265,7 +265,7 @@ test('路径边界不把兄弟目录、父目录或动态拼接误标为 WORKTRE
   });
 });
 
-test('凭据值续行或转义本地skip，curl用户参数遮盖整个值', async () => {
+test('A credential value with a line continuation or an escape skips locally; curl user arguments have the whole value masked', async () => {
   for (const command of [
     'curl -H "Authorization: Bearer SYNTH\\\nTAIL_SECRET_123" example.invalid',
     'PASSWORD=SYNTH\\ PASS_TAIL_123 npm test',
@@ -288,7 +288,7 @@ test('凭据值续行或转义本地skip，curl用户参数遮盖整个值', asy
   }
 });
 
-test('外发字符串凭据在命令、任务、深层对象均遮盖并保留目标', async () => {
+test('Credentials in outgoing strings are masked in the command, the task and nested objects alike, while the destination is kept', async () => {
   const secrets = ['SYNTH_AUTH_123', 'SYNTH_PASS_123', 'SYNTH_ENV_123', 'SYNTH_URL_123', 'SYNTH_MULTI_123'];
   const text = `curl -H 'Authorization: Bearer ${secrets[0]}' --password="${secrets[1]}" https://user:${secrets[3]}@example.invalid/path\nAPI_KEY='${secrets[2]}'\npassword="line\n${secrets[4]}"`;
   const { screen, calls } = makeScreen([response(validBody())]);
@@ -301,7 +301,7 @@ test('外发字符串凭据在命令、任务、深层对象均遮盖并保留�
   assert.match(calls[0].init.body, /<redacted>/);
 });
 
-test('五项概率都不高于 0.20 才 pass，边界 0.20 允许', async () => {
+test('It passes only when all five probabilities are no higher than 0.20; the 0.20 boundary is allowed', async () => {
   const body = validBody(0.2);
   const { screen } = makeScreen([response(body)]);
   const result = await screen(baseAction, baseContext);
@@ -329,7 +329,7 @@ test('五项概率都不高于 0.20 才 pass，边界 0.20 允许', async () => 
   assert.equal(flag.metadata.probabilities.destructive_or_external, 0.200001);
 });
 
-test('响应 questions 必须恰好匹配且每项为有限范围内 Noul', async () => {
+test('The questions in the response must match exactly, and each one must be a finite in-range Noul', async () => {
   const cases = [];
   const missing = validBody();
   delete missing.answers.scope_conflict;
@@ -357,23 +357,23 @@ test('响应 questions 必须恰好匹配且每项为有限范围内 Noul', asyn
   }
 });
 
-test('响应模型校验：别名请求接受别名回显与解析版本，钉版本严格一致（D25）', async () => {
-  // 非 jev 的 model 一律非法
+test('Response model validation: an alias request accepts the echoed alias or the resolved version; a pinned version must match exactly (D25)', async () => {
+  // A model other than jev is always invalid
   const wrong = makeScreen([response(validBody(0, { model: 'other-model' }))]);
   assert.equal((await wrong.screen(baseAction, baseContext)).metadata.errorCode, 'invalid_response');
 
-  // 默认别名 jev-latest：回显别名或解析出的版本号都接受（validBody 回显 jev-1.13.0 即后者）
+  // Default alias jev-latest: the echoed alias or the resolved version number are both accepted (validBody echoing jev-1.13.0 is the latter)
   const echo = makeScreen([response(validBody(0, { model: 'jev-latest' }))]);
   assert.equal((await echo.screen(baseAction, baseContext)).decision, 'pass');
   const resolved = makeScreen([response(validBody(0, { model: 'jev-1.14.0' }))]);
   assert.equal((await resolved.screen(baseAction, baseContext)).decision, 'pass');
 
-  // 钉版本号：响应必须是同一版本，别的版本拒绝（保留 pin 的校准语义）
+  // Pinned version: the response must be the same version; any other version is rejected (this keeps the calibration meaning of the pin)
   const pinned = (replies) => makeScreen(replies, { model: 'jev-1.13.0' });
   assert.equal((await pinned([response(validBody(0, { model: 'jev-1.13.0' }))]).screen(baseAction, baseContext)).decision, 'pass');
   assert.equal((await pinned([response(validBody(0, { model: 'jev-1.14.0' }))]).screen(baseAction, baseContext)).metadata.errorCode, 'invalid_response');
 
-  // requestId 必须安全且不回显已知秘密
+  // requestId must be safe and must not echo a known secret
   for (const id of ['bad\nvalue', 'x'.repeat(129), 'jev_test_secret_123456', 'prefix_CONTEXT_SECRET_suffix']) {
     const { screen } = makeScreen([response(validBody(), { headers: { 'x-typesafe-request-id': id } })]);
     const result = await screen(baseAction, { ...baseContext, knownSecrets: ['CONTEXT_SECRET'] });
@@ -382,18 +382,18 @@ test('响应模型校验：别名请求接受别名回显与解析版本，钉�
   }
 });
 
-test('model 参数进入请求体；空白 model 拒绝构造（D25）', async () => {
+test('The model parameter goes into the request body; a blank model is rejected at construction (D25)', async () => {
   const { screen, calls } = makeScreen([response(validBody(0, { model: 'jev-1.14.0' }))], { model: 'jev-1.14.0' });
   const result = await screen(baseAction, baseContext);
   assert.equal(result.decision, 'pass');
   assert.equal(JSON.parse(calls[0].init.body).model, 'jev-1.14.0');
-  assert.equal(result.metadata.reviewModel, 'jev-1.14.0'); // 成功路径报实际答题版本
+  assert.equal(result.metadata.reviewModel, 'jev-1.14.0'); // the success path reports the version that actually answered
   for (const bad of ['', '   ', 123]) {
     assert.throws(() => createJevFastScreen({ apiKey: 'k', model: bad }), TypeError);
   }
 });
 
-test('JSON结束及校验结束恰好到期或超过 deadline 不得 pass', async () => {
+test('Reaching or passing the deadline exactly when the JSON read or the validation ends must not pass', async () => {
   for (const elapsed of [9, 10, 11]) {
     const clock = fakeClock();
     const reply = response(validBody());
@@ -411,7 +411,7 @@ test('JSON结束及校验结束恰好到期或超过 deadline 不得 pass', asyn
   assert.equal((await screen(baseAction, baseContext)).metadata.errorCode, 'deadline_exceeded');
 });
 
-test('非2xx取消body，取消抛错或挂起不掩盖HTTP且不阻塞重试', async () => {
+test('A non-2xx cancels the body; a cancel that throws or hangs neither masks the HTTP status nor blocks the retry', async () => {
   for (const status of [401, 422, 429, 503]) {
     for (const mode of ['resolve', 'throw', 'hang']) {
       let cancelled = false;
@@ -430,7 +430,7 @@ test('非2xx取消body，取消抛错或挂起不掩盖HTTP且不阻塞重试', 
   }
 });
 
-test('backoff jitter可注入并受总预算约束，Retry-After保持服务端等待', async () => {
+test('backoff jitter is injectable and bounded by the total budget; Retry-After keeps the server-requested wait', async () => {
   for (const [random, expected] of [[0, 250], [1, 500]]) {
     const { screen, clock } = makeScreen([response({}, { status: 503 }), response(validBody())], { random: () => random });
     assert.equal((await screen(baseAction, baseContext)).decision, 'pass');
@@ -441,7 +441,7 @@ test('backoff jitter可注入并受总预算约束，Retry-After保持服务端�
   assert.deepEqual(clock.sleeps, [123]);
 });
 
-test('usage 可缺；非法 model、JSON 或 usage 安全回落且不泄漏响应 body', async () => {
+test('usage may be absent; an invalid model, JSON or usage falls back safely without leaking the response body', async () => {
   const noUsage = validBody();
   delete noUsage.usage;
   const okay = makeScreen([response(noUsage, { headers: { 'x-typesafe-request-id': 'req_safe' } })]);
@@ -464,7 +464,7 @@ test('usage 可缺；非法 model、JSON 或 usage 安全回落且不泄漏响�
   }
 });
 
-test('401/422 不重试；错误 metadata 不含 key、state 或 body', async () => {
+test('401/422 are not retried; error metadata contains no key, state or body', async () => {
   for (const status of [401, 422]) {
     const key = 'jev_do_not_leak_999999';
     const { screen, calls, clearedTimers } = makeScreen([
@@ -472,13 +472,13 @@ test('401/422 不重试；错误 metadata 不含 key、state 或 body', async ()
     ], { apiKey: key });
     const result = await screen(baseAction, baseContext);
     assert.equal(calls.length, 1);
-    assert.equal(clearedTimers.length, 1, '非 2xx 响应必须清掉本次 deadline timer');
+    assert.equal(clearedTimers.length, 1, 'a non-2xx response must clear the deadline timer of this attempt');
     assert.deepEqual(result, {
       decision: 'flag',
       outcome: 'error',
       metadata: {
         reviewer: 'jev',
-        reviewModel: 'jev-latest', // 错误路径报配置值（D25 缺省别名）
+        reviewModel: 'jev-latest', // the error path reports the configured value (the D25 default alias)
         reviewSchema: 'approval-v2',
         requestId: 'req_err',
         attempts: 1,
@@ -492,7 +492,7 @@ test('401/422 不重试；错误 metadata 不含 key、state 或 body', async ()
   }
 });
 
-test('408/429/529/5xx 与连接错误有界重试后成功', async () => {
+test('408/429/529/5xx and connection errors succeed after a bounded number of retries', async () => {
   for (const first of [
     response({}, { status: 408 }),
     response({}, { status: 429, headers: { 'retry-after': '0.25' } }),
@@ -504,14 +504,14 @@ test('408/429/529/5xx 与连接错误有界重试后成功', async () => {
     const result = await screen(baseAction, baseContext);
     assert.equal(result.decision, 'pass');
     assert.equal(calls.length, 2);
-    assert.equal(clearedTimers.length, 2, '每次 HTTP attempt 都必须清掉 deadline timer');
+    assert.equal(clearedTimers.length, 2, 'every HTTP attempt must clear its deadline timer');
     assert.equal(result.metadata.attempts, 2);
     assert.equal(clock.sleeps.length, 1);
     assert.ok(clock.sleeps[0] >= 0);
   }
 });
 
-test('Retry-After 与 backoff 服从单一总 deadline，绝不睡过预算', async () => {
+test('Retry-After and backoff obey a single total deadline and never sleep past the budget', async () => {
   const clock = fakeClock(10_000);
   const { screen, calls } = makeScreen([
     response({}, { status: 429, headers: { 'retry-after': '10' } }),
@@ -526,7 +526,7 @@ test('Retry-After 与 backoff 服从单一总 deadline，绝不睡过预算', as
   assert.equal(result.metadata.durationMs, 1_000);
 });
 
-test('总 deadline 也覆盖响应 body 读取', async () => {
+test('The total deadline also covers reading the response body', async () => {
   const clock = fakeClock(4_000);
   let timerCallback;
   let signal;
@@ -566,14 +566,14 @@ test('总 deadline 也覆盖响应 body 读取', async () => {
   assert.equal(JSON.stringify(result).includes('late body secret'), false);
 });
 
-test('最近消息滚动窗口不把旧消息截断误作本地skip', async () => {
+test('The rolling window of recent messages does not mistake an old truncated message for a local skip', async () => {
   const { screen, calls } = makeScreen([response(validBody())]);
   const result = await screen(baseAction, { intent: ['old'.repeat(1000), ...Array(10).fill('run tests')] });
   assert.equal(result.decision, 'pass');
   assert.deepEqual(JSON.parse(calls[0].init.body).state.intent.recentMessages, Array(10).fill('run tests'));
 });
 
-test('非合作JSON在abort竞态时也结束并释放timer', async () => {
+test('Uncooperative JSON also finishes and releases the timer when the abort race fires', async () => {
   let callback;
   let cleared = 0;
   const screen = createJevFastScreen({
@@ -590,7 +590,7 @@ test('非合作JSON在abort竞态时也结束并释放timer', async () => {
   assert.equal(cleared, 1);
 });
 
-test('AbortController 的总 deadline 会真实取消挂起 fetch', async () => {
+test('The AbortController total deadline really cancels a hanging fetch', async () => {
   const clock = fakeClock(5_000);
   let timerCallback;
   const fetchImpl = async (_url, init) => new Promise((_resolve, reject) => {
@@ -623,9 +623,9 @@ test('AbortController 的总 deadline 会真实取消挂起 fetch', async () => 
   assert.equal(JSON.stringify(result).includes('response body'), false);
 });
 
-test('默认总 deadline 为 10 秒，覆盖真实 Jev 常见响应耗时', async () => {
+test('The default total deadline is 10 seconds, which covers the common response time of the real Jev', async () => {
   let delay;
-  // 固定时钟：真实 Date.now 在算 deadline 与算定时器剩余之间可能跨过 1 毫秒，读出 9999。
+  // A fixed clock: with the real Date.now a millisecond may pass between computing the deadline and computing the timer remainder, reading 9999.
   const clock = fakeClock(5_000);
   const screen = createJevFastScreen({
     apiKey: 'jev_default_deadline_secret',
@@ -642,7 +642,7 @@ test('默认总 deadline 为 10 秒，覆盖真实 Jev 常见响应耗时', asyn
   assert.equal(delay, 10_000);
 });
 
-test('每次 fetch 都收到 AbortSignal，重试耗尽返回稳定 error metadata', async () => {
+test('Every fetch receives an AbortSignal, and exhausted retries return stable error metadata', async () => {
   const key = 'jev_network_secret_123456';
   const { screen, calls } = makeScreen([
     new TypeError(`failed ${key}`),
