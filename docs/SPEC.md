@@ -209,7 +209,7 @@ Jev fast screen:
 - The original ZCode model review remains two stages, fast screen and slow review, optionally preceded by a Jev pre-screen; Jev non-pass continues down the original chain, only an original fast-screen flag enters the slow review, and the slow review parses allow / deny / ask (deny maps to ask).
   The fast screen's output accepts only a standalone Y / N (yes / no accepted too, not adjacent to alphanumerics); the text passes only when Y appears alone; none at all, or both Y and N, counts as a flag into the slow review.
   The fast-screen implementation auto-selects by whether `review.jev.apiKey` is a non-blank string: with a key, Jev; without, the existing fast-tier model + `review.thought` (default `low`). No separate shadow/off/screen or provider enum, and no second key read from environment variables.
-  The slow review always uses the existing `workspace/generateText`, with output whose **first line is the conclusion line** (`结论: allow` / `结论: ask` / `结论: deny <rule id>` — conclusion: allow / ask / deny), reasoning after it;
+  The slow review always uses the existing `workspace/generateText`, with output whose **first line is the conclusion line** (`Conclusion: allow` / `Conclusion: ask` / `Conclusion: deny <rule id>`), reasoning after it;
   parsing reads the first line, and when it isn't a conclusion line, scans the whole text for the last conclusion line (old-format compatibility).
   deny always maps to ask. Unparseable slow-review output, call failure, timeout — all ask.
 - Model review's inputs: intent (the `--task` file's full snapshot at enqueue time, untruncated, plus all sends and steers in this session in time order, keeping only the most recent 10), the tool-call summary from before this turn

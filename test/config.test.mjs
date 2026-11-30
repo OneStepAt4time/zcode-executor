@@ -1,5 +1,5 @@
-// lib/config.mjs 的行为测试：家目录解析、配置合并与校验、原子落盘。
-// 全部用临时目录，不读真机 ~/.zcode-executor，不碰 zcode 的配置。
+// Behavior tests for lib/config.mjs: home dir resolution, config merging and validation, atomic writes.
+// Everything uses temp dirs; the real machine's ~/.zcode-executor is never read and zcode's config is never touched.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chmod, lstat, mkdtemp, stat, writeFile, readFile, readdir, rm, symlink } from 'node:fs/promises';
@@ -14,13 +14,13 @@ const tmp = async (prefix) => {
   return dir;
 };
 
-// after() 兜底：就算某个用例在 try 之前就炸了，临时目录也在这里清掉（T2.9 第 10 条）
+// The after() safety net: even if some case blows up before its try, the temp dirs are cleaned here (T2.9 item 10)
 const dirs = [];
 test.after(async () => {
   for (const dir of dirs) await rm(dir, { recursive: true, force: true });
 });
 
-test('resolveHome：默认 ~/.zcode-executor，ZCODE_EXECUTOR_HOME 覆盖且 ~ 展开、相对转绝对', () => {
+test('resolveHome: the default is ~/.zcode-executor; ZCODE_EXECUTOR_HOME overrides it, expands ~, and turns relative paths absolute', () => {
   const saved = process.env.ZCODE_EXECUTOR_HOME;
   try {
     delete process.env.ZCODE_EXECUTOR_HOME;
@@ -35,7 +35,7 @@ test('resolveHome：默认 ~/.zcode-executor，ZCODE_EXECUTOR_HOME 覆盖且 ~ �
   }
 });
 
-test('loadConfig：没有配置文件时全默认', async () => {
+test('loadConfig: all defaults when there is no config file', async () => {
   const home = await tmp('zcode-config-test-');
   try {
     const config = loadConfig(home);
@@ -52,7 +52,7 @@ test('loadConfig：没有配置文件时全默认', async () => {
   }
 });
 
-test('loadConfig：tiers.fast/strong 非字符串抛 ExecutorError(1)（评审 T2.1b 第 6 条）', async () => {
+test('loadConfig: a non-string tiers.fast/strong throws ExecutorError(1) (review T2.1b item 6)', async () => {
   const home = await tmp('zcode-config-test-');
   try {
     await writeFile(path.join(home, 'config.json'), JSON.stringify({ tiers: { fast: 123 } }));
@@ -69,12 +69,12 @@ test('loadConfig：tiers.fast/strong 非字符串抛 ExecutorError(1)（评审 T
   }
 });
 
-test('loadConfig：顶层不认识的键收进 warnings，不抛错（评审 T2.1b 第 6 条）', async () => {
+test('loadConfig: unrecognized top-level keys land in warnings instead of throwing (review T2.1b item 6)', async () => {
   const home = await tmp('zcode-config-test-');
   try {
     await writeFile(path.join(home, 'config.json'), JSON.stringify({ tierss: { fast: 'X' }, waitTimeoutSec: 30 }));
     const config = loadConfig(home);
-    assert.equal(config.waitTimeoutSec, 30); // 认识的键照常生效
+    assert.equal(config.waitTimeoutSec, 30); // recognized keys still take effect
     assert.equal(config.tierss, undefined);
     assert.deepEqual(config.warnings, [`the config has an unrecognized key tierss (ignored); check for a typo: ${path.join(home, 'config.json')}`]);
   } finally {
@@ -82,7 +82,7 @@ test('loadConfig：顶层不认识的键收进 warnings，不抛错（评审 T2.
   }
 });
 
-test('loadConfig：有文件时合并；allowedRoots 的 ~ 展开成绝对路径', async () => {
+test('loadConfig: merges when the file exists; allowedRoots expands ~ into absolute paths', async () => {
   const home = await tmp('zcode-config-test-');
   try {
     await writeFile(
@@ -92,12 +92,12 @@ test('loadConfig：有文件时合并；allowedRoots 的 ~ 展开成绝对路径
         waitTimeoutSec: 60,
         preferredProvider: 'my-plan',
         tiers: { fast: 'GLM-5.3' },
-        environment: ['env note'], // 自由文字，不做 ~ 展开
+        environment: ['env note'], // free-form text, no ~ expansion
         sensitive: ['~/secrets'],
       }),
     );
     const config = loadConfig(home);
-    // path.resolve 后比：Windows 上 '/abs/root' 会补上当前盘符（D:\abs\root），POSIX 上原样
+    // compared after path.resolve: on Windows '/abs/root' gets the current drive letter prepended (D:\abs\root); on POSIX it stays as is
     assert.deepEqual(config.allowedRoots, [path.join(os.homedir(), 'wt'), path.resolve('/abs/root')]);
     assert.equal(config.waitTimeoutSec, 60);
     assert.equal(config.preferredProvider, 'my-plan');
@@ -109,7 +109,7 @@ test('loadConfig：有文件时合并；allowedRoots 的 ~ 展开成绝对路径
   }
 });
 
-test('loadConfig：坏 JSON 抛 ExecutorError(1) 且报出文件路径', async () => {
+test('loadConfig: bad JSON throws ExecutorError(1) and names the file', async () => {
   const home = await tmp('zcode-config-test-');
   try {
     await writeFile(path.join(home, 'config.json'), '{not json');
@@ -124,7 +124,7 @@ test('loadConfig：坏 JSON 抛 ExecutorError(1) 且报出文件路径', async (
   }
 });
 
-test('writeJsonAtomic：写出的文件可读回；目录不存在自动建；不残留临时文件', async () => {
+test('writeJsonAtomic: the written file reads back; missing directories are created; no temp files left behind', async () => {
   const dir = await tmp('zcode-config-test-');
   try {
     const nested = path.join(dir, 'a', 'b', 'sessions.json');
@@ -137,9 +137,9 @@ test('writeJsonAtomic：写出的文件可读回；目录不存在自动建；�
   }
 });
 
-const noPosixModes = process.platform === 'win32' && 'Windows 没有 POSIX 权限位，也不能随手建符号链接';
+const noPosixModes = process.platform === 'win32' && 'Windows has no POSIX permission bits and cannot freely create symbolic links';
 
-test('writeJsonAtomic：落盘只给当前用户（0600），覆盖旧文件后也一样（审计 D5）', { skip: noPosixModes }, async () => {
+test('writeJsonAtomic: files on disk are for the current user only (0600), the same after overwriting an old file (audit D5)', { skip: noPosixModes }, async () => {
   const dir = await tmp('zcode-config-test-');
   const file = path.join(dir, 'state.json');
   await writeFile(file, '{}', { mode: 0o644 });
@@ -148,27 +148,28 @@ test('writeJsonAtomic：落盘只给当前用户（0600），覆盖旧文件后�
   assert.equal((await stat(file)).mode & 0o777, 0o600);
 });
 
-test('writeJsonAtomic：临时文件名猜不到——别人预先放在旧名字上的符号链接不会被写穿（审计 D9-②）', { skip: noPosixModes }, async () => {
+test('writeJsonAtomic: the temp file name is unguessable — a symlink someone pre-placed under the old name is not written through (audit D9-②)', { skip: noPosixModes }, async () => {
   const dir = await tmp('zcode-config-test-');
   const file = path.join(dir, 'answer.json');
   const victim = path.join(dir, 'victim.txt');
-  await writeFile(victim, '别人的文件');
-  // 旧实现的临时文件名是 <目标>.<pid>.tmp：pid 看得到，提前占住这个名字就能让写入落到别处
+  await writeFile(victim, "someone else's file");
+  // the old implementation's temp name was <target>.<pid>.tmp: the pid is visible, so grabbing that
+  // name in advance could redirect the write somewhere else
   const predictable = `${file}.${process.pid}.tmp`;
   await symlink(victim, predictable);
   writeJsonAtomic(file, { decision: 'deny' });
-  assert.equal(await readFile(victim, 'utf8'), '别人的文件');
+  assert.equal(await readFile(victim, 'utf8'), "someone else's file");
   assert.equal((await lstat(file)).isSymbolicLink(), false);
   assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), { decision: 'deny' });
-  assert.equal((await lstat(predictable)).isSymbolicLink(), true, '不是自己建的文件不动它');
+  assert.equal((await lstat(predictable)).isSymbolicLink(), true, 'a file we did not create is left untouched');
 });
 
-test('loadConfig：review.slowMaxTokens 校验——正数收下、非法抛 ExecutorError(1)', async () => {
+test('loadConfig: review.slowMaxTokens validation — a positive number is accepted, invalid values throw ExecutorError(1)', async () => {
   const home = await tmp('zcode-config-test-');
   try {
     await writeFile(path.join(home, 'config.json'), JSON.stringify({ review: { slowMaxTokens: 1500 } }));
     const config = loadConfig(home);
-    assert.equal(config.review.slowMaxTokens, 1500); // T3.3：慢判预算可配
+    assert.equal(config.review.slowMaxTokens, 1500); // T3.3: the slow-review budget is configurable
 
     await writeFile(path.join(home, 'config.json'), JSON.stringify({ review: { slowMaxTokens: 0 } }));
     assert.throws(() => loadConfig(home), ExecutorError);
@@ -179,7 +180,7 @@ test('loadConfig：review.slowMaxTokens 校验——正数收下、非法抛 Exe
   }
 });
 
-test('loadConfig：0600 config 里的 review.jev.apiKey 启用 Jev，密钥原值不 trim', async () => {
+test('loadConfig: review.jev.apiKey in a 0600 config enables Jev, and the key value is not trimmed', async () => {
   const home = await tmp('zcode-config-jev-');
   const configPath = path.join(home, 'config.json');
   await writeFile(configPath, JSON.stringify({ review: { jev: { apiKey: '  jev_test_secret  ' } } }), { mode: 0o600 });
@@ -189,7 +190,7 @@ test('loadConfig：0600 config 里的 review.jev.apiKey 启用 Jev，密钥原�
   assert.equal(config.warnings.some((warning) => warning.includes('jev')), false);
 });
 
-test('loadConfig：review.jev.apiKey 缺失或全空白时回退，旧配置不增加权限门槛', async () => {
+test('loadConfig: a missing or all-whitespace review.jev.apiKey falls back, with no new permission gate on old configs', async () => {
   const home = await tmp('zcode-config-jev-');
   const configPath = path.join(home, 'config.json');
   await writeFile(configPath, JSON.stringify({ review: { thought: 'low' } }), { mode: 0o644 });
@@ -199,7 +200,7 @@ test('loadConfig：review.jev.apiKey 缺失或全空白时回退，旧配置不�
   assert.equal(loadConfig(home).review.jev.apiKey, undefined);
 });
 
-test('loadConfig：含 Jev key 的 config 权限宽于 0600 时拒绝且不泄漏 key', async () => {
+test('loadConfig: a config holding a Jev key with permissions wider than 0600 is rejected without leaking the key', async () => {
   const home = await tmp('zcode-config-jev-');
   const configPath = path.join(home, 'config.json');
   const secret = 'jev_never_print_this';
@@ -216,7 +217,7 @@ test('loadConfig：含 Jev key 的 config 权限宽于 0600 时拒绝且不泄�
   });
 });
 
-test('loadConfig：含 Jev key 的 config 是符号链接时拒绝且不泄漏 key', async () => {
+test('loadConfig: a config holding a Jev key that is a symbolic link is rejected without leaking the key', async () => {
   const home = await tmp('zcode-config-jev-');
   const target = path.join(home, 'real-config.json');
   const configPath = path.join(home, 'config.json');
@@ -233,7 +234,7 @@ test('loadConfig：含 Jev key 的 config 是符号链接时拒绝且不泄漏 k
   });
 });
 
-test('loadConfig：review.jev 未知字段给 warning 但不泄漏 key', async () => {
+test('loadConfig: an unknown review.jev field gives a warning without leaking the key', async () => {
   const home = await tmp('zcode-config-jev-');
   const configPath = path.join(home, 'config.json');
   const secret = 'jev_warning_secret';
@@ -246,7 +247,7 @@ test('loadConfig：review.jev 未知字段给 warning 但不泄漏 key', async (
   assert.equal(config.warnings[0].includes(secret), false);
 });
 
-test('loadConfig：review.jev 与 apiKey 类型错误时拒绝且错误不序列化整个配置', async () => {
+test('loadConfig: a wrong type for review.jev or apiKey is rejected and the error does not serialize the whole config', async () => {
   const home = await tmp('zcode-config-jev-');
   const configPath = path.join(home, 'config.json');
   await writeFile(configPath, JSON.stringify({ review: { jev: 'bad' } }), { mode: 0o600 });
@@ -262,7 +263,7 @@ test('loadConfig：review.jev 与 apiKey 类型错误时拒绝且错误不序列
   });
 });
 
-test('loadConfig：review.jev.proxy 接受 http(s) 地址并归一化；只配代理不配 key 时提醒不生效', async () => {
+test('loadConfig: review.jev.proxy accepts http(s) addresses and normalizes them; a proxy without a key warns that it will not take effect', async () => {
   const home = await tmp('zcode-config-jev-');
   const configPath = path.join(home, 'config.json');
   await writeFile(configPath, JSON.stringify({
@@ -271,9 +272,9 @@ test('loadConfig：review.jev.proxy 接受 http(s) 地址并归一化；只配�
 
   const config = loadConfig(home);
   assert.equal(config.review.jev.proxy, 'http://user:pass@127.0.0.1:8080/');
-  assert.equal(config.warnings.some((warning) => warning.includes('review.jev')), false); // proxy 是认识的新键
+  assert.equal(config.warnings.some((warning) => warning.includes('review.jev')), false); // proxy is a recognized new key
 
-  // 只有代理没有 key：Jev 未启用，提醒代理不会使用（D24 启用契约不变）
+  // a proxy without a key: Jev is not enabled, warning that the proxy will go unused (the D24 enablement contract unchanged)
   await writeFile(configPath, JSON.stringify({ review: { jev: { proxy: 'http://127.0.0.1:8080' } } }), { mode: 0o600 });
   const proxyOnly = loadConfig(home);
   assert.equal(proxyOnly.review.jev.apiKey, undefined);
@@ -282,7 +283,7 @@ test('loadConfig：review.jev.proxy 接受 http(s) 地址并归一化；只配�
     warning.includes('review.jev.proxy') && warning.includes('apiKey')));
 });
 
-test('loadConfig：review.jev.proxy 非法时拒绝且不回显可能含凭据的原值', async () => {
+test('loadConfig: an invalid review.jev.proxy is rejected and the original value, which may carry credentials, is not echoed', async () => {
   const home = await tmp('zcode-config-jev-');
   const configPath = path.join(home, 'config.json');
   for (const bad of [123, '   ', 'socks5://user:secret@127.0.0.1:1080']) {
@@ -297,7 +298,7 @@ test('loadConfig：review.jev.proxy 非法时拒绝且不回显可能含凭据�
   }
 });
 
-test('loadConfig：review.jev.model 接受非空字符串并 trim；空白与对象拒绝（D25）', async () => {
+test('loadConfig: review.jev.model accepts a non-empty string and trims it; whitespace and objects are rejected (D25)', async () => {
   const home = await tmp('zcode-config-jev-');
   const configPath = path.join(home, 'config.json');
   await writeFile(configPath, JSON.stringify({ review: { jev: { apiKey: 'k', model: ' jev-1.14.0 ' } } }), { mode: 0o600 });
@@ -308,7 +309,7 @@ test('loadConfig：review.jev.model 接受非空字符串并 trim；空白与对
     assert.throws(() => loadConfig(home), (err) => err instanceof ExecutorError && /review\.jev\.model/.test(err.message));
   }
 
-  // 只配 model 不配 key：与 proxy 同一提醒口径
+  // a model without a key: the same warning as for the proxy
   await writeFile(configPath, JSON.stringify({ review: { jev: { model: 'jev-latest' } } }), { mode: 0o600 });
   const modelOnly = loadConfig(home);
   assert.equal(modelOnly.review.jev.apiKey, undefined);

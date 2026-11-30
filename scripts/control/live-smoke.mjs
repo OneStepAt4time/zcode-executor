@@ -29,8 +29,8 @@ import { runProcess, UsageError } from './lib.mjs';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const bin = path.join(root, 'bin', 'zcode-executor');
 
-const PLAYBOOK = '依次创建三个文件 1.txt、2.txt、3.txt，每个文件只写一行文件名。每建完一个文件用一句话汇报进度，全部完成后总结。';
-const STEER_TEXT = '计划变更：跳过 2.txt，直接建 3.txt 后收尾。';
+const PLAYBOOK = 'Create three files in a row — 1.txt, 2.txt, 3.txt — each containing a single line with its own file name. After each file is created report progress in one sentence, and summarize once all three are done.';
+const STEER_TEXT = 'Plan change: skip 2.txt; create 3.txt directly and then wrap up.';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 

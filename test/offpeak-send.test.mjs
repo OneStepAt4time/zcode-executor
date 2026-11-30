@@ -1,6 +1,8 @@
-// send --offpeak 与 runner 闲时部分的行为测试（SPEC-offpeak A、B、E 的正常路径，任务 OP4）：
-// 全部对 test/mock-appserver.mjs 与 test/mock-offpeak.mjs 跑，夹具与环境变量见 test/offpeak-fixture.mjs；
-// 不碰真网络、不读真实 ~/.zcode。号失效重取、续跑与结算重试在 test/offpeak-retake.test.mjs（任务 OP5）。
+// Behavior tests for send --offpeak and the runner's off-peak half (the normal paths of SPEC-offpeak
+// A, B and E, task OP4): everything runs against test/mock-appserver.mjs and test/mock-offpeak.mjs;
+// see test/offpeak-fixture.mjs for fixtures and environment variables. The real network is never
+// touched and the real ~/.zcode is never read. Ticket invalidation/retake, resume and settle retries
+// live in test/offpeak-retake.test.mjs (task OP5).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chmod, mkdir, readdir, writeFile } from 'node:fs/promises';
@@ -15,65 +17,65 @@ import {
 test.after(cleanupAll);
 
 
-// ---------- 前置条件 ----------
+// ---------- Preconditions ----------
 
-test('send --offpeak --steer：用法错，退出码 1，不取号', async (t) => {
+test('send --offpeak --steer: usage error, exit code 1, no ticket taken', async (t) => {
   const s = await setup(t);
-  const r = await runBin(s.env, ['send', s.entry.id, '活', '--offpeak', '--steer']);
+  const r = await runBin(s.env, ['send', s.entry.id, 'work', '--offpeak', '--steer']);
   assert.equal(r.status, 1, r.stderr);
   assert.match(r.stderr, /--offpeak.*--steer|--steer.*--offpeak/);
   assert.equal(s.server.requests.length, 0);
 });
 
-test('send --offpeak：runner 活着 → 退出码 2，说要等会话空闲，不取号', async (t) => {
+test('send --offpeak: the runner is alive → exit code 2, saying to wait until the session is idle, no ticket taken', async (t) => {
   const s = await setup(t);
   await mkdir(s.runsDir, { recursive: true });
-  await writeFile(path.join(s.runsDir, 'lock'), JSON.stringify({ pid: process.pid })); // 本测试进程当作活着的 runner
-  const r = await runBin(s.env, ['send', s.entry.id, '活', '--offpeak']);
+  await writeFile(path.join(s.runsDir, 'lock'), JSON.stringify({ pid: process.pid })); // this test process plays the live runner
+  const r = await runBin(s.env, ['send', s.entry.id, 'work', '--offpeak']);
   assert.equal(r.status, 2, r.stderr);
   assert.match(r.stderr, /^send: .*idle/m);
   assert.equal(s.server.requests.length, 0);
 });
 
-test('send --offpeak：队列非空 → 退出码 2，不取号', async (t) => {
+test('send --offpeak: the queue is non-empty → exit code 2, no ticket taken', async (t) => {
   const s = await setup(t);
   await mkdir(path.join(s.runsDir, 'queue'), { recursive: true });
-  await writeFile(path.join(s.runsDir, 'queue', '2026-01-01T00-00-00.000Z-1-aaaa.json'), JSON.stringify({ text: '排着的', steer: false }));
-  const r = await runBin(s.env, ['send', s.entry.id, '活', '--offpeak']);
+  await writeFile(path.join(s.runsDir, 'queue', '2026-01-01T00-00-00.000Z-1-aaaa.json'), JSON.stringify({ text: 'queued up', steer: false }));
+  const r = await runBin(s.env, ['send', s.entry.id, 'work', '--offpeak']);
   assert.equal(r.status, 2, r.stderr);
   assert.match(r.stderr, /idle/);
   assert.equal(s.server.requests.length, 0);
 });
 
-test('send --offpeak：会话模型不在闲时模型表 → 退出码 2，报模型名', async (t) => {
+test('send --offpeak: the session model is not in the off-peak model table → exit code 2, naming the model', async (t) => {
   const s = await setup(t, { provider: 'builtin:other' });
   assert.equal(s.entry.modelId, 'GLM-4.6');
-  const r = await runBin(s.env, ['send', s.entry.id, '活', '--offpeak']);
+  const r = await runBin(s.env, ['send', s.entry.id, 'work', '--offpeak']);
   assert.equal(r.status, 2, r.stderr);
   assert.match(r.stderr, /GLM-4\.6/);
   assert.match(r.stderr, /off-peak model table/);
   assert.equal(s.server.requests.length, 0);
 });
 
-test('send --offpeak：凭据里没有 JWT → 退出码 2，原因原样给', async (t) => {
+test('send --offpeak: no JWT in the credentials → exit code 2, with the reason given verbatim', async (t) => {
   const s = await setup(t, { credentials: {} });
-  const r = await runBin(s.env, ['send', s.entry.id, '活', '--offpeak']);
+  const r = await runBin(s.env, ['send', s.entry.id, 'work', '--offpeak']);
   assert.equal(r.status, 2, r.stderr);
   assert.match(r.stderr, /zcodejwttoken/);
   assert.equal(s.server.requests.length, 0);
 });
 
-test('send --offpeak：只有团队版 → 退出码 2「团队版暂不支持」', async (t) => {
+test('send --offpeak: team plan only → exit code 2, "team plans are not supported yet"', async (t) => {
   const s = await setup(t, { credentials: { jwt: TEST_JWT, individual: false, team: true } });
-  const r = await runBin(s.env, ['send', s.entry.id, '活', '--offpeak']);
+  const r = await runBin(s.env, ['send', s.entry.id, 'work', '--offpeak']);
   assert.equal(r.status, 2, r.stderr);
   assert.match(r.stderr, /does not support team plans/);
   assert.equal(s.server.requests.length, 0);
 });
 
-test('send --offpeak：取号 3103 → 退出码 2，带本地时间「以后可再取」，不入队不起 runner', async (t) => {
+test('send --offpeak: take returns 3103 → exit code 2 with the local "take again after" time; nothing enqueued, no runner started', async (t) => {
   const s = await setup(t, { offpeak: { quotaExhaustedCount: 1 } });
-  const r = await runBin(s.env, ['send', s.entry.id, '活', '--offpeak']);
+  const r = await runBin(s.env, ['send', s.entry.id, 'work', '--offpeak']);
   assert.equal(r.status, 2, r.stderr);
   assert.match(r.stderr, /quota is used up/);
   assert.match(r.stderr, /after \d{4}\/\d{1,2}\/\d{1,2} \d{2}:\d{2}/);
@@ -83,56 +85,57 @@ test('send --offpeak：取号 3103 → 退出码 2，带本地时间「以后可
   assert.deepEqual(queued, []);
 });
 
-test('send --offpeak：取号 3101 → 退出码 2「没有闲时资格」', async (t) => {
+test('send --offpeak: take returns 3101 → exit code 2, "no off-peak eligibility"', async (t) => {
   const s = await setup(t, { offpeak: { eligible: false } });
-  const r = await runBin(s.env, ['send', s.entry.id, '活', '--offpeak']);
+  const r = await runBin(s.env, ['send', s.entry.id, 'work', '--offpeak']);
   assert.equal(r.status, 2, r.stderr);
   assert.match(r.stderr, /no off-peak eligibility/);
 });
 
-test('send --offpeak：会话的 provider 已不在 provider 表里 → 退出码 2，不取号', async (t) => {
+test('send --offpeak: the session provider is gone from the provider table → exit code 2, no ticket taken', async (t) => {
   const s = await setup(t);
   const { 'builtin:bigmodel-coding-plan': _gone, ...rest } = ZCODE_CONFIG.provider;
   await writeFile(s.zcodeConfigPath, JSON.stringify({ provider: rest }));
-  const r = await runBin(s.env, ['send', s.entry.id, '活', '--offpeak']);
+  const r = await runBin(s.env, ['send', s.entry.id, 'work', '--offpeak']);
   assert.equal(r.status, 2, r.stderr);
   assert.match(r.stderr, /builtin:bigmodel-coding-plan.*no longer in the provider table/);
   assert.equal(s.server.requests.length, 0);
   assert.equal(existsSync(path.join(s.runsDir, 'offpeak.json')), false);
 });
 
-test('send --offpeak --task：任务单读不了 → 退出码 1，在取号之前就报，不白用一次号', { skip: process.getuid?.() === 0 && 'root 读得了 000 的文件' }, async (t) => {
+test('send --offpeak --task: an unreadable task file → exit code 1, reported before the ticket is taken, so no ticket is wasted', { skip: process.getuid?.() === 0 && 'root can read 000-mode files' }, async (t) => {
   const s = await setup(t);
-  // 入队时要读任务单留快照（审计 D3）；闲时投递是先取号后入队，读不了得在取号之前拦下
+  // enqueueing reads the task file to keep a snapshot (audit D3); an off-peak dispatch takes the
+  // ticket before enqueueing, so an unreadable file must be rejected before the ticket is taken
   const task = path.join(s.entry.cwd, 'unreadable-task.md');
-  await writeFile(task, '# 任务单\n', { mode: 0o000 });
+  await writeFile(task, '# task sheet\n', { mode: 0o000 });
   await chmod(task, 0o000);
   t.after(() => chmod(task, 0o600).catch(() => {}));
-  const r = await runBin(s.env, ['send', s.entry.id, '活', '--offpeak', '--task', task]);
+  const r = await runBin(s.env, ['send', s.entry.id, 'work', '--offpeak', '--task', task]);
   assert.equal(r.status, 1, r.stderr);
   assert.match(r.stderr, /cannot read the --task file/);
-  assert.equal(s.server.requests.length, 0, '没有向闲时服务发过任何请求');
+  assert.equal(s.server.requests.length, 0, 'no request was ever sent to the off-peak service');
   assert.equal(existsSync(path.join(s.runsDir, 'offpeak.json')), false);
 });
 
-// ---------- 正常路径 ----------
+// ---------- Normal paths ----------
 
-test('send --offpeak --json：取号入队、等号就绪才起 app-server，推授权后带闲时参数开跑，回合 done 后结算', async (t) => {
+test('send --offpeak --json: take a ticket and enqueue, start the app-server only once the ticket is ready, push the authorization and run with the off-peak parameters, settle after the turn is done', async (t) => {
   const s = await setup(t, { offpeak: { readyDelayMs: 1500 } });
-  const r = await runBin(s.env, ['send', s.entry.id, '闲时的活', '--offpeak', '--json']);
+  const r = await runBin(s.env, ['send', s.entry.id, 'off-peak work', '--offpeak', '--json']);
   assert.equal(r.status, 0, r.stderr);
   const out = JSON.parse(r.stdout);
-  // 原有字段照旧，另加 offpeak
+  // the original fields stay as they were, plus offpeak
   for (const k of ['id', 'sessionId', 'queued', 'spawned', 'pid']) assert.ok(k in out, k);
   assert.equal(out.queued, 1);
   assert.equal(out.spawned, true);
   assert.match(out.offpeak.offPeakId, /^offpeak-[0-9a-f-]{36}$/);
   assert.equal(out.offpeak.ticketId, 'mock-ticket-1');
   assert.equal(out.offpeak.position, 1);
-  // 取号时 task_id 就是 offPeakId
+  // at take time task_id is the offPeakId
   assert.deepEqual(s.server.requests[0].body, { task_id: out.offpeak.offPeakId });
 
-  // offpeak.json 起始形状（SPEC-offpeak E）：不含凭据，时间是 ISO 字符串
+  // the initial shape of offpeak.json (SPEC-offpeak E): no credentials, times are ISO strings
   const initial = readJson(path.join(s.runsDir, 'offpeak.json'));
   assert.equal(initial.offPeakId, out.offpeak.offPeakId);
   assert.equal(initial.ticketId, 'mock-ticket-1');
@@ -140,18 +143,19 @@ test('send --offpeak --json：取号入队、等号就绪才起 app-server，推
   assert.equal(initial.phase, 'queued');
   assert.equal(initial.position, 1);
   assert.match(initial.updatedAt, /^\d{4}-\d{2}-\d{2}T.*Z$/);
-  // 队列项带 offpeak
+  // the queue item carries offpeak
   const queueFiles = await readdir(path.join(s.runsDir, 'queue'));
   assert.equal(queueFiles.length, 1);
   const item = readJson(path.join(s.runsDir, 'queue', queueFiles[0]));
-  assert.equal(item.text, '闲时的活');
+  assert.equal(item.text, 'off-peak work');
   assert.deepEqual(item.offpeak, { offPeakId: out.offpeak.offPeakId });
 
-  // 排号期间 runner 在轮询，app-server 还没起：记录文件里一条消息都没有
+  // while the position is being polled the runner is waiting and the app-server is not up yet: the
+  // record file contains no messages at all
   await waitFor(() => s.server.requests.filter((q) => q.path.endsWith('/ticket/status')).length >= 4);
   trackPids(s.runsDir);
-  assert.deepEqual(readRecord(s.recordPath), [], '号没就绪前不该起 app-server');
-  assert.doesNotMatch(runnerLog(s), /mock: started/, '号没就绪前 runner.log 里不该有 mock 的启动行');
+  assert.deepEqual(readRecord(s.recordPath), [], 'the app-server must not start before the ticket is ready');
+  assert.doesNotMatch(runnerLog(s), /mock: started/, 'runner.log must not contain the mock startup line before the ticket is ready');
 
   await waitFor(() => existsSync(path.join(s.runsDir, 'last.json')), { timeoutMs: 30000 });
   trackPids(s.runsDir);
@@ -160,9 +164,9 @@ test('send --offpeak --json：取号入队、等号就绪才起 app-server，推
 
   const last = readJson(path.join(s.runsDir, 'last.json'));
   assert.equal(last.outcome, 'done', JSON.stringify(last));
-  assert.equal(last.text, '闲时的活');
+  assert.equal(last.text, 'off-peak work');
 
-  // 推授权在 send 之前，send 带全部闲时参数
+  // the authorization push goes before the send, and the send carries all the off-peak parameters
   const record = readRecord(s.recordPath);
   const methods = record.map((m) => m.method).filter(Boolean);
   const pushAt = methods.indexOf('provider/updateAccountConfig');
@@ -171,7 +175,7 @@ test('send --offpeak --json：取号入队、等号就绪才起 app-server，推
   const push = record.find((m) => m.method === 'provider/updateAccountConfig').params;
   assert.equal(push.providers['account:bigmodel-offpeak-idle-plan'].access.entitled, true);
   const sent = record.find((m) => m.method === 'session/send').params;
-  assert.equal(sent.content, '闲时的活');
+  assert.equal(sent.content, 'off-peak work');
   assert.equal(sent.modelSelection.providerId, 'account:bigmodel-offpeak-idle-plan');
   assert.equal(sent.modelSelection.modelId, 'GLM-5.3');
   assert.equal(sent.modelSelection.options.reasoningLevel, 'high');
@@ -181,14 +185,14 @@ test('send --offpeak --json：取号入队、等号就绪才起 app-server，推
   assert.ok(sent.toolDenylist.includes('CronCreate'));
   assert.ok(sent.toolDenylist.includes('OffPeakCreate'));
 
-  // 号结算过
+  // the ticket was settled
   assert.ok(s.server.requests.some((q) => q.path === '/api/v1/off-peak/ticket/mock-ticket-1/settle'));
   const final = readJson(path.join(s.runsDir, 'offpeak.json'));
   assert.equal(final.phase, 'done');
   assert.match(final.settledAt, /^\d{4}-\d{2}-\d{2}T.*Z$/);
   assert.deepEqual(final.unsettledTickets, []);
 
-  // 事件齐全、顺序对：taken → ready → started → result → settled
+  // the events are all there and in the right order: taken → ready → started → result → settled
   const types = readEvents(s.runsDir).map((e) => e.type);
   const order = ['executor.offpeak.taken', 'executor.offpeak.ready', 'executor.offpeak.started', 'executor.result', 'executor.offpeak.settled'];
   const at = order.map((type) => types.indexOf(type));
@@ -197,29 +201,30 @@ test('send --offpeak --json：取号入队、等号就绪才起 app-server，推
   const taken = readEvents(s.runsDir).find((e) => e.type === 'executor.offpeak.taken');
   assert.deepEqual({ offPeakId: taken.offPeakId, ticketId: taken.ticketId, position: taken.position }, out.offpeak);
 
-  // 泄密检查：runs 目录全部文件、输出、mock 记录里都查不到 JWT 与 key
+  // leak check: neither the JWT nor a key can be found in any file under the runs dir, in the output,
+  // or in the mock records
   await assertNoSecrets(s, [r.stdout, r.stderr]);
 
-  // 不残留子进程，个人 provider 文件删干净
+  // no subprocess left behind, the personal provider file is cleaned up
   await waitFor(() => !isAlive(found.runnerPid));
   assert.ok(found.mockPids.length >= 1);
   await waitFor(() => found.mockPids.every((pid) => !isAlive(pid)));
   assert.deepEqual(await readdir(s.tmp), []);
 
-  // 闲时投递结束后普通 send 真的放行：实际跑一回合
-  const plain = await runBin(s.env, ['send', s.entry.id, '普通的活', '--wait', '--json']);
+  // after the off-peak dispatch finishes, a plain send really goes through: run an actual turn
+  const plain = await runBin(s.env, ['send', s.entry.id, 'ordinary work', '--wait', '--json']);
   trackPids(s.runsDir);
   assert.equal(plain.status, 0, plain.stderr);
   assert.equal(JSON.parse(plain.stdout).outcome, 'done');
   const plainSend = readRecord(s.recordPath).filter((m) => m.method === 'session/send').at(-1).params;
-  assert.equal(plainSend.content, '普通的活');
-  assert.equal(plainSend.modelSelection, undefined, '普通投递不带闲时参数');
+  assert.equal(plainSend.content, 'ordinary work');
+  assert.equal(plainSend.modelSelection, undefined, 'a plain delivery carries no off-peak parameters');
   await waitRunnerGone(s.runsDir);
 });
 
-test('send --offpeak --wait：等到回合结果，退出码 0，普通 --wait 输出', async (t) => {
+test('send --offpeak --wait: waits for the turn result, exit code 0, plain --wait output', async (t) => {
   const s = await setup(t);
-  const r = await runBin(s.env, ['send', s.entry.id, '等结果的活', '--offpeak', '--wait', '--json']);
+  const r = await runBin(s.env, ['send', s.entry.id, 'work awaiting the result', '--offpeak', '--wait', '--json']);
   trackPids(s.runsDir);
   assert.equal(r.status, 0, r.stderr);
   const out = JSON.parse(r.stdout);
@@ -229,56 +234,58 @@ test('send --offpeak --wait：等到回合结果，退出码 0，普通 --wait �
   assert.equal(readJson(path.join(s.runsDir, 'offpeak.json')).phase, 'done');
 });
 
-test('闲时投递期间：排号时普通 send 与 --steer 都拒（2）；运行中 --steer 被接受，普通 send 仍拒', async (t) => {
+test('during an off-peak dispatch: while queued, both a plain send and --steer are refused (2); while running, --steer is accepted and a plain send is still refused', async (t) => {
   const s = await setup(t, {
     offpeak: { readyDelayMs: 1500 },
-    // 回合拖 4 秒，留出运行中插话的窗口
+    // the turn drags on for 4 seconds, leaving a window for a mid-run steer
     script: { turns: [{ events: [
       { type: 'model.streaming', payload: { kind: 'text_delta', delta: 'a' }, delayMs: 2000 },
       { type: 'model.streaming', payload: { kind: 'text_delta', delta: 'b' }, delayMs: 2000 },
     ] }] },
   });
-  const r = await runBin(s.env, ['send', s.entry.id, '闲时的活', '--offpeak']);
+  const r = await runBin(s.env, ['send', s.entry.id, 'off-peak work', '--offpeak']);
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /^send: took a ticket, queued in position 1 \(off-peak dispatch offpeak-[0-9a-f-]{36}\)\n$/);
   trackPids(s.runsDir);
-  // send 刚 detached 起的 runner 要几百毫秒才写锁；不等问题件，下一条普通 send 会撞进
-  // 「runner 已不在（可 --resume）」的误判窗口（负载下复现过的竞态，退出码相同只是文案不同）
+  // the runner that send just detached takes a few hundred milliseconds to write the lock; without
+  // waiting for it, the next plain send runs into the misjudgment window of "the runner is already
+  // gone (--resume available)" (a race reproduced under load; the exit code is the same, only the
+  // wording differs)
   await waitFor(() => existsSync(path.join(s.runsDir, 'lock')));
 
-  const plain = await runBin(s.env, ['send', s.entry.id, '插队的活']);
+  const plain = await runBin(s.env, ['send', s.entry.id, 'queue-jumping work']);
   assert.equal(plain.status, 2, plain.stderr);
   assert.match(plain.stderr, /has an off-peak dispatch queued or running/);
-  const steerQueued = await runBin(s.env, ['send', s.entry.id, '插话', '--steer']);
+  const steerQueued = await runBin(s.env, ['send', s.entry.id, 'interject', '--steer']);
   assert.equal(steerQueued.status, 2, steerQueued.stderr);
 
   await waitFor(() => readJson(path.join(s.runsDir, 'offpeak.json')).phase === 'running', { timeoutMs: 30000 });
   trackPids(s.runsDir);
-  const plainRunning = await runBin(s.env, ['send', s.entry.id, '插队的活']);
+  const plainRunning = await runBin(s.env, ['send', s.entry.id, 'queue-jumping work']);
   assert.equal(plainRunning.status, 2, plainRunning.stderr);
-  const steer = await runBin(s.env, ['send', s.entry.id, '顺便补个测试', '--steer']);
+  const steer = await runBin(s.env, ['send', s.entry.id, 'add a test while at it', '--steer']);
   assert.equal(steer.status, 0, steer.stderr);
-  await waitFor(() => readEvents(s.runsDir).some((e) => e.type === 'executor.steer' && e.text === '顺便补个测试'));
+  await waitFor(() => readEvents(s.runsDir).some((e) => e.type === 'executor.steer' && e.text === 'add a test while at it'));
   await waitFor(() => existsSync(path.join(s.runsDir, 'last.json')), { timeoutMs: 30000 });
   await waitRunnerGone(s.runsDir);
   assert.equal(readJson(path.join(s.runsDir, 'last.json')).outcome, 'done');
-  // 闲时投递结束后普通 send 放行
+  // after the off-peak dispatch finishes, a plain send goes through
   assert.equal(readJson(path.join(s.runsDir, 'offpeak.json')).phase, 'done');
 });
 
-// ---------- 评审返工：陈旧记录、竞争、暂时性失败、失败路径 ----------
+// ---------- Review rework: stale records, races, transient failures, failure paths ----------
 
-test('排号中 cancel 之后，runner 收摊，普通 send 能正常投递（offpeak.json 是陈旧记录）', async (t) => {
+test('after a cancel while queued, the runner winds down and a plain send can be delivered normally (offpeak.json holds a stale record)', async (t) => {
   const s = await setup(t, { offpeak: { readyDelayMs: 60000 } });
-  const r = await runBin(s.env, ['send', s.entry.id, '闲时的活', '--offpeak']);
+  const r = await runBin(s.env, ['send', s.entry.id, 'off-peak work', '--offpeak']);
   assert.equal(r.status, 0, r.stderr);
   await waitFor(() => s.server.requests.some((q) => q.path.endsWith('/ticket/status')));
   trackPids(s.runsDir);
   const cancel = await runBin(s.env, ['cancel', s.entry.id]);
   assert.equal(cancel.status, 0, cancel.stderr);
   await waitRunnerGone(s.runsDir);
-  assert.equal(readJson(path.join(s.runsDir, 'offpeak.json')).phase, 'done'); // 排号中 cancel 结算号并收尾（OP6）
-  const plain = await runBin(s.env, ['send', s.entry.id, '普通的活', '--wait', '--json']);
+  assert.equal(readJson(path.join(s.runsDir, 'offpeak.json')).phase, 'done'); // a cancel while queued settles the ticket and closes out (OP6)
+  const plain = await runBin(s.env, ['send', s.entry.id, 'ordinary work', '--wait', '--json']);
   trackPids(s.runsDir);
   assert.equal(plain.status, 0, plain.stderr);
   assert.equal(JSON.parse(plain.stdout).outcome, 'done');
@@ -286,21 +293,21 @@ test('排号中 cancel 之后，runner 收摊，普通 send 能正常投递（of
   await assertNoSecrets(s, [r.stdout, r.stderr, plain.stdout, plain.stderr]);
 });
 
-test('队列里普通项之后跟着闲时项：闲时项回外层重新等号，另起一条连接开跑', async (t) => {
+test('a plain queue item followed by an off-peak item: the off-peak item returns to the outer loop to wait for a ticket again and starts a new connection to run', async (t) => {
   const s = await setup(t);
   const offPeakId = 'offpeak-00000000-0000-4000-8000-000000000001';
   const ticket = await takeTicket(s, offPeakId);
   await lay(s, {
     offpeak: offPeakJson(offPeakId, ticket.ticket_id),
-    queue: [{ text: '先来的普通活' }, { text: '闲时的活', offpeak: { offPeakId } }],
+    queue: [{ text: 'the earlier ordinary work' }, { text: 'off-peak work', offpeak: { offPeakId } }],
   });
   await startRunner(s);
-  await waitFor(() => existsSync(path.join(s.runsDir, 'last.json')) && readJson(path.join(s.runsDir, 'last.json')).text === '闲时的活', { timeoutMs: 30000 });
+  await waitFor(() => existsSync(path.join(s.runsDir, 'last.json')) && readJson(path.join(s.runsDir, 'last.json')).text === 'off-peak work', { timeoutMs: 30000 });
   trackPids(s.runsDir);
   await waitRunnerGone(s.runsDir);
   trackPids(s.runsDir);
   assert.equal(readJson(path.join(s.runsDir, 'last.json')).outcome, 'done');
-  assert.equal([...runnerLog(s).matchAll(/mock: started/g)].length, 2, '闲时项要另起一条连接');
+  assert.equal([...runnerLog(s).matchAll(/mock: started/g)].length, 2, 'the off-peak item must start a new connection');
   const types = readEvents(s.runsDir).map((e) => e.type);
   const firstResult = types.indexOf('executor.result');
   assert.ok(firstResult >= 0 && firstResult < types.indexOf('executor.offpeak.ready'), types.join(','));
@@ -313,26 +320,26 @@ test('队列里普通项之后跟着闲时项：闲时项回外层重新等号�
   await assertNoSecrets(s);
 });
 
-test('offpeak.json 属于另一次闲时投递：这条按 failed 结束，不拿那个号当自己的结算；runner 收场时把那个孤儿号结算一次（OP6 评审 I1）', async (t) => {
+test('offpeak.json belongs to another off-peak dispatch: this one ends as failed and does not settle that ticket as its own; when the runner winds down it settles the orphan ticket once (OP6 review I1)', async (t) => {
   const s = await setup(t);
   const other = offPeakJson('offpeak-00000000-0000-4000-8000-00000000000a', 'mock-ticket-99');
-  await lay(s, { offpeak: other, queue: [{ text: '闲时的活', offpeak: { offPeakId: 'offpeak-00000000-0000-4000-8000-00000000000b' } }] });
+  await lay(s, { offpeak: other, queue: [{ text: 'off-peak work', offpeak: { offPeakId: 'offpeak-00000000-0000-4000-8000-00000000000b' } }] });
   await startRunner(s);
   await waitRunnerGone(s.runsDir);
   trackPids(s.runsDir);
   assert.equal(readJson(path.join(s.runsDir, 'last.json')).outcome, 'failed');
   assert.deepEqual(settleRequests(s).map((q) => q.path), ['/api/v1/off-peak/ticket/mock-ticket-99/settle']);
   const op = readJson(path.join(s.runsDir, 'offpeak.json'));
-  assert.equal(op.offPeakId, other.offPeakId, '不换成这条投递的记录');
+  assert.equal(op.offPeakId, other.offPeakId, 'the record is not swapped for this delivery\'s own');
   assert.equal(op.phase, 'done');
   await assertNoSecrets(s);
 });
 
-test('闲时项重投次数用完：按 failed 结束，结算号，offpeak.json 收成 done', async (t) => {
+test('an off-peak item out of redeliveries: ends as failed, the ticket is settled, and offpeak.json closes out as done', async (t) => {
   const s = await setup(t);
   const offPeakId = 'offpeak-00000000-0000-4000-8000-000000000002';
   const ticket = await takeTicket(s, offPeakId);
-  await lay(s, { offpeak: offPeakJson(offPeakId, ticket.ticket_id), queue: [{ text: '闲时的活', offpeak: { offPeakId }, attempts: 2 }] });
+  await lay(s, { offpeak: offPeakJson(offPeakId, ticket.ticket_id), queue: [{ text: 'off-peak work', offpeak: { offPeakId }, attempts: 2 }] });
   await startRunner(s);
   await waitRunnerGone(s.runsDir);
   trackPids(s.runsDir);
@@ -346,9 +353,9 @@ test('闲时项重投次数用完：按 failed 结束，结算号，offpeak.json
   await assertNoSecrets(s);
 });
 
-test('等号时查排位暂时不可用（5xx）：stderr 每次一行，按封顶间隔继续轮询，最后照常开跑', async (t) => {
+test('the status check is transiently unavailable while waiting for the ticket (5xx): one stderr line per failure, polling continues at the capped interval, and the run starts as usual in the end', async (t) => {
   const s = await setup(t, { offpeak: { failRoute: { status: { status: 503, times: 3 } } } });
-  const r = await runBin(s.env, ['send', s.entry.id, '闲时的活', '--offpeak', '--wait', '--json']);
+  const r = await runBin(s.env, ['send', s.entry.id, 'off-peak work', '--offpeak', '--wait', '--json']);
   trackPids(s.runsDir);
   assert.equal(r.status, 0, r.stderr);
   assert.equal(JSON.parse(r.stdout).outcome, 'done');
@@ -357,9 +364,9 @@ test('等号时查排位暂时不可用（5xx）：stderr 每次一行，按封�
   await assertNoSecrets(s, [r.stdout, r.stderr]);
 });
 
-test('等号时查排位连续不可用超过上限：投递以 failed 结束', async (t) => {
+test('the status check stays unavailable past the cap while waiting for the ticket: the delivery ends as failed', async (t) => {
   const s = await setup(t, { offpeak: { failRoute: { status: { status: 503 } } }, envExtra: { ZCODE_EXECUTOR_OFFPEAK_STATUS_GIVEUP_MS: '500' } });
-  const r = await runBin(s.env, ['send', s.entry.id, '闲时的活', '--offpeak', '--wait', '--json']);
+  const r = await runBin(s.env, ['send', s.entry.id, 'off-peak work', '--offpeak', '--wait', '--json']);
   trackPids(s.runsDir);
   assert.equal(r.status, 4, r.stderr);
   assert.match(JSON.parse(r.stdout).reason, /failed continuously/);
@@ -368,9 +375,9 @@ test('等号时查排位连续不可用超过上限：投递以 failed 结束', 
   await assertNoSecrets(s, [r.stdout, r.stderr]);
 });
 
-test('等号时查排位返回接口变了（404）：投递立刻以 failed 结束', async (t) => {
+test('the status check returns a changed API while waiting for the ticket (404): the delivery ends as failed immediately', async (t) => {
   const s = await setup(t, { offpeak: { failRoute: { status: { status: 404 } } } });
-  const r = await runBin(s.env, ['send', s.entry.id, '闲时的活', '--offpeak', '--wait', '--json']);
+  const r = await runBin(s.env, ['send', s.entry.id, 'off-peak work', '--offpeak', '--wait', '--json']);
   trackPids(s.runsDir);
   assert.equal(r.status, 4, r.stderr);
   assert.match(JSON.parse(r.stdout).reason, /status check failed while waiting/);
@@ -379,9 +386,9 @@ test('等号时查排位返回接口变了（404）：投递立刻以 failed 结
   await assertNoSecrets(s, [r.stdout, r.stderr]);
 });
 
-test('updateAccountConfig 被拒：投递以 failed 结束，不发 session/send，号照样结算', async (t) => {
+test('updateAccountConfig is rejected: the delivery ends as failed, no session/send is issued, and the ticket is settled all the same', async (t) => {
   const s = await setup(t, { script: { errors: { 'provider/updateAccountConfig': { code: -32602, message: 'invalid account config' } } } });
-  const r = await runBin(s.env, ['send', s.entry.id, '闲时的活', '--offpeak', '--wait', '--json']);
+  const r = await runBin(s.env, ['send', s.entry.id, 'off-peak work', '--offpeak', '--wait', '--json']);
   trackPids(s.runsDir);
   assert.equal(r.status, 4, r.stderr);
   assert.match(JSON.parse(r.stdout).reason, /authorization push failed/);
@@ -393,9 +400,9 @@ test('updateAccountConfig 被拒：投递以 failed 结束，不发 session/send
   await assertNoSecrets(s, [r.stdout, r.stderr]);
 });
 
-test('updateAccountConfig 回执 revision 对不上：投递以 failed 结束', async (t) => {
+test('the updateAccountConfig receipt revision does not match: the delivery ends as failed', async (t) => {
   const s = await setup(t, { script: { accountConfigReply: { receivedRevision: 'zcode-executor-offpeak:0' } } });
-  const r = await runBin(s.env, ['send', s.entry.id, '闲时的活', '--offpeak', '--wait', '--json']);
+  const r = await runBin(s.env, ['send', s.entry.id, 'off-peak work', '--offpeak', '--wait', '--json']);
   trackPids(s.runsDir);
   assert.equal(r.status, 4, r.stderr);
   assert.match(JSON.parse(r.stdout).reason, /receipt mismatch/);
@@ -405,9 +412,9 @@ test('updateAccountConfig 回执 revision 对不上：投递以 failed 结束', 
   await assertNoSecrets(s, [r.stdout, r.stderr]);
 });
 
-test('结算一直失败：回合照样 done，退避重试 3 次后号记进 offpeak.json 的 unsettledTickets、phase 为 done，stderr 一行', async (t) => {
+test('settling keeps failing: the turn is still done; after 3 capped backoff retries the ticket is recorded in offpeak.json unsettledTickets with phase done, plus one stderr line', async (t) => {
   const s = await setup(t, { offpeak: { failRoute: { settle: { status: 500 } } } });
-  const r = await runBin(s.env, ['send', s.entry.id, '闲时的活', '--offpeak', '--wait', '--json']);
+  const r = await runBin(s.env, ['send', s.entry.id, 'off-peak work', '--offpeak', '--wait', '--json']);
   trackPids(s.runsDir);
   assert.equal(r.status, 0, r.stderr);
   assert.equal(JSON.parse(r.stdout).outcome, 'done');
@@ -419,15 +426,15 @@ test('结算一直失败：回合照样 done，退避重试 3 次后号记进 of
   assert.match(op.unsettledTickets[0].error, /settle failed/);
   assert.match(op.unsettledTickets[0].at, /Z$/);
   assert.equal(op.settledAt, null);
-  assert.equal(settleRequests(s).length, 4, '首次 + 退避重试 3 次');
-  assert.equal([...runnerLog(s).matchAll(/^runner: off-peak ticket mock-ticket-1 settle failed/gm)].length, 1, '重试用完才打一行');
+  assert.equal(settleRequests(s).length, 4, 'the first attempt plus 3 capped backoff retries');
+  assert.equal([...runnerLog(s).matchAll(/^runner: off-peak ticket mock-ticket-1 settle failed/gm)].length, 1, 'one line only after the retries run out');
   assert.equal(readEvents(s.runsDir).some((e) => e.type === 'executor.offpeak.settled'), false);
   await assertNoSecrets(s, [r.stdout, r.stderr]);
 });
 
-test('回合 exited：队列项保留给下个 runner，号不结算', async (t) => {
+test('the turn exits: the queue item is kept for the next runner and the ticket is not settled', async (t) => {
   const s = await setup(t, { script: { exitAfter: 'session/send' } });
-  const r = await runBin(s.env, ['send', s.entry.id, '闲时的活', '--offpeak', '--wait', '--json']);
+  const r = await runBin(s.env, ['send', s.entry.id, 'off-peak work', '--offpeak', '--wait', '--json']);
   trackPids(s.runsDir);
   assert.equal(r.status, 4, r.stderr);
   await waitRunnerGone(s.runsDir);

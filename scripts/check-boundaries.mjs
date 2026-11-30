@@ -6,7 +6,7 @@
 //   2. Credentials read-only red-line — executable code anywhere in the repo must not write to, delete, or rename anything under ~/.zcode/v2.
 //   3. Temp-secret cleanup guard — files calling mkdtemp / writePersonalProviderFile must have a try/finally or dispose cleanup path.
 //   4. Doc test-count drift guard — the total test count in the README badge must match the static count from node --test.
-//   5. No excuse comments — comments in lib/, hooks/, and dsh-plugin/src/ must not contain workaround/hack/stopgap (权宜)/temporary excuse (临时)/TODO/FIXME/XXX.
+//   5. No excuse comments — comments in lib/, hooks/, and dsh-plugin/src/ must not contain excuse wording in English (workaround/hack/stopgap/temporary fix/for now) or in Chinese (the 权宜/临时 patterns below), nor TODO/FIXME/XXX markers.
 // Not covered: type checking (handled by tsconfig.checkjs.json) and runtime behavior verification (handled by test/).
 import { readdirSync, readFileSync, existsSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
@@ -366,17 +366,20 @@ function isCloseTag(src, gtIdx) {
   return j >= 0 && src[j] === '<' && src[j + 1] === '/';
 }
 
+// Each rule detects the Chinese excuse wording it always has (kept verbatim: the codebase's history
+// and any future Chinese comments must stay covered) plus the English equivalents now that the
+// comments are English.
 const EXCUSE_PATTERNS = [
   { label: 'English excuse/marker word', re: /\b(?:workaround|workarounds|hack|hacks|kludge|tempfix|hotfix)\b/i },
   { label: 'English TODO marker', re: /\b(?:TODO|FIXME|XXX)\b/ },
-  { label: 'stopgap comment', re: /权宜/ },
+  { label: 'stopgap comment', re: /\bstopgaps?\b|权宜/ },
   {
     label: 'temporary-excuse comment',
-    re: /临时(?:方案|补丁|做法|处理|绕过|凑合|跳过|先|顶着|保留|禁用|关闭|兼容|修复|改法|解决|措施|妥协|屏蔽|放行|兜底|代码|写死|改一下|一下|hack|workaround)/i,
+    re: /\btemporary\s+(?:fix|patch|solution|measure|approach|handling|bypass|workaround|hack|shim)s?\b|临时(?:方案|补丁|做法|处理|绕过|凑合|跳过|先|顶着|保留|禁用|关闭|兼容|修复|改法|解决|措施|妥协|屏蔽|放行|兜底|代码|写死|改一下|一下|hack|workaround)/i,
   },
   {
     label: 'temporary-excuse comment',
-    re: /(?:先|仅|暂时)临时(?!(?:文件|目录|密钥|个人|provider|名|路径|空间|位置|句柄|缓存|副本))/i,
+    re: /\b(?:for\s+now|for\s+the\s+moment)\b|(?:先|仅|暂时)临时(?!(?:文件|目录|密钥|个人|provider|名|路径|空间|位置|句柄|缓存|副本))/i,
   },
 ];
 

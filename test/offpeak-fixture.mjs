@@ -1,10 +1,15 @@
-// 闲时投递集成测试的公共夹具（test/offpeak-send.test.mjs 与 test/offpeak-retake.test.mjs 共用）：
-// 造环境（mock app-server + mock 闲时服务器 + 家目录 + new 一条会话）、异步跑 bin、登记与清理后台进程、
-// 读落盘文件、泄密检查、用文件布置现场。只服务测试；不碰真网络、不读真实 ~/.zcode。
-// ZCODE_EXECUTOR_OFFPEAK_ORIGIN 指向本进程里的 mock 闲时服务器，ZCODE_EXECUTOR_OFFPEAK_POLL_MS 压短轮询，
-// ZCODE_EXECUTOR_OFFPEAK_SETTLE_RETRY_MS 压短结算重试间隔，ZCODE_DATA_BASE_DIR 指进夹具。
-// CLI 必须异步起（spawn 而非 spawnSync）：send 当场取号，mock 闲时服务器跑在本进程的事件循环里，同步等子进程会卡死。
-// runner 是 detached 的：setup 给每个用例挂 t.after 杀进程，测试文件末尾 test.after(cleanupAll) 再统一收尾。
+// Shared fixture for the off-peak delivery integration tests (used by test/offpeak-send.test.mjs and
+// test/offpeak-retake.test.mjs):
+// builds the environment (mock app-server + mock off-peak server + home directory + a `new` session), runs the bin
+// asynchronously, registers and cleans up background processes, reads files on disk, checks for leaked secrets,
+// and stages scenarios through files. Serves tests only; touches no real network and never reads the real ~/.zcode.
+// ZCODE_EXECUTOR_OFFPEAK_ORIGIN points at the in-process mock off-peak server, ZCODE_EXECUTOR_OFFPEAK_POLL_MS
+// shortens polling, ZCODE_EXECUTOR_OFFPEAK_SETTLE_RETRY_MS shortens the settle retry interval, ZCODE_DATA_BASE_DIR
+// points into the fixture.
+// The CLI must be started asynchronously (spawn, not spawnSync): send takes a ticket right away, and the mock
+// off-peak server runs on this process's event loop — waiting synchronously on the child would deadlock.
+// The runner is detached: setup attaches a t.after per case that kills the processes, and test.after(cleanupAll)
+// at the end of the test file sweeps up the rest.
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { closeSync, existsSync, openSync, readFileSync } from 'node:fs';
@@ -22,10 +27,10 @@ const servers = [];
 const runnerPids = [];
 const mockPids = [];
 
-// 测试用 JWT：够长（scrubValues 只抹 ≥ 8 字符的值），和别的字符串不重叠
+// Test JWT: long enough (scrubValues only redacts values ≥ 8 characters) and overlapping no other string
 export const TEST_JWT = 'offpeak-send-jwt-header.offpeak-send-jwt-payload.offpeak-send-jwt-signature';
 
-// legacy config.json：闲时模型表里的 GLM-5.3 系，外加一个不在表里的模型（测前置条件）
+// legacy config.json: the GLM-5.3 family from the off-peak model table, plus one model outside the table (tests the precondition)
 export const ZCODE_CONFIG = {
   provider: {
     'builtin:bigmodel-coding-plan': {
@@ -44,7 +49,7 @@ export const ZCODE_CONFIG = {
   },
 };
 
-/** 每个测试文件末尾 test.after(cleanupAll)：杀 runner 与 mock、关 mock 闲时服务器、删临时目录。 */
+/** test.after(cleanupAll) at the end of every test file: kill runners and mocks, close the mock off-peak server, delete temp dirs. */
 export async function cleanupAll() {
   killAll(runnerPids);
   killAll(mockPids);
@@ -52,7 +57,8 @@ export async function cleanupAll() {
   for (const dir of dirs) await rm(dir, { recursive: true, force: true });
 }
 
-// 造环境：mock app-server（带账号凭据夹具与 JWT）+ mock 闲时服务器 + 家目录（白名单指到 git 仓库）+ new 一条会话
+// Build the environment: mock app-server (with account credential fixture and JWT) + mock off-peak server
+// + home directory (allowlist pointing at the git repo) + one `new` session
 export async function setup(t, { script, offpeak = {}, credentials = { jwt: TEST_JWT }, provider = 'builtin:bigmodel-coding-plan', tier = 'strong', envExtra = {} } = {}) {
   t.after(() => {
     killAll(runnerPids);
@@ -81,23 +87,23 @@ export async function setup(t, { script, offpeak = {}, credentials = { jwt: TEST
     ZCODE_EXECUTOR_OFFPEAK_POLL_MS: '100',
     ZCODE_EXECUTOR_OFFPEAK_SETTLE_RETRY_MS: '20',
     ZCODE_EXECUTOR_NO_CAFFEINATE: '1',
-    TMPDIR: tmp, // runner 的个人 provider 文件落这里，收场后应当是空的
+    TMPDIR: tmp, // the runner's personal provider file lands here; it should be empty once wrapped up
     ...mock.env,
     ...envExtra,
   };
-  // new 不碰闲时服务器，可以同步跑
+  // new never touches the off-peak server, so it can run synchronously
   const created = spawnSync(process.execPath, [BIN, 'new', '--cwd', repo, '--provider', provider, '--tier', tier, '--json'], {
     encoding: 'utf8',
     env,
     timeout: 60_000,
   });
-  assert.equal(created.status, 0, `new 失败：${created.stderr}`);
+  assert.equal(created.status, 0, `new failed: ${created.stderr}`);
   const entry = JSON.parse(created.stdout);
   const runsDir = path.join(home, 'runs', entry.id);
   return { mock, server, home, env, entry, tmp, runsDir, zcodeConfigPath, recordPath: mock.env.MOCK_APPSERVER_RECORD };
 }
 
-/** 异步跑 bin，返回 {status, stdout, stderr}。envExtra 追加进环境（同名覆盖），测试换内置文件用。 */
+/** Runs the bin asynchronously and returns {status, stdout, stderr}. envExtra is appended to the environment (same names override); used for swapping the built-in file. */
 export async function runBin(env, args, envExtra = {}) {
   const child = spawn(process.execPath, [BIN, ...args], { env: { ...env, ...envExtra } });
   let stdout = '';
@@ -108,7 +114,7 @@ export async function runBin(env, args, envExtra = {}) {
   return { status, stdout, stderr };
 }
 
-/** runner 与 mock 的 pid 记进全局，after() 杀；返回 {runnerPid, mockPids}。 */
+/** Records the runner's and mocks' pids globally for after() to kill; returns {runnerPid, mockPids}. */
 export function trackPids(runsDir) {
   const found = { runnerPid: null, mockPids: [] };
   for (const file of ['lock', 'state.json']) {
@@ -119,7 +125,7 @@ export function trackPids(runsDir) {
         found.runnerPid = pid;
       }
     } catch {
-      // 还没有或已经删了
+      // not there yet, or already deleted
     }
   }
   try {
@@ -129,7 +135,7 @@ export function trackPids(runsDir) {
       found.mockPids.push(Number(m[1]));
     }
   } catch {
-    // 还没起 mock
+    // mock not started yet
   }
   return found;
 }
@@ -160,9 +166,9 @@ export async function allFileText(dir) {
   return text;
 }
 
-/** 等 runner 收场：锁没了、state 是 exited，而且进程真的退了（删锁到进程退出之间还有一小段）。 */
+/** Waits for the runner to wrap up: lock gone, state exited, and the process really gone (a short gap remains between lock removal and process exit). */
 export async function waitRunnerGone(runsDir) {
-  // state.json 可能还没写（runner 刚起）：读不到就接着等
+  // state.json may not be written yet (the runner just started): keep waiting while unreadable
   const state = () => (existsSync(path.join(runsDir, 'state.json')) ? readJson(path.join(runsDir, 'state.json')) : null);
   await waitFor(() => !existsSync(path.join(runsDir, 'lock')) && state()?.phase === 'exited');
   const { pid } = state();
@@ -170,16 +176,17 @@ export async function waitRunnerGone(runsDir) {
 }
 
 /**
- * 泄密检查：runs 目录全部文件（含 runner.log、events、offpeak.json、state、last、queue）、输出、mock 记录里
- * 都查不到 JWT 与 key。extraSecrets：用例中途换上的凭据（比如重新登录后的新 JWT）。
+ * Leak check: the JWT and keys must not appear in any file of the runs directory (runner.log, events, offpeak.json,
+ * state, last, queue), in the outputs, or in the mock record. extraSecrets: credentials swapped in mid-case
+ * (say the new JWT after a re-login).
  */
 export async function assertNoSecrets(s, outputs = [], extraSecrets = []) {
   const secrets = [TEST_JWT, s.mock.accountKeys.individual, s.mock.accountKeys.team, ...extraSecrets].filter(Boolean);
   const texts = [...outputs, await allFileText(s.runsDir), existsSync(s.recordPath) ? readFileSync(s.recordPath, 'utf8') : ''];
-  for (const secret of secrets) for (const text of texts) assert.equal(text.includes(secret), false, '不能有 JWT 或 key');
+  for (const secret of secrets) for (const text of texts) assert.equal(text.includes(secret), false, 'JWT or key must not appear');
 }
 
-/** 直接向 mock 闲时服务器取一个号（布置现场用，不经过 send）；返回 data。 */
+/** Takes a ticket straight from the mock off-peak server (to stage scenarios, bypassing send); returns data. */
 export async function takeTicket(s, offPeakId) {
   const res = await fetch(`${s.server.origin}/api/v1/off-peak/ticket`, {
     method: 'POST',
@@ -189,7 +196,7 @@ export async function takeTicket(s, offPeakId) {
   return (await res.json()).data;
 }
 
-/** 用文件布置现场：offpeak.json（给了才写）与按顺序排好的队列项。 */
+/** Stages a scenario through files: offpeak.json (written only when given) and queue items in order. */
 export async function lay(s, { offpeak, queue }) {
   await mkdir(path.join(s.runsDir, 'queue'), { recursive: true });
   if (offpeak) await writeFile(path.join(s.runsDir, 'offpeak.json'), JSON.stringify(offpeak));
@@ -199,7 +206,7 @@ export async function lay(s, { offpeak, queue }) {
   }
 }
 
-/** 像 send 那样后台起 runner（stdout/stderr 进 runner.log），pid 登记给 after() 杀。 */
+/** Starts a runner in the background like send does (stdout/stderr into runner.log); the pid is registered for after() to kill. */
 export async function startRunner(s) {
   await mkdir(s.runsDir, { recursive: true });
   const fd = openSync(path.join(s.runsDir, 'runner.log'), 'a');
@@ -218,7 +225,7 @@ export const settleRequests = (s) => s.server.requests.filter((q) => q.path.ends
 export const takeRequests = (s) => s.server.requests.filter((q) => q.method === 'POST' && q.path === '/api/v1/off-peak/ticket');
 export const runnerLog = (s) => (existsSync(path.join(s.runsDir, 'runner.log')) ? readFileSync(path.join(s.runsDir, 'runner.log'), 'utf8') : '');
 
-/** 把夹具凭据文件里的 JWT 换成新值（模拟用户在 App 里重新登录）；先写临时文件再 rename，runner 读不到半截。 */
+/** Swaps the fixture credentials file's JWT for a new value (simulates the user re-logging-in in the App); writes a temp file first and renames it, so the runner never reads a torn file. */
 export async function replaceJwt(s, jwt) {
   const entries = JSON.parse(await readFile(s.mock.credentialsPath, 'utf8'));
   entries.zcodejwttoken = encryptForTest(jwt);

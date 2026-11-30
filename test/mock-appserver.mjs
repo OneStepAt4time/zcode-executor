@@ -1,128 +1,131 @@
-// test/mock-appserver.mjs —— stdio 上说 app-server 协议的假进程（整个项目的测试接缝）。
-// 由剧本 JSON 驱动，收到的每条消息追加到记录文件（MOCK_APPSERVER_RECORD，一行一条 JSON），
-// apiKey 值（含闲时 send 的 requestAuth.apiKey 与 Authorization、X-Coding-Plan-Api-Key 两个 header 值）写盘前抹成 "[REDACTED]"（T1.3b 第 6 条，RULES §8 永不落盘）。
-// 日志一律 stderr（`mock: ` 前缀）。stdin EOF 后退出码 0。信封无 jsonrpc 字段；未知方法回 -32601。
-// 目标是「真机行为的复刻」：每个默认返回形状旁注明出处（verified.md / verified.md / 探针实测日期）。
-// 复刻的是 ZCode App 3.12.2 的 app-server（verified.md「3.12.2 直连探针实测」与 docs/reference/zcode-app-server-protocol.md「3.12.2 变化」，2026-09-18）：provider 表不再由
-// 客户端推，而是启动时从两个环境变量指的文件读；session/create 用 model、generateText 用 selection；
-// 2026-09-21 对照 ZCode 源码（3.14.0 与本机 3.12.2 的 zcode.cjs）补三处：app-server 对没有 id 的
-// 消息一律忽略，session/stop 必须带 id 才被处理（回 {}），叫停生效后回合以 turn.completed
-// （payload.resultType="cancelled"）结束；回合进行中再发 session/send 直接拒绝 -32010
-// （3.11 的排队插话已删）；turn.completed.payload.resultType 取值
-// success | cancelled | error_max_turns | error_max_budget | error_during_execution | error_max_tool_calls。
-// 2026-09-21 再补 v4/command（对照 ZCode 源码 3.14.0 + 本机探针 App 3.12.2）：插话改走它的
-// sendText 命令（requestedDelivery:"guide"），与旧 session/* 同一条流，ACK 六态、
-// 回合忙时排队并推 turn.steerQueued / turn.steerDrained，见 handleRequest 的 v4/command 分支。
-// 检查点 5 真机（2026-09-18，verified.md「3.12.2 直连探针实测」表第 5 行）：api-key 型 provider 的模型请求
-// **不会**先向客户端要 provider 运行时头（interaction/requestProviderRuntimeHeaders），回合与 generateText
-// 都直接用个人文件里的 key。这个反向请求只在剧本 runtimeHeaders:true 时发（测客户端的内置应答用）。
-// 不负责：模拟客户端（那边是 lib/appserver.mjs）、性能或时序的真实复刻（sleep 都是假等待）、
-// 参数的全量 schema 校验（只校验测试用得到的字段）。
+// test/mock-appserver.mjs — a fake process that speaks the app-server protocol over stdio (the test seam for the whole project).
+// Driven by a script JSON; every received message is appended to the record file (MOCK_APPSERVER_RECORD, one JSON per line).
+// apiKey values (including off-peak send's requestAuth.apiKey and the two header values Authorization and X-Coding-Plan-Api-Key)
+// are redacted to "[REDACTED]" before hitting disk (T1.3b item 6, RULES §8: never persisted).
+// Logs go to stderr only (`mock: ` prefix). Exits 0 on stdin EOF. Envelopes carry no jsonrpc field; unknown methods get -32601.
+// The goal is "a replica of real-app behavior": each default response shape notes its source (verified.md / probes / measurement dates).
+// What is replicated is the app-server of ZCode App 3.12.2 (verified.md "3.12.2 direct probe measurements" and
+// docs/reference/zcode-app-server-protocol.md "3.12.2 changes", 2026-09-18): the provider table is no longer pushed by the client;
+// it is read at startup from the files two environment variables point to; session/create uses model, generateText uses selection.
+// 2026-09-21, cross-checked against ZCode source (3.14.0 and the local 3.12.2 zcode.cjs), three additions: the app-server ignores
+// any message without an id; session/stop is only handled when it carries an id (replies {}); once a stop takes effect the turn
+// ends with turn.completed (payload.resultType="cancelled"); a session/send sent while a turn is running is rejected with -32010
+// (3.11's queued interjection is gone); turn.completed.payload.resultType is one of
+// success | cancelled | error_max_turns | error_max_budget | error_during_execution | error_max_tool_calls.
+// 2026-09-21 also adds v4/command (cross-checked against ZCode source 3.14.0 + local probe on App 3.12.2): interjections go
+// through its sendText command (requestedDelivery:"guide"), on the same stream as the old session/*; the ACK has six states,
+// and while a turn is busy the input is queued and turn.steerQueued / turn.steerDrained are pushed — see the v4/command branch in handleRequest.
+// Checkpoint 5 on a real machine (2026-09-18, verified.md "3.12.2 direct probe measurements" table row 5): model requests for api-key
+// providers **never** first ask the client for provider runtime headers (interaction/requestProviderRuntimeHeaders); both turns and
+// generateText use the key from the personal file directly. This reverse request is only sent when the script sets runtimeHeaders:true
+// (to exercise the client's built-in answer).
+// Not this mock's job: emulating the client (that side is lib/appserver.mjs), faithful performance or timing replication
+// (sleeps are fake waits), or full schema validation of params (only the fields tests use are validated).
 //
-// 环境变量：
-//   ZCODE_BUILTIN_PROVIDER_CONFIG_FILE   内置 provider 配置路径。缺失或文件不存在 → stderr 打真机
-//                                        原文「无法定位 CLI ZCode Built-in Provider Config：…」并 exit(1)
-//                                        （verified.md「3.12.2 直连探针实测」表第 1 行）。内容不读
-//   ZCODE_PERSONAL_PROVIDER_CONFIG_FILE  个人 provider 文件路径（形状见 docs/reference/zcode-app-server-protocol.md「3.12.2 变化」）。
-//                                        模型表从这里来：providerRules[*].providerId ×
-//                                        config.personalModelIds；config.access.apiKey 计入抹密值。
-//                                        缺失或读不出 → 表为空（不退出；真机默认读
-//                                        ~/.zcode/v2/provider_config.json，本机那份就是空表）
-//   MOCK_APPSERVER_SCRIPT  剧本 JSON 路径（字段全可选，见下）；
-//                          给了但读不出/JSON 坏 → stderr 一行 + exit(1)
-//   MOCK_APPSERVER_RECORD  记录文件路径，每条收到的消息一行 JSON
-//   MOCK_APPSERVER_VERSION --version 打印的版本，默认 0.16.5（3.12.2 真机仍打 0.16.5，版本号区分不了新旧）
+// Environment variables:
+//   ZCODE_BUILTIN_PROVIDER_CONFIG_FILE   path of the built-in provider config. Missing or file absent → print the real CLI's
+//                                        verbatim line 「无法定位 CLI ZCode Built-in Provider Config：…」 to stderr and exit(1)
+//                                        (verified.md "3.12.2 direct probe measurements" table row 1). Its content is not read
+//   ZCODE_PERSONAL_PROVIDER_CONFIG_FILE  path of the personal provider file (shape in docs/reference/zcode-app-server-protocol.md "3.12.2 changes").
+//                                        The model table comes from here: providerRules[*].providerId ×
+//                                        config.personalModelIds; config.access.apiKey counts toward redacted values.
+//                                        Missing or unreadable → empty table (no exit; the real app defaults to reading
+//                                        ~/.zcode/v2/provider_config.json, and the local copy is an empty table)
+//   MOCK_APPSERVER_SCRIPT  path of the script JSON (all fields optional, see below);
+//                          given but unreadable/bad JSON → one stderr line + exit(1)
+//   MOCK_APPSERVER_RECORD  record file path, one JSON line per received message
+//   MOCK_APPSERVER_VERSION version printed by --version, default 0.16.5 (the real 3.12.2 still prints 0.16.5; the version number does not tell old from new)
 //
-// 剧本字段（全可选）：
-//   errors:            { 方法名: {code, message, data?} }  某方法直接回错误
-//   exitAfter:         方法名                              处理完这个方法就 process.exit(3)
-//   junkStdoutLine:    "…"                                 应答第一个请求前往 stdout 打一行非 JSON
-//   reportEnv:         [变量名]                            启动时对每个名字往 stderr 打一行 `env <名字>=set|unset`
-//                                                          （只报有没有，不报值）：测客户端没把宿主代理的凭据带给子进程
-//   hangMethods:       [方法名]                            这些方法收到后不应答（测请求超时）
-//   ignoreEof:         true                                stdin EOF 不退出（测 close 的 SIGKILL 路径）
-//   resendIntervalMs:  1000                                反向请求未答时的重发间隔
-//   models:            [...]                               整体覆盖 create settings.model.available
-//                                                          （形状同真机条目：{ref:{providerId,modelId},
-//                                                          label?, reasoning?:{levels,defaultLevel}}）；
-//                                                          create/generateText 的模型存在性也按它查
-//   serverRequests:    [{method, params, omitRequestId?}]  启动后主动发这些反向请求；omitRequestId 为真时
-//                                                          params 里不带 requestId（真机的 requestRuntimePreferences
-//                                                          就没有，verified.md「时序」行），测客户端的退路去重键
-//   serverRequestsDelayMs: 0                               这些请求延后多少毫秒再发（留时间给 attach）
-//   strayEvents:       [{sessionId, type?, params?, method?}]  回合结束后发的事件通知；
-//                                                          method 缺省 session/event，sessionId 可指别人的，params 透传
+// Script fields (all optional):
+//   errors:            { methodName: {code, message, data?} }  reply to this method with the given error directly
+//   exitAfter:         methodName                              process.exit(3) once this method has been handled
+//   junkStdoutLine:    "…"                                     print a non-JSON line to stdout before answering the first request
+//   reportEnv:         [varName]                               at startup, for each name print one line `env <name>=set|unset` to stderr
+//                                                              (presence only, never values): tests that the client does not leak host proxy credentials to the child process
+//   hangMethods:       [methodName]                            these methods receive no answer (tests request timeouts)
+//   ignoreEof:         true                                    do not exit on stdin EOF (tests the SIGKILL path of close)
+//   resendIntervalMs:  1000                                    resend interval for unanswered reverse requests
+//   models:            [...]                                   wholesale override of create settings.model.available
+//                                                              (same shape as real-app entries: {ref:{providerId,modelId},
+//                                                              label?, reasoning?:{levels,defaultLevel}});
+//                                                              model existence for create/generateText is checked against it too
+//   serverRequests:    [{method, params, omitRequestId?}]      send these reverse requests proactively after startup; when omitRequestId is true
+//                                                              params carry no requestId (the real app's requestRuntimePreferences
+//                                                              has none, verified.md "timing" row); tests the client's fallback dedupe key
+//   serverRequestsDelayMs: 0                                   how many milliseconds to wait before sending these requests (leaves time for attach)
+//   strayEvents:       [{sessionId, type?, params?, method?}]  event notifications sent after a turn ends;
+//                                                              method defaults to session/event, sessionId may point at another session, params pass through
 //   turns:             [{ events, permission, permissions, question, questions, hang, fail }]
-//                          第 n 次 session/send 用第 n 个 turn
-//     events:     [{type, payload, delayMs?}]              turn.started 之后依次推的 session/event
-//     permission: {toolName, input, reason, options?, requestId?}  发 interaction/requestPermission 并等应答；
-//                                                         requestId 给了就原样用（测对端复用 requestId），不给自己编
-//     permissions: [同上, …]                              一回合连续多次挂起（T2.6 真机形状），依序发
+//                          the n-th session/send uses the n-th turn
+//     events:     [{type, payload, delayMs?}]              session/event pushes in order after turn.started
+//     permission: {toolName, input, reason, options?, requestId?}  sends interaction/requestPermission and waits for the answer;
+//                                                         if requestId is given it is used verbatim (tests the peer reusing requestId) instead of inventing one
+//     permissions: [same as permission, …]                  several suspensions in a row within one turn (T2.6 real-app shape), sent in order
 //     question:   {questions, schema?, toolCallId?, input?}
-//                                                         发 interaction/requestUserInput 并等应答；
-//                                                         schema/toolCallId 透传，可造 ExitPlanMode 形状.
+//                                                         sends interaction/requestUserInput and waits for the answer;
+//                                                         schema/toolCallId pass through, can build an ExitPlanMode shape.
 //                                                         input is passed through as well: a plan proposal (ExitPlanMode) is
 //                                                         schema {interaction:"plan_approval"} + input.plan and no questions
 //     questions:  [same as question, …]                   several requestUserInput requests in one turn (for example feedback,
 //                                                         then the revised plan), sent in order; turn.question is the one-item form
-//     completeDelayMs: 800                                    应答之后到 completed 之间睡多少毫秒（T2.8）
-//     hang:       true                                    不再推任何事件
-//     fail:       {code, message}                         推 turn.failed（payload.error）。闲时号失效用
-//                                                         {code:'3104', message:…}（号无效）或 {code:'3102',
-//                                                         message:'off-peak-ticket-expired: …'}（号过期）——
-//                                                         verified.md「闲时任务探针」2026-09-27 App 3.14.1：
-//                                                         code 是字符串，3102 的 message 以 off-peak-ticket-expired: 开头
-//     都没有                                              最后推 turn.completed
-//   generateText:      { replies: [文本…] }                workspace/generateText 按调用顺序回这些
-//                                                         文本（T3.2），用完就循环最后一条
-//   runtimeHeaders:    true                                每回合 turn.started 之后、每次 generateText 应答前
-//                                                         先发 interaction/requestProviderRuntimeHeaders 并等应答
-//                                                         （真机 api-key provider 不发；账号型未验，留着测客户端）
-//   generateTextErrors: { "<第 n 次调用>": {code, message} }  那一次调用直接回错误（1 起）
-//   generateTextDelayMs: 0                                  每次 generateText 延后多少毫秒再应答
-//                                                         （配 review.timeoutMs 测超时取消）
-//   completedResultType: "success"                          正常结束的 turn.completed 的 resultType
-//                                                         （2026-09-21 对照 ZCode 源码：非 success 也走
-//                                                         turn.completed，如 error_max_turns）
-//   stopIgnored: true                                       session/stop 照常回 {} 但不叫停回合：
-//                                                         模拟「叫停已发出，运行时这一步的提问已经在路上」
-//                                                         的真机竞态（cancel 与挂起赛跑的用例用）
+//     completeDelayMs: 800                                    how many milliseconds to sleep between the answer and completed (T2.8)
+//     hang:       true                                    push no further events
+//     fail:       {code, message}                         push turn.failed (payload.error). For an invalid off-peak ticket use
+//                                                         {code:'3104', message:…} (invalid ticket) or {code:'3102',
+//                                                         message:'off-peak-ticket-expired: …'} (expired ticket) —
+//                                                         verified.md "off-peak task probe" 2026-09-27 App 3.14.1:
+//                                                         code is a string, and 3102's message starts with off-peak-ticket-expired:
+//     none of the above                                    push turn.completed at the end
+//   generateText:      { replies: [text…] }                workspace/generateText answers with these texts in call order
+//                                                         (T3.2), looping the last one once exhausted
+//   runtimeHeaders:    true                                after each turn's turn.started and before each generateText answer
+//                                                         first send interaction/requestProviderRuntimeHeaders and wait for the answer
+//                                                         (the real app does not send this for api-key providers; account type unverified, kept to test the client)
+//   generateTextErrors: { "<n-th call>": {code, message} }   that call (1-based) replies with this error directly
+//   generateTextDelayMs: 0                                  how many milliseconds to wait before answering each generateText
+//                                                         (paired with review.timeoutMs to test timeout cancellation)
+//   completedResultType: "success"                          resultType of a normally finishing turn.completed
+//                                                         (2026-09-21 cross-checked against ZCode source: non-success also goes through
+//                                                         turn.completed, e.g. error_max_turns)
+//   stopIgnored: true                                       session/stop still answers {} but does not stop the turn:
+//                                                         simulates the real-app race where "the stop was already sent, yet a question from this step
+//                                                         was already in flight" (used by the cases racing cancel against a suspension)
 //   v4CommandStatus:   'rejected' | {status, reasonCode?, message?}
-//                                                         强制 v4/command 的 ACK status（对象可再带
-//                                                         reasonCode/message），测「ACK 被拒时客户端
-//                                                         抛错」；信封校验之后、其余分支之前生效
+//                                                         force the ACK status of v4/command (object may carry
+//                                                         reasonCode/message); tests that "the client throws when the ACK is rejected";
+//                                                         takes effect after envelope validation, before the other branches
 //   accountConfigReply: {receivedRevision?, providerCount?, status?}
-//                                                         覆盖 provider/updateAccountConfig 回执的字段（测「回执
-//                                                         revision 不对」）；要它回错误用 errors 字段，如
-//                                                         {"provider/updateAccountConfig": {code:-32602, …}}。
-//                                                         默认回执 {receivedRevision: params.revision, providerCount,
-//                                                         status:'received'}，形状出处：ZCode 3.14.1 zcode.cjs 源码（schema DBi），
-//                                                         status 另有 'unchanged'；receivedRevision 永远回显请求 revision。
-//                                                         basedOnZCodeBuiltinRevision 照真机校验（verified.md 闲时任务探针（2026-09-27））：不等于
-//                                                         zcode-builtin:<内置文件 revision>:<sha256(path.resolve(内置文件路径))>
-//                                                         时回执照样 received，但整份配置被忽略（见下面「闲时回合」）
-//   builtinRevision:   "…"                                 mock 眼里内置文件的 revision（缺省读文件顶层 revision）。
-//                                                         模拟 CLI 用的内置配置和客户端读的那份不是同一版
-//                                                         （比如 CDN 刷新过的活动副本），版本号就对不上
-//   offPeakTurnError:  {code, message, attribution?} | false  授权对得上的闲时回合一律以它 turn.failed（error 原样
-//                                                         放进 payload.error，attribution 形状见下）；false 表示连假号也照剧本
-//                                                         turns 跑（测回合挂住、正常完成）；缺省只有假号回 3104，别的号照剧本跑
-//   offPeakTurnErrors: [{code, message, attribution?}, …]  跨进程计数：第 n 个闲时 session/send（按记录文件里已有的条数算，
-//                                                         doctor 重跑全链路会起新进程）用第 n 项，用完回到缺省行为
-//   sessionCreateResult: {…}                               session/create 直接回这个 result（测返回形状不对）
+//                                                         overrides fields of the provider/updateAccountConfig receipt (tests "receipt
+//                                                         revision wrong"); to make it return an error use the errors field, e.g.
+//                                                         {"provider/updateAccountConfig": {code:-32602, …}}.
+//                                                         Default receipt {receivedRevision: params.revision, providerCount,
+//                                                         status:'received'}; shape source: ZCode 3.14.1 zcode.cjs source (schema DBi);
+//                                                         status also has 'unchanged'; receivedRevision always echoes the request revision.
+//                                                         basedOnZCodeBuiltinRevision is validated like the real app (verified.md off-peak task probe (2026-09-27)): when it is not equal to
+//                                                         zcode-builtin:<built-in file revision>:<sha256(path.resolve(built-in file path))>
+//                                                         the receipt still says received, but the whole config is ignored (see "off-peak turns" below)
+//   builtinRevision:   "…"                                 the revision of the built-in file as the mock sees it (by default read from the file's top-level revision).
+//                                                         Simulates the CLI's built-in config and the copy the client reads not being the same version
+//                                                         (e.g. an activity copy refreshed via CDN), so the revisions mismatch
+//   offPeakTurnError:  {code, message, attribution?} | false  off-peak turns whose authorization matches always end turn.failed with it (error placed
+//                                                         verbatim into payload.error; attribution shape below); false means even the fake ticket runs the scripted
+//                                                         turns (tests a hanging turn and a normal completion); by default only the fake ticket gets 3104, other tickets run the script
+//   offPeakTurnErrors: [{code, message, attribution?}, …]  cross-process counting: the n-th off-peak session/send (counted by the entries already in the record file;
+//                                                         doctor reruns the whole chain in new processes) uses the n-th item, falling back to the default behavior once exhausted
+//   sessionCreateResult: {…}                               session/create replies with this result directly (tests a wrong result shape)
 //
-// 闲时回合（verified.md 闲时任务探针（2026-09-27），App 3.14.1）：session/send 的 modelSelection.providerId
-// 是 account:<family>-offpeak-idle-plan 时——内置文件里没这个条目、没推过授权、或推的 basedOnZCodeBuiltinRevision
-// 对不上 → turn.failed，payload {error:{code:'provider_not_found', message:「Provider Registry 中不存在 Provider: <id>」},
-// turnPhase:'model_creation'}；对得上且票号是假号 1000000000000000000 → turn.failed，code '3104'、
-// message「off-peak ticket is invalid」，stderr 打一行 ProviderBusinessError（真机零额度）。
-// 权宜：真机记下的是 turn.terminal 的 errorCode provider_not_found，turn.failed 的 payload.error.code 按同值复刻，
-// 未逐字验证；真机再抓到 turn.failed 原文时核对。
-// payload.error 的完整形状 {type, message, code?, attribution?:{source?, reason?, statusCode?, providerErrorCode?, retryable?}, retryable?}
-// 出自 zcode.cjs 3.14.1 源码（turn.failed schema），未验证；剧本用 attribution.reason 测暂时性失败的分类。
-//   echoSendParamsInTurnStarted: true                     把收到的 session/send 参数原样放进 turn.started.payload.intent。
-//                                                         真机事件会不会回显 send 参数未验证；这个开关是防御性的，
-//                                                         测会话层落盘确实按值抹掉 JWT 与 key
+// Off-peak turns (verified.md off-peak task probe (2026-09-27), App 3.14.1): when session/send's modelSelection.providerId
+// is account:<family>-offpeak-idle-plan — the built-in file has no such entry, no authorization was pushed, or the pushed basedOnZCodeBuiltinRevision
+// mismatches → turn.failed with payload {error:{code:'provider_not_found', message:「Provider Registry 中不存在 Provider: <id>」},
+// turnPhase:'model_creation'}; when it matches and the ticket is the fake 1000000000000000000 → turn.failed with code '3104' and
+// message「off-peak ticket is invalid」, plus one ProviderBusinessError line on stderr (zero quota on the real app).
+// Stopgap: what the real machine recorded was turn.terminal's errorCode provider_not_found; turn.failed's payload.error.code replicates the same value,
+// not verified verbatim; re-check when a real turn.failed capture is available.
+// The full shape of payload.error {type, message, code?, attribution?:{source?, reason?, statusCode?, providerErrorCode?, retryable?}, retryable?}
+// comes from the zcode.cjs 3.14.1 source (turn.failed schema), unverified; the script uses attribution.reason to test transient-failure classification.
+//   echoSendParamsInTurnStarted: true                     put the received session/send params verbatim into turn.started.payload.intent.
+//                                                         Whether real-app events echo send params is unverified; this switch is defensive,
+//                                                         testing that session-layer persistence really redacts the JWT and key by value
 import { createInterface } from 'node:readline';
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
@@ -135,9 +138,10 @@ if (process.argv.includes('--version')) {
   process.exit(0);
 }
 
-// verified.md「3.12.2 直连探针实测」表第 1 行（2026-09-18）：新 CLI 启动时自己找内置 provider 配置，只看 zcode.cjs 同目录的
-// provider/ 和往上五级的 config/provider/（打包后算成根目录 /config/…），找不到打这句就退。
-// 环境变量给了就原样采用。stderr 原文照抄（客户端转发时再加 zcode: 前缀）
+// verified.md "3.12.2 direct probe measurements" table row 1 (2026-09-18): on startup the new CLI locates the built-in provider config
+// itself, looking only at the provider/ directory next to zcode.cjs and config/provider/ five levels up
+// (after packaging that resolves to the root /config/…); if not found it prints this line and exits.
+// When the environment variable is given it is adopted verbatim. The stderr line is copied verbatim from the real app (the client adds the zcode: prefix when forwarding).
 const builtinFile = process.env.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE;
 if (!builtinFile || !existsSync(builtinFile)) {
   const beside = path.join(path.dirname(process.argv[1]), 'provider', 'zcode-builtin.json');
@@ -147,11 +151,12 @@ if (!builtinFile || !existsSync(builtinFile)) {
 
 const log = (msg) => process.stderr.write(`mock: ${msg}\n`);
 
-// 闲时授权的版本号照真机自己算（verified.md 闲时任务探针（2026-09-27））：CLI 哈希的是它看到的内置文件路径字符串，
-// 不是文件内容。故意不 import lib/offpeak-provider.mjs——mock 另写一份才能拦住客户端算法写错
+// The revision for off-peak authorization is computed the way the real app does it (verified.md off-peak task probe (2026-09-27)):
+// the CLI hashes the built-in file path string as it sees it, not the file content. lib/offpeak-provider.mjs is deliberately not
+// imported here — keeping a separate copy in the mock is what lets it catch a wrong client-side algorithm.
 const OFFPEAK_PROVIDER_RE = /^account:[^:]+-offpeak-idle-plan$/;
-// start plan 的条目（decisions D21，2026-09-29 对照真机内置文件）：回合模型走它时宿主必须答
-// requestProviderRuntimeHeaders（CLI 只给 off-peak mode 用 send 参数里的 requestAuth）
+// start plan entries (decisions D21, cross-checked against the real built-in file on 2026-09-29): when a turn's model uses one,
+// the host must answer requestProviderRuntimeHeaders (the CLI only uses the requestAuth from send params for off-peak mode)
 const START_PLAN_PROVIDER_RE = /^account:[^:]+-start-plan$/;
 const OFFPEAK_FAKE_TICKET = '1000000000000000000';
 const builtinOffPeak = { revision: undefined, providerIds: new Set() };
@@ -164,14 +169,14 @@ try {
     if (START_PLAN_PROVIDER_RE.test(rule?.providerId ?? '')) builtinStartPlan.providerIds.add(rule.providerId);
   }
 } catch {
-  // 内置文件内容坏了：闲时条目一个都没有，闲时回合全按 provider_not_found 走
+  // Built-in file content broken: not a single off-peak entry, so all off-peak turns go the provider_not_found way
 }
-// T1.3b 第 6 条：写记录前把见过的 apiKey 值抹成 "[REDACTED]"（默认开启，RULES §8 永不落盘）。
-// 值来自个人文件的 access.apiKey（启动时读）和客户端答 requestProviderRuntimeHeaders 时给的
-// requestAuth.apiKey；替换按整个带引号的 JSON 字符串做，记录行保持可 JSON.parse。
-// 闲时回合的 session/send 自带 modelExecution.requestAuth（verified.md「闲时任务探针」2026-09-27）：
-// apiKey（JWT）和 Authorization、X-Coding-Plan-Api-Key 两个 header 值抹掉（header 名不分大小写）；
-// 票号 X-Off-Peak-Ticket-ID 不是秘密，原样留在记录里供断言
+// T1.3b item 6: redact every apiKey value seen to "[REDACTED]" before writing the record (on by default, RULES §8: never persisted).
+// Values come from the personal file's access.apiKey (read at startup) and from the requestAuth.apiKey the client supplies
+// when answering requestProviderRuntimeHeaders; the replacement is done over the whole quoted JSON string so record lines stay JSON.parse-able.
+// An off-peak turn's session/send carries modelExecution.requestAuth itself (verified.md "off-peak task probe" 2026-09-27):
+// the apiKey (JWT) and the two header values Authorization and X-Coding-Plan-Api-Key get redacted (header names case-insensitive);
+// the ticket id X-Off-Peak-Ticket-ID is not a secret and stays verbatim in the record for assertions
 const SECRET_HEADERS = new Set(['authorization', 'x-coding-plan-api-key']);
 const secretValues = new Set();
 function collectSecrets(msg) {
@@ -184,8 +189,8 @@ function collectSecrets(msg) {
   }
 }
 
-// docs/reference/zcode-app-server-protocol.md「3.12.2 变化」：模型表 = 个人文件里每条 providerRules 的 providerId × personalModelIds。
-// 读不出按空表（真机默认个人文件 ~/.zcode/v2/provider_config.json 就是 providerRules: []）
+// docs/reference/zcode-app-server-protocol.md "3.12.2 changes": the model table = each providerRules entry's providerId × personalModelIds from the personal file.
+// Unreadable counts as an empty table (the real app's default personal file ~/.zcode/v2/provider_config.json is exactly providerRules: [])
 const personalProviders = [];
 try {
   const personal = JSON.parse(readFileSync(process.env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE, 'utf8'));
@@ -194,7 +199,7 @@ try {
     if (rule.config?.access?.apiKey) secretValues.add(rule.config.access.apiKey);
   }
 } catch {
-  // 缺失或读不出 = 空表，走到 create 时按「Provider Registry 中不存在 Model」拒
+  // Missing or unreadable = empty table; by create time the request is rejected with 「Provider Registry 中不存在 Model」 (no such Model in the Provider Registry)
 }
 function redactSecretValues(text) {
   let out = text;
@@ -207,19 +212,20 @@ const record = (msg) => {
   try {
     appendFileSync(file, `${redactSecretValues(JSON.stringify(msg))}\n`);
   } catch {
-    // 记录文件写不了不影响协议行为，只在 stderr 提一句
-    log(`record 写入失败：${file}`);
+    // A failing record file does not affect protocol behavior; just note it once on stderr
+    log(`record write failed: ${file}`);
   }
 };
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-// T0.3c 第 3 条：剧本路径给了但读不出来，不能再静默变全默认——那会让测试测的是默认行为还以为在测剧本
+// T0.3c item 3: when a script path is given but unreadable, silently falling back to all defaults is no longer allowed —
+// that would make tests exercise the default behavior while believing they test the script
 let script = {};
 if (process.env.MOCK_APPSERVER_SCRIPT) {
   try {
     script = JSON.parse(readFileSync(process.env.MOCK_APPSERVER_SCRIPT, 'utf8'));
   } catch (err) {
-    log(`剧本读不出来 ${process.env.MOCK_APPSERVER_SCRIPT}：${err.message}`);
+    log(`script unreadable ${process.env.MOCK_APPSERVER_SCRIPT}: ${err.message}`);
     process.exit(1);
   }
 }
@@ -232,39 +238,39 @@ const respondError = (id, code, message, data) => {
   send({ id, error });
 };
 
-// ---------- 状态 ----------
+// ---------- state ----------
 let nextId = 1;
 let junkSent = false;
 const state = {
-  workspace: undefined, // 最近一次见到的 workspace
+  workspace: undefined, // most recently seen workspace
   sessions: [],
-  deferredIds: new Set(), // persistence:'deferred' 建的会话：真机 session/list 不列（探针 2026-09-18）
-  seq: 0, // session/event 单调序号
-  sendCount: 0, // 第 n 个跑回合的 session/send 用第 n 个 turn（steer 不占）
-  activeTurn: false, // 回合进行中：再收到的 session/send 直接拒 -32010（2026-09-21 对照 ZCode 源码，3.12.2 起）
-  // session/stop 落在回合进行中：runTurn 下一个检查点以 resultType=cancelled 收尾。
-  // 权宜：单会话假设（与 activeTurn 同），多会话用例出现时改成 per-session
+  deferredIds: new Set(), // sessions created with persistence:'deferred': the real app's session/list omits them (probe 2026-09-18)
+  seq: 0, // monotonic session/event sequence number
+  sendCount: 0, // the n-th turn-running session/send uses the n-th turn (steers don't count)
+  activeTurn: false, // while a turn is running: a further session/send is rejected outright with -32010 (2026-09-21 cross-checked against ZCode source, since 3.12.2)
+  // session/stop arriving mid-turn: runTurn's next checkpoint finishes with resultType=cancelled.
+  // Stopgap: single-session assumption (same as activeTurn); switch to per-session when multi-session cases appear
   stopRequested: false,
-  generateTextCount: 0, // 第 n 次 workspace/generateText（T3.2：剧本按次序回，错误按次序插）
-  entitledAccount: new Set(), // updateAccountConfig 推成功（版本号对得上）的账号型 providerId（闲时与 start plan 共用）
+  generateTextCount: 0, // the n-th workspace/generateText (T3.2: the script answers in order, errors interleave in order)
+  entitledAccount: new Set(), // account-type providerIds whose updateAccountConfig push succeeded (revision matched; shared by off-peak and start plan)
 };
-const pendingAnswers = new Map(); // 信封 id → 反向请求条目（存引用，见 askServer）
+const pendingAnswers = new Map(); // envelope id → reverse-request entry (stores the reference, see askServer)
 
-// ---------- 反向请求（未答每 RESEND_MS 重发，同一 requestId、新信封 id） ----------
-// verified.md「app-server 协议」表「反向请求」一行（经 zcode-acp 实测 + server-requests.js）：
-// 未答的反向请求每秒重发一次，同一 requestId、信封 id 每次不同
+// ---------- reverse requests (unanswered ones resend every RESEND_MS, same requestId, new envelope id) ----------
+// verified.md "app-server protocol" table, "reverse requests" row (measured via zcode-acp + server-requests.js):
+// unanswered reverse requests resend once a second, same requestId, envelope id different each time
 function askServer(method, params, { omitRequestId = false } = {}) {
   return new Promise((resolve) => {
-    // 剧本给了 requestId 就用它（T1.2 排队用例要按 requestId 认请求），否则自己编
+    // Use the scripted requestId when given (T1.2's queueing case must recognize requests by requestId), otherwise invent one
     const requestId = omitRequestId ? undefined : params.requestId ?? `mock_${nextId}`;
-    // T0.3c 第 1 条：pendingAnswers 必须存同一个 entry 的引用。之前每次 fire 展开快照，
-    // 快照里的 timer 是旧的，应答后 clearTimeout 清不掉真正的重发定时器，导致无限重发。
+    // T0.3c item 1: pendingAnswers must store the reference of one and the same entry. Previously every fire spread a snapshot,
+    // and the snapshot's timer was stale, so after the answer clearTimeout could not clear the real resend timer, causing endless resends.
     const entry = { method, timer: null, done: false, validateAndResolve: null };
     const fire = () => {
       if (entry.done) return;
       const envelopeId = nextId++;
       pendingAnswers.set(envelopeId, entry);
-      // 发出去的反向请求不进记录文件（那只记收到的），打 stderr 供测试计数
+      // Outgoing reverse requests do not go into the record file (that only records received messages); print to stderr for test counting
       log(`server-request ${method} envelope=${envelopeId} requestId=${requestId ?? '(none)'}`);
       send({ id: envelopeId, method, params: omitRequestId ? params : { ...params, requestId } });
       entry.timer = setTimeout(fire, RESEND_MS);
@@ -281,13 +287,13 @@ function askServer(method, params, { omitRequestId = false } = {}) {
 
 function onAnswerMessage(msg) {
   const entry = pendingAnswers.get(msg.id);
-  if (!entry || entry.done) return; // 迟到的重复应答，没人等了
+  if (!entry || entry.done) return; // a late duplicate answer nobody is waiting for
   pendingAnswers.delete(msg.id);
   entry.validateAndResolve(msg.result);
 }
 
-// T0.3c 第 13 条，出处 verified.md「app-server 协议」表「审批」一行。形状不对只 warn 不拒收：
-// mock 的职责是复刻真机的等待行为，应答内容合法性是调用方的测试断言
+// T0.3c item 13, source verified.md "app-server protocol" table "approvals" row. A wrong shape only warns, never rejects:
+// the mock's job is to replicate the real app's waiting behavior; the validity of answer content is the caller's test assertion
 function validateAnswer(method, result) {
   const json = JSON.stringify(result ?? null);
   let ok = true;
@@ -300,17 +306,17 @@ function validateAnswer(method, result) {
   } else if (method === RUNTIME_HEADERS_METHOD) {
     ok = typeof result?.headersApplied === 'boolean';
   }
-  if (!ok) log(`应答形状不对 ${method}: ${json}`);
+  if (!ok) log(`unexpected answer shape ${method}: ${json}`);
 }
 
-// ---------- 默认形状 ----------
+// ---------- default shapes ----------
 const RUNTIME_HEADERS_METHOD = 'interaction/requestProviderRuntimeHeaders';
 const HEADERS_NOT_APPLIED = 'Provider runtime headers were not applied before model request attempt.';
 
-// 真机 3.12.2 探针 2026-09-18：个人文件里的模型在 settings.model.available 里每条长这样——
-// label 就是 modelId，providerLabel 就是 providerId，contextWindow 1000000、maxOutputTokens 128000，
-// reasoning.levels 固定 low/high/max、defaultLevel max（GLM 5.3 系列），另有 properties（输入输出能力，
-// 这里省略，没人用）。剧本 models 给了就整体覆盖
+// Real-app 3.12.2 probe 2026-09-18: each model from the personal file looks like this inside settings.model.available —
+// label is just modelId, providerLabel is just providerId, contextWindow 1000000, maxOutputTokens 128000,
+// reasoning.levels fixed to low/high/max with defaultLevel max (GLM 5.3 family), plus properties (input/output capabilities,
+// omitted here, nobody uses them). A scripted models overrides the whole thing
 function availableModels() {
   if (script.models) return script.models;
   const out = [];
@@ -349,13 +355,13 @@ function modelLevels(models) {
   return levels;
 }
 
-// 真机 3.12.2 探针 2026-09-18：create 的 settings 形状。
-// - 带 model：model.current 回显 {providerId, modelId}，只有顶层 thoughtLevel 也给了才附
-//   options.reasoningLevel（model.options 里的档位不回显）；thoughtLevel.current 同样只认顶层参数，
-//   没给就没有这个键。
-// - 不带 model：用表里第一个模型，档位取顶层 thoughtLevel，没给取 defaultLevel（max），两处都有值。
-// - thoughtLevel 只有 available / current / enabled 三个键（3.11 的 defaultLevel 没了）。
-// - 表为空又没给 model：current 缺失（verified.md「3.12.2 直连探针实测」「mock 复刻依据」「current 为空」）
+// Real-app 3.12.2 probe 2026-09-18: the shape of create's settings.
+// - With model: model.current echoes {providerId, modelId}; options.reasoningLevel is only attached when a top-level thoughtLevel
+//   was also given (levels inside model.options are not echoed); thoughtLevel.current likewise only honors the top-level param;
+//   without it the key is absent.
+// - Without model: use the table's first model; the level comes from top-level thoughtLevel, else defaultLevel (max); both places carry a value.
+// - thoughtLevel has only the keys available / current / enabled (3.11's defaultLevel is gone).
+// - Empty table and no model given: current is absent (verified.md "3.12.2 direct probe measurements", "mock replication basis", "current empty")
 function buildSettings(requestedThoughtLevel, requestedModel) {
   const available = availableModels();
   const levels = modelLevels(available);
@@ -383,13 +389,16 @@ function buildSettings(requestedThoughtLevel, requestedModel) {
   return settings;
 }
 
-// 只在剧本 runtimeHeaders:true 时发（检查点 5 真机：api-key provider 的回合与 generateText 都没来这个请求，
-// verified.md「3.12.2 直连探针实测」表第 5 行）。发时向客户端要一次 provider 运行时头，等 {headersApplied, requestAuth?, errorMessage?}
-// （zcode.cjs 里的应答 schema：headersApplied:true 必带 requestAuth:{apiKey?, headers?}，false 可带 errorMessage）。
-// 未答按 RESEND_MS 重发（和其它反向请求一样走 askServer），真机是 180 秒超时，这里不复刻超时。
-// params 形状照 docs/reference/zcode-app-server-protocol.md「3.12.2 变化」（从 zcode.cjs 3.12.2 源码读出，
-// 真机没抓到过实例）。客户端只依赖 providerId 与 requestId（去重键），其余字段是复刻不是契约。
-// 返回 null 表示头应用上了；否则返回失败原因——zcode.cjs 用 errorMessage ?? 那句固定原文
+// Only sent when the script sets runtimeHeaders:true (checkpoint 5 on the real app: neither turns nor generateText for api-key
+// providers ever produced this request, verified.md "3.12.2 direct probe measurements" table row 5). When sent, asks the client
+// once for provider runtime headers and awaits {headersApplied, requestAuth?, errorMessage?}
+// (answer schema in zcode.cjs: headersApplied:true always carries requestAuth:{apiKey?, headers?}, false may carry an errorMessage).
+// Unanswered requests resend every RESEND_MS (through askServer like the other reverse requests); the real app times out after 180
+// seconds, which is not replicated here.
+// params shape follows docs/reference/zcode-app-server-protocol.md "3.12.2 changes" (read out of the zcode.cjs 3.12.2 source;
+// no real instance was ever captured). The client only depends on providerId and requestId (the dedupe key); the remaining
+// fields are replication, not contract.
+// Returns null when headers were applied; otherwise returns the failure reason — zcode.cjs uses errorMessage ?? that fixed verbatim line
 async function requestRuntimeHeaders({ sessionId, modelSelection, accountAccess, force = false }) {
   if (!force && script.runtimeHeaders !== true) return null;
   const params = {
@@ -402,10 +411,10 @@ async function requestRuntimeHeaders({ sessionId, modelSelection, accountAccess,
   };
   if (sessionId !== undefined) params.sessionId = sessionId;
   const answer = await askServer(RUNTIME_HEADERS_METHOD, params);
-  // 只记 headersApplied，不把整个应答打到 stderr：requestAuth.apiKey 不该出现在任何日志里
+  // Only record headersApplied; never dump the whole answer to stderr: requestAuth.apiKey must not appear in any log
   log(`runtimeHeaders answered: headersApplied=${answer?.headersApplied}`);
-  // 应答本身不进记录文件（那只记收到的）。合成一条只带 key 长度的条目给测试断言
-  // 「宿主按哪个 providerId、答没答、答的 key 多长」——值不落盘
+  // The answer itself does not go into the record file (that only records received messages). Synthesize an entry carrying only
+  // the key length so tests can assert "which providerId the host asked for, whether it answered, how long the key was" — values never hit disk
   record({
     recorded: 'runtimeHeaders',
     providerId: modelSelection.providerId,
@@ -418,23 +427,24 @@ async function requestRuntimeHeaders({ sessionId, modelSelection, accountAccess,
   return typeof answer?.errorMessage === 'string' ? answer.errorMessage : HEADERS_NOT_APPLIED;
 }
 
-// ---------- 回合（剧本 turns） ----------
+// ---------- turns (scripted turns) ----------
 
-// session/event 通知的统一出口：runTurn 与 v4/command（插话排队）都从这推，seq 单调
+// Unified outlet for session/event notifications: runTurn and v4/command (queued interjections) both push through here; seq monotonic
 const pushEvent = (sessionId, type, payload) => {
   state.seq += 1;
-  // docs/reference/zcode-app-server-protocol.md「Event Types」：session/event 通知形状
+  // docs/reference/zcode-app-server-protocol.md "Event Types": session/event notification shape
   send({ method: 'session/event', params: { sessionId, seq: state.seq, type, payload: payload ?? {} } });
 };
 
-// 本回合里排队的插话（v4/command sendText 被接受、delivery:queue 的那些）：回合结束前逐条 drain
-// （2026-09-21 对照 ZCode 源码：steerDrained 在回合收尾处推）。回合启动时清空——上一回合
-// hang / fail 没走正常收尾的残留不该排进下一回合（权宜：mock 单会话假设，与 activeTurn 同）
+// Interjections queued within the current turn (v4/command sendText accepted with delivery:queue): drained one by one before the
+// turn ends (2026-09-21 cross-checked against ZCode source: steerDrained is pushed at turn wrap-up). Cleared when a turn starts —
+// leftovers from a previous turn that ended via hang / fail must not queue into the next one (stopgap: the mock assumes a single
+// session, same as activeTurn)
 const pendingSteers = [];
 
 // ExitPlanMode is announced as requestUserInput with schema.interaction "plan_approval". zcode.cjs compares this
 // one answer by exact value: the key is the fixed "Review this implementation plan." and the value must be
-// `approve` (docs/verified.md「AskUserQuestion 应答的处理」, source read 2026-09-08); anything else, including an
+// `approve` (docs/verified.md, section on handling AskUserQuestion answers, source read 2026-09-08); anything else, including an
 // empty answers object, leaves the plan unapproved. On approve the session switches to build and the same turn
 // goes on building. That switch was not observed on a real machine (only the AskUserQuestion answer path was,
 // verified.md 2026-09-08): it follows the source rule and the app's plan-then-build flow. What the mock made of
@@ -452,22 +462,22 @@ function settlePlanApproval(sessionId, question, answer) {
 async function runTurn(sessionId, sendParams) {
   const turn = script.turns?.[state.sendCount] ?? {};
   state.sendCount += 1;
-  state.stopRequested = false; // 新回合重置：上一回合的叫停不波及这一回合
-  pendingSteers.splice(0); // 新回合重置：清掉上一回合没 drain 的残留
+  state.stopRequested = false; // reset for the new turn: the previous turn's stop must not spill into this one
+  pendingSteers.splice(0); // reset for the new turn: clear leftovers the previous turn never drained
   const ev = (type, payload) => pushEvent(sessionId, type, payload);
-  // 2026-09-21 对照 ZCode 源码：叫停生效后回合以 turn.completed（payload.resultType="cancelled"）结束。
-  // runTurn 每往前推一步前看一眼 stopRequested，看到就以 cancelled 提前收尾
+  // 2026-09-21 cross-checked against ZCode source: once a stop takes effect the turn ends with turn.completed
+  // (payload.resultType="cancelled"). runTurn checks stopRequested before pushing each next step and, if seen, finishes early as cancelled
   const stopped = () => {
     if (!state.stopRequested) return false;
     ev('turn.completed', { resultType: 'cancelled', usage: { totalTokens: 0 } });
     return true;
   };
-  // 剧本 echoSendParamsInTurnStarted：send 参数原样进 intent（v4 sendText 起的回合没有 send 参数，不带）
+  // Scripted echoSendParamsInTurnStarted: send params go verbatim into intent (turns started by v4 sendText have no send params, so nothing is attached)
   ev('turn.started', script.echoSendParamsInTurnStarted && sendParams ? { intent: sendParams } : {});
   const offPeakError = offPeakTurnError(sendParams);
   if (offPeakError) {
     if (offPeakError.code === '3104') {
-      // verified.md 闲时任务探针（2026-09-27）：假号回合 CLI stderr 打 ProviderBusinessError（providerCode 3104，HTTP 400）
+      // verified.md off-peak task probe (2026-09-27): a fake-ticket turn makes the CLI print ProviderBusinessError on stderr (providerCode 3104, HTTP 400)
       log('ProviderBusinessError: off-peak ticket is invalid (providerCode: 3104, statusCode: 400)');
     }
     ev('turn.failed', { error: offPeakError, ...(offPeakError.code === 'provider_not_found' ? { turnPhase: 'model_creation' } : {}) });
@@ -478,14 +488,14 @@ async function runTurn(sessionId, sendParams) {
     ev('turn.failed', { error: startPlanError, ...(startPlanError.code === 'provider_not_found' ? { turnPhase: 'model_creation' } : {}) });
     return;
   }
-  // 回合的模型：send 参数带了 modelSelection 就用它（闲时与 start plan 都靠它逐回合改道，
-  // zcode.cjs 的模型请求装配）；没带用会话 create 时记下的；resume 进来的会话 mock 没建过，
-  // 退到表里第一个（权宜：resume 不校验会话存在）
+  // The turn's model: use modelSelection from the send params when present (off-peak and start plan both rely on it to reroute
+  // per turn, mirroring zcode.cjs's model request assembly); otherwise the model noted at session create; for a resumed session
+  // the mock never built one, so fall back to the table's first (stopgap: resume does not verify session existence)
   const model = sendParams?.modelSelection ?? state.sessions.find((s) => s.sessionId === sessionId)?.model ?? availableModels()[0]?.ref
     ?? { providerId: 'zcode-unconfigured', modelId: 'missing-model' };
-  // 鉴权来源按 provider 分道（zcode.cjs 模型请求装配处，2026-09-29 对照）：start plan（zhipu-account、
-  // 非 off-peak）每次模型请求前来反向请求要运行时头；off-peak 用 send 参数里的 requestAuth，不来这个请求；
-  // api-key 型不来（真机探针 2026-09-18），只有剧本开 runtimeHeaders 才发
+  // The auth source splits by provider (zcode.cjs model request assembly, cross-checked 2026-09-29): start plan (zhipu-account,
+  // non off-peak) sends a reverse request for runtime headers before every model request; off-peak uses the requestAuth from the
+  // send params and never sends this request; api-key types never send it (real-app probe 2026-09-18) — only a scripted runtimeHeaders sends it
   const isStartPlan = START_PLAN_PROVIDER_RE.test(model?.providerId ?? '');
   const headersError = isStartPlan
     ? await requestRuntimeHeaders({
@@ -498,8 +508,9 @@ async function runTurn(sessionId, sendParams) {
       ? null
       : await requestRuntimeHeaders({ sessionId, modelSelection: model });
   if (headersError !== null) {
-    // 客户端没给可用的头，模型请求发不出去。payload.error.message 照 generateText 那条路
-    // （errorMessage ?? 固定原文）；回合这条路真机没抓过（要花额度），code 也没有，先只带 message
+    // The client supplied no usable headers, the model request cannot go out. payload.error.message follows the generateText path
+    // (errorMessage ?? the fixed verbatim line); this turn path was never captured on a real machine (it costs quota), there is no
+    // code either, so for now only the message is attached
     ev('turn.failed', { error: { message: headersError } });
     return;
   }
@@ -509,8 +520,8 @@ async function runTurn(sessionId, sendParams) {
     if (stopped()) return;
     ev(e.type, e.payload);
   }
-  // T2.6 第 3 条：真机 build 档一回合会连续两次挂起（Write 后又 Bash/git），permissions 数组
-  // 依序发；旧剧本字段 permission 等价于一项的数组
+  // T2.6 item 3: on a real machine in build mode a turn can suspend twice in a row (Write followed by Bash/git); the permissions
+  // array sends them in order; the legacy script field permission is equivalent to a one-item array
   for (const permission of turn.permissions ?? (turn.permission ? [turn.permission] : [])) {
     if (stopped()) return;
     const answer = await askServer('interaction/requestPermission', {
@@ -520,9 +531,9 @@ async function runTurn(sessionId, sendParams) {
       toolName: permission.toolName,
       input: permission.input,
       reason: permission.reason,
-      // 三项 options 及各自 response 照真机原文（verified.md「第一次真机投递」2026-09-07）：
-      // allow_project 的 rules[].ruleContent 照工件取 input.file_path 或 input.command。
-      // name 字段真机原文未记，自造（T0.3c 可选项）
+      // The three options and their responses follow the real-app verbatim capture (verified.md "first real delivery" 2026-09-07):
+      // allow_project's rules[].ruleContent takes input.file_path or input.command depending on the tool.
+      // The name field's real-app wording was not recorded; invented here (T0.3c optional field)
       options: permission.options ?? [
         { optionId: 'allow_once', name: 'Allow once', kind: 'allow_once', response: { decision: 'allow', reason: 'Approved once' } },
         {
@@ -552,29 +563,29 @@ async function runTurn(sessionId, sendParams) {
   for (const question of turn.questions ?? (turn.question ? [turn.question] : [])) {
     if (stopped()) return;
     const params = { sessionId, questions: question.questions };
-    if (question.schema !== undefined) params.schema = question.schema; // T0.3c 第 12 条：透传可造 ExitPlanMode 形状
+    if (question.schema !== undefined) params.schema = question.schema; // T0.3c item 12: passes through, can build an ExitPlanMode shape
     if (question.toolCallId !== undefined) params.toolCallId = question.toolCallId;
     if (question.input !== undefined) params.input = question.input; // a plan proposal carries its plan here
     const answer = await askServer('interaction/requestUserInput', params);
     log(`question answered: ${JSON.stringify(answer)}`);
     settlePlanApproval(sessionId, question, answer);
   }
-  // T2.8：应答之后到 completed 之间留时间窗，让测试能在「挂起已消费、回合未结束」时起 follow
+  // T2.8: keep a time window between the answer and completed so tests can start a follow while "the suspension is consumed but the turn is not over"
   if (turn.completeDelayMs) await sleep(turn.completeDelayMs);
   if (stopped()) return;
   if (turn.hang) {
-    log('turn hang：不再推任何事件');
+    log('turn hang: no further events');
     return;
   }
   if (turn.fail) {
-    // docs/reference/zcode-app-server-protocol.md「turn.failed」：payload.error
+    // docs/reference/zcode-app-server-protocol.md "turn.failed": payload.error
     ev('turn.failed', { error: turn.fail });
     return;
   }
-  // 回合结束前 drain 排队的插话（v4 sendText guide：没有工具边界时排到回合结束后执行，
-  // steerDrained 就在这个边界上）
+  // Before the turn ends, drain queued interjections (v4 sendText guide: with no tool boundary they are queued until after the turn
+  // ends, and steerDrained is pushed at exactly that boundary)
   for (const s of pendingSteers.splice(0)) ev('turn.steerDrained', { queryId: s.queryId });
-  // resultType 剧本可指定（completedResultType）；真机缺省 success（verified.md 有 resultType:"success" 实录）
+  // resultType can be scripted (completedResultType); the real app defaults to success (verified.md has a resultType:"success" capture)
   ev('turn.completed', { resultType: script.completedResultType ?? 'success', usage: { totalTokens: 0 } });
   for (const stray of script.strayEvents ?? []) {
     state.seq += 1;
@@ -584,7 +595,7 @@ async function runTurn(sessionId, sendParams) {
   }
 }
 
-// 闲时回合的结局（见文件头「闲时回合」）；不是闲时 provider 返回 null，照剧本跑
+// How an off-peak turn ends (see "off-peak turns" in the file header); returns null for non-off-peak providers, which then run the script
 function offPeakTurnError(sendParams) {
   const providerId = sendParams?.modelSelection?.providerId;
   if (!OFFPEAK_PROVIDER_RE.test(providerId ?? '')) return null;
@@ -592,7 +603,7 @@ function offPeakTurnError(sendParams) {
     return { code: 'provider_not_found', message: `Provider Registry 中不存在 Provider: ${providerId}` };
   }
   if (script.offPeakTurnErrors) {
-    // 记录文件在处理前就写了这一条，所以数到的条数里含本次
+    // The record file already contains this very entry before handling, so the counted entries include the current one
     const n = readRecordedOffPeakSends();
     if (n >= 1 && n <= script.offPeakTurnErrors.length) return script.offPeakTurnErrors[n - 1];
   }
@@ -604,11 +615,11 @@ function offPeakTurnError(sendParams) {
   return null;
 }
 
-// start plan 回合的结局（decisions D21）：不是 start plan provider 返回 null。内置文件里没这个条目、
-// 没推过授权（或版本号对不上）→ provider_not_found，与闲时同款（provider_not_found 是 CLI 对
-// registry 里没有的 provider 的真实报法）。send 参数里不该出现 requestAuth（start plan 的鉴权走
-// 反向请求），出现了说明客户端把两条通道搞混了，也按 provider_not_found 拒——真实 CLI 的 strict
-// schema 会先在参数校验拒掉（见 session/send 分支），这里兜回合这条路。
+// How a start plan turn ends (decisions D21): returns null for non-start-plan providers. No entry in the built-in file, no pushed
+// authorization (or a revision mismatch) → provider_not_found, same as off-peak (provider_not_found is the CLI's real wording for a
+// provider missing from the registry). requestAuth must not appear in the send params (start plan's auth goes through the reverse
+// request); its presence means the client mixed up the two channels, and it is likewise rejected as provider_not_found — the real
+// CLI's strict schema would already reject it during param validation (see the session/send branch); this covers the turn path.
 function startPlanTurnError(sendParams) {
   const providerId = sendParams?.modelSelection?.providerId;
   if (!START_PLAN_PROVIDER_RE.test(providerId ?? '')) return null;
@@ -621,13 +632,13 @@ function startPlanTurnError(sendParams) {
   return null;
 }
 
-// 记录文件里闲时 session/send 的条数（跨 mock 进程共享同一个记录文件）
+// Number of off-peak session/send entries in the record file (mock processes share the same record file)
 function readRecordedOffPeakSends() {
   let raw = '';
   try {
     raw = readFileSync(process.env.MOCK_APPSERVER_RECORD, 'utf8');
   } catch {
-    return 0; // 没配记录文件：当第 0 条
+    return 0; // no record file configured: count as 0
   }
   return raw.split('\n').filter((line) => {
     if (!line.includes('"session/send"')) return false;
@@ -635,15 +646,15 @@ function readRecordedOffPeakSends() {
       const msg = JSON.parse(line);
       return msg.method === 'session/send' && OFFPEAK_PROVIDER_RE.test(msg.params?.modelSelection?.providerId ?? '');
     } catch {
-      return false; // 半截行
+      return false; // a torn line
     }
   }).length;
 }
 
-// ---------- 方法分发 ----------
+// ---------- method dispatch ----------
 function afterHandled(method) {
   if (script.exitAfter === method) {
-    log(`exitAfter ${method}：process.exit(3)`);
+    log(`exitAfter ${method}: process.exit(3)`);
     process.exit(3);
   }
 }
@@ -663,13 +674,13 @@ function handleRequest(msg) {
     return;
   }
   if (script.hangMethods?.includes(method)) {
-    log(`hang ${method}：不应答`);
+    log(`hang ${method}: no response`);
     return;
   }
 
   switch (method) {
     case 'session/create': {
-      // verified.md「3.12.2 直连探针实测」表第 3 行（2026-09-18）：strict schema，runtimeModel 没了；原文照抄
+      // verified.md "3.12.2 direct probe measurements" table row 3 (2026-09-18): strict schema, runtimeModel is gone; error line copied verbatim
       if ('runtimeModel' in params) {
         respondError(id, -32602, 'Invalid params — (root): Unrecognized key: "runtimeModel"', { name: 'ZodError' });
         break;
@@ -690,8 +701,8 @@ function handleRequest(msg) {
       const sessionId = `sess_${randomUUID()}`;
       const now = Date.now();
       const session = {
-        // 真机 3.12.2 探针 2026-09-18：session 对象的键就这些；model 是 {providerId, modelId}（不带 options）。
-        // 响应里另有 messages/projection/protocol/runtime/slashCommands/todos/todoGroups，没人用，不复刻
+        // Real-app 3.12.2 probe 2026-09-18: these are exactly the session object's keys; model is {providerId, modelId} (no options).
+        // The response also has messages/projection/protocol/runtime/slashCommands/todos/todoGroups — unused, not replicated
         createdAt: now,
         mode: params.mode ?? 'build',
         model: settings.model.current
@@ -712,7 +723,7 @@ function handleRequest(msg) {
         respond(id, script.sessionCreateResult);
         break;
       }
-      // verified.md「requestRuntimePreferences 时序」行：应答之后才发，params 带 sessionId 和 scope
+      // verified.md "requestRuntimePreferences timing" row: sent only after the answer, params carry sessionId and scope
       respond(id, { session, settings });
       void askServer('session/requestRuntimePreferences', { sessionId, scope: 'runtime-materialization' }).then((answer) => {
         log(`runtimePreferences answered: ${JSON.stringify(answer)}`);
@@ -720,7 +731,7 @@ function handleRequest(msg) {
       break;
     }
     case 'workspace/generateText': {
-      // verified.md「3.12.2 直连探针实测」表第 4 行（2026-09-18）：modelRef 改名 selection，strict schema；原文照抄
+      // verified.md "3.12.2 direct probe measurements" table row 4 (2026-09-18): modelRef renamed to selection, strict schema; error lines copied verbatim
       if ('modelRef' in params) {
         respondError(id, -32602, 'Invalid params — selection: Invalid input: expected object, received undefined; (root): Unrecognized key: "modelRef"', { name: 'ZodError' });
         break;
@@ -733,8 +744,8 @@ function handleRequest(msg) {
         respondError(id, -32603, `Provider Registry 中不存在 Model: ${params.selection.providerId}/${params.selection.modelId}`, { name: 'ModelProtocolError' });
         break;
       }
-      // T3.2：按调用次序回剧本的 replies（用完循环最后一条）；result 带 text 与回显的 selection，
-      // finishReason/usage 自造。收到的请求本身已进记录文件（messages / selection / querySource 都在）
+      // T3.2: answer with the scripted replies in call order (loop the last one once exhausted); the result carries text and the
+      // echoed selection; finishReason/usage invented. The received request itself is already in the record file (messages / selection / querySource included)
       state.generateTextCount += 1;
       const callNo = state.generateTextCount;
       const scriptedError = script.generateTextErrors?.[String(callNo)];
@@ -746,8 +757,9 @@ function handleRequest(msg) {
         const selection = params.selection;
         const headersError = await requestRuntimeHeaders({ modelSelection: { providerId: selection.providerId, modelId: selection.modelId } });
         if (headersError !== null) {
-          // verified.md「3.12.2 直连探针实测」表第 5 行：头没应用上，模型请求以 -32031 失败，message 是客户端的 errorMessage，
-          // 没给才是那句固定原文（code、原文与取舍都出自 zcode.cjs）
+          // verified.md "3.12.2 direct probe measurements" table row 5: headers not applied, the model request fails with -32031,
+          // the message is the client's errorMessage, and only without one does the fixed verbatim line apply (code, wording and the
+          // preference order all come from zcode.cjs)
           respondError(id, -32031, headersError);
           return;
         }
@@ -764,70 +776,72 @@ function handleRequest(msg) {
       break;
     }
     case 'workspace/cancelGenerateText': {
-      // 出处 verified.md：cancelGenerateText 参数 {operationId}。应答形状自造（未抓真机原文）
+      // Source verified.md: cancelGenerateText params {operationId}. Answer shape invented (no real capture)
       respond(id, { operationId: params.operationId ?? null, cancelled: true });
       break;
     }
     case 'session/resume': {
-      // 权宜：resume 的响应形状未验（协议文档只记了请求），测试只需要它成功并回显 sessionId
+      // Stopgap: the response shape of resume is unverified (the protocol doc only records the request); tests only need it to
+      // succeed and echo sessionId
       respond(id, { session: { sessionId: params.sessionId } });
       break;
     }
     case 'session/stop': {
-      // 2026-09-21 对照 ZCode 源码（3.14.0 与本机 3.12.2 的 zcode.cjs）：app-server 对没有 id 的
-      // 消息一律忽略（只记一条 debug 日志）；session/stop 带 id 才被处理，处理后回 {}；
-      // 叫停生效后回合以 turn.completed（payload.resultType="cancelled"）结束
+      // 2026-09-21 cross-checked against ZCode source (3.14.0 and the local 3.12.2 zcode.cjs): the app-server ignores any
+      // message without an id (logging one debug line); session/stop is only handled when it carries an id, and replies {};
+      // once a stop takes effect the turn ends with turn.completed (payload.resultType="cancelled")
       if (id === undefined) {
         log('notification ignored: session/stop');
         break;
       }
-      log(`session/stop 收到（sessionId=${params.sessionId ?? 'none'}）`);
+      log(`session/stop received (sessionId=${params.sessionId ?? 'none'})`);
       respond(id, {});
-      // 剧本 stopIgnored:true 时只应答不叫停：cancel 与挂起赛跑的用例要提问照常出现
+      // With script stopIgnored:true, only answer without stopping: the cancel-vs-suspension race cases need the question to still appear
       if (state.activeTurn && script.stopIgnored !== true) state.stopRequested = true;
       break;
     }
     case 'session/list': {
-      // verified.md「响应形状（T0.3 抓取）」行：{sessions: [session 对象]}，不是裸数组。
-      // deferred 建的会话不在列（真机探针 2026-09-18：create(deferred) 后 list 为空）
+      // verified.md "response shape (T0.3 capture)" row: {sessions: [session objects]}, not a bare array.
+      // Sessions created deferred are not listed (real-app probe 2026-09-18: after create(deferred) the list is empty)
       respond(id, { sessions: state.sessions.filter((s) => !state.deferredIds.has(s.sessionId)) });
       break;
     }
     case 'session/close': {
       state.sessions = state.sessions.filter((s) => s.sessionId !== params.sessionId);
       state.deferredIds.delete(params.sessionId);
-      // verified.md「直连探针实测」推表之后（T0.2b）行：close 回 {closed:true}
+      // verified.md "direct probe measurements", row after the push table (T0.2b): close answers {closed:true}
       respond(id, { closed: true });
       break;
     }
     case 'session/subscribe': {
-      // verified.md「响应形状（T0.3 抓取）」行：必须带 deliveryKind。错误文案自造（未抓真机原文）
+      // verified.md "response shape (T0.3 capture)" row: deliveryKind is required. Error wording invented (no real capture)
       const kinds = ['desktop-continuous', 'web-remote-replayable'];
       if (!kinds.includes(params.deliveryKind)) {
         respondError(id, -32602, `Invalid params — deliveryKind: expected one of ${kinds.map((k) => `"${k}"`).join('|')}`);
         break;
       }
-      respond(id, { eventSeq: state.seq, snapshot: {} }); // snapshot 真机不是空对象，这里简化
+      respond(id, { eventSeq: state.seq, snapshot: {} }); // the real snapshot is not an empty object; simplified here
       break;
     }
     case 'session/send': {
-      // start plan 回合的 send 参数 schema（zcode.cjs strict schema，2026-09-29）：modelExecution
-      // 给了就必须带 selectionScope:"execution"——客户端不带它会把 start plan 落成会话当前模型
+      // start plan turn send-param schema (zcode.cjs strict schema, 2026-09-29): when modelExecution
+      // is given it must carry selectionScope:"execution" — without it the client would turn start plan into the session's current model
       if (START_PLAN_PROVIDER_RE.test(params.modelSelection?.providerId ?? '') && params.modelExecution?.selectionScope !== 'execution') {
         respondError(id, -32602, 'Invalid params — (modelExecution): selectionScope must be "execution"', { name: 'ZodError' });
         break;
       }
       if (state.activeTurn) {
-        // 2026-09-21 对照 ZCode 源码：3.12.2 起回合进行中再发 session/send 直接拒绝
-        // （3.11 的排队插话没有了），code 与 message 是真机原文
+        // 2026-09-21 cross-checked against ZCode source: since 3.12.2 a session/send sent while a turn is running is rejected
+        // outright (3.11's queued interjection is gone); code and message are the real app's verbatim wording
         respondError(id, -32010, 'A prompt is already running for this session');
         break;
       }
-      // 权宜：{accepted:true} 形状未验，真机跑过第一个回合后回来核
+      // Stopgap: the {accepted:true} shape is unverified; re-check after the real app has run a first turn
       respond(id, { accepted: true });
       if (script.exitAfter === method) {
-        // 「处理完」= 回完话。要先退再跑回合：回合是同步推事件的，晚了 exited 就永远赢不了
-        log(`exitAfter ${method}：process.exit(3)`);
+        // "handled" = after replying. Exit before running the turn: the turn pushes events synchronously, so a later exit would
+        // never beat the exited watcher
+        log(`exitAfter ${method}: process.exit(3)`);
         process.exit(3);
       }
       state.activeTurn = true;
@@ -837,9 +851,11 @@ function handleRequest(msg) {
       break;
     }
     case 'provider/updateAccountConfig': {
-      // 回执形状 {receivedRevision, providerCount, status:'received'|'unchanged'} 出处：ZCode 3.14.1 zcode.cjs
-      // 源码（schema DBi）；推送本身在 verified.md「闲时任务探针」2026-09-27 真机跑通。剧本 accountConfigReply 可改字段。
-      // 版本号不等：CLI 整份忽略（verified.md 闲时任务探针（2026-09-27）），回执照样 received（zcode.cjs 3.14.1 源码，未验证）
+      // Receipt shape {receivedRevision, providerCount, status:'received'|'unchanged'} source: ZCode 3.14.1 zcode.cjs
+      // source (schema DBi); the push itself was exercised on a real machine in verified.md "off-peak task probe" 2026-09-27.
+      // script accountConfigReply can override fields.
+      // Revision mismatch: the CLI ignores the whole config (verified.md off-peak task probe (2026-09-27)), the receipt still says
+      // received (zcode.cjs 3.14.1 source, unverified)
       const revision = script.builtinRevision ?? builtinOffPeak.revision;
       const expected = `zcode-builtin:${revision}:${createHash('sha256').update(path.resolve(builtinFile)).digest('hex')}`;
       if (params.basedOnZCodeBuiltinRevision === expected) {
@@ -847,7 +863,7 @@ function handleRequest(msg) {
           Object.entries(params.providers ?? {}).filter(([, p]) => p?.access?.entitled === true).map(([providerId]) => providerId),
         );
       } else {
-        log(`updateAccountConfig 版本号对不上，整份忽略（期望 ${expected}）`);
+        log(`updateAccountConfig revision mismatch, ignoring the whole config (expected ${expected})`);
       }
       respond(id, {
         receivedRevision: params.revision,
@@ -858,19 +874,21 @@ function handleRequest(msg) {
       break;
     }
     case 'v4/command': {
-      // 2026-09-21 对照 ZCode 源码（3.14.0）+ 本机探针（App 3.12.2）：v4 与旧 session/* 走同一条
-      // NDJSON 流，请求 params 就是命令信封，响应 result 是 ACK
-      // {commandId, status, revisionAtDecision, reasonCode?, message?, result?}，
-      // status ∈ accepted | rejected | stale | duplicate | noop | failed。
-      // 不需要先订阅 v4 主题、不需要握手：网关只查会话是否存在，旧 session/create 建的会话同样可用
+      // 2026-09-21 cross-checked against ZCode source (3.14.0) + local probe (App 3.12.2): v4 uses the same NDJSON
+      // stream as the old session/*, the request params are the command envelope, and the response result is the ACK
+      // {commandId, status, revisionAtDecision, reasonCode?, message?, result?},
+      // status ∈ accepted | rejected | stale | duplicate | noop | failed.
+      // No need to subscribe to a v4 topic first, no handshake: the gateway only checks that the session exists; sessions created
+      // by the old session/create work the same
       const missing = ['commandId', 'clientId', 'sessionId', 'type', 'issuedAt'].some((k) => params[k] === undefined);
       if (missing) {
         respondError(id, -32602, 'Invalid params');
         break;
       }
       const { commandId, sessionId, type } = params;
-      // 剧本键 v4CommandStatus：强制 ACK 的 status/reasonCode（字符串当 status，对象可带
-      // reasonCode/message），测「ACK 被拒时客户端抛错」用；信封校验之后、其余分支之前生效
+      // Script key v4CommandStatus: force the ACK's status/reasonCode (a string is the status, an object may carry
+      // reasonCode/message); used to test that "the client throws when the ACK is rejected"; takes effect after envelope
+      // validation, before the other branches
       if (script.v4CommandStatus) {
         const forced = typeof script.v4CommandStatus === 'string' ? { status: script.v4CommandStatus } : script.v4CommandStatus;
         respond(id, {
@@ -883,28 +901,28 @@ function handleRequest(msg) {
         break;
       }
       if (!state.sessions.some((s) => s.sessionId === sessionId)) {
-        // 本机探针：指向不存在的 sessionId → {status:"rejected", reasonCode:"proto.sessionNotFound"}
+        // Local probe: pointing at a nonexistent sessionId → {status:"rejected", reasonCode:"proto.sessionNotFound"}
         respond(id, { commandId, status: 'rejected', reasonCode: 'proto.sessionNotFound', revisionAtDecision: 0 });
         break;
       }
       if (type === 'sendText') {
         const text = params.payload?.text;
         if (typeof text !== 'string' || text === '') {
-          // 本机探针：空正文 → {status:"failed", reasonCode:"proto.invalidPayload",
-          // message:"input must not be empty"}（原文）
+          // Local probe: empty body → {status:"failed", reasonCode:"proto.invalidPayload",
+          // message:"input must not be empty"} (verbatim)
           respond(id, { commandId, status: 'failed', reasonCode: 'proto.invalidPayload', message: 'input must not be empty', revisionAtDecision: 0 });
           break;
         }
         if (state.activeTurn) {
-          // 回合忙：guide 在下一个工具批次后注入；mock 直接按排队收（delivery:"queue"），
-          // 旧事件流推 steerQueued，回合结束前推 steerDrained（runTurn 收尾处 drain）
+          // Turn busy: guide is injected after the next tool batch; the mock accepts it as queued (delivery:"queue"),
+          // pushes steerQueued on the old event stream, and pushes steerDrained before the turn ends (drained at runTurn wrap-up)
           respond(id, { commandId, status: 'accepted', revisionAtDecision: 0, result: { type: 'inputAccepted', delivery: 'queue', inputId: commandId } });
           pushEvent(sessionId, 'turn.steerQueued', { queryId: commandId, input: text });
           pendingSteers.push({ queryId: commandId });
           break;
         }
-        // 空闲：sendText 直接起新回合（delivery:"startNow"，2026-09-21 对照 ZCode 源码——
-        // 所以客户端的 steer 只在回合进行中发，空闲时的插话项走普通投递）
+        // Idle: sendText starts a new turn directly (delivery:"startNow", 2026-09-21 cross-checked against ZCode source —
+        // which is why the client only steers while a turn is running; idle-time interjections go through normal delivery)
         respond(id, { commandId, status: 'accepted', revisionAtDecision: 0, result: { type: 'inputAccepted', delivery: 'startNow', inputId: commandId } });
         state.activeTurn = true;
         void runTurn(sessionId).then(() => {
@@ -913,14 +931,14 @@ function handleRequest(msg) {
         break;
       }
       if (type === 'stop') {
-        // 本机探针：type:"stop"、payload:{} 指向空闲会话 → {status:"accepted"}；叫停逻辑同 session/stop
-        log(`v4 stop 收到（sessionId=${sessionId}）`);
+        // Local probe: type:"stop" with payload:{} pointing at an idle session → {status:"accepted"}; stop logic same as session/stop
+        log(`v4 stop received (sessionId=${sessionId})`);
         respond(id, { commandId, status: 'accepted', revisionAtDecision: 0 });
         if (state.activeTurn && script.stopIgnored !== true) state.stopRequested = true;
         break;
       }
       if (type === 'renameSession') {
-        // zcode.cjs 3.14.1 源码：renameSession {title} 调 runtime.setCustomSessionTitle，ACK accepted。未验证
+        // zcode.cjs 3.14.1 source: renameSession {title} calls runtime.setCustomSessionTitle, ACK accepted. Unverified
         if (typeof params.payload?.title !== 'string') {
           respond(id, { commandId, status: 'failed', reasonCode: 'proto.invalidPayload', revisionAtDecision: 0 });
           break;
@@ -932,15 +950,15 @@ function handleRequest(msg) {
       break;
     }
     default: {
-      // 3.12.2 真机原文（2026-09-18）：被删的 workspace/updateProviderRegistry、workspace/readState
-      // 也走这句，和未知方法一样
+      // Real-app 3.12.2 verbatim (2026-09-18): the removed workspace/updateProviderRegistry and workspace/readState
+      // also get this line, same as unknown methods
       respondError(id, -32601, `Method not found: ${method}`);
     }
   }
   afterHandled(method);
 }
 
-// ---------- 主循环 ----------
+// ---------- main loop ----------
 if (script.serverRequests?.length) {
   setTimeout(() => {
     for (const r of script.serverRequests) {
@@ -961,11 +979,11 @@ rl.on('line', (line) => {
   try {
     msg = JSON.parse(trimmed);
   } catch {
-    log('收到非 JSON 行，忽略');
+    log('non-JSON line received, ignored');
     return;
   }
-  collectSecrets(msg); // 必须在写记录前收集，这一条消息里的 key 才抹得掉
-  record(msg); // 收到的每条消息（请求、通知、应答）都进记录文件
+  collectSecrets(msg); // must be collected before writing the record, so keys in this very message get redacted
+  record(msg); // every received message (request, notification, answer) goes into the record file
   if (msg.id !== undefined && msg.method === undefined) {
     onAnswerMessage(msg);
     return;
@@ -976,13 +994,13 @@ rl.on('line', (line) => {
 });
 rl.on('close', () => {
   if (script.ignoreEof) {
-    log('ignoreEof：收到 stdin EOF 不退出');
-    return; // 常驻句柄在下面挂着，进程等 SIGKILL
+    log('ignoreEof: stdin EOF received, not exiting');
+    return; // the keep-alive handle below is attached; the process waits for SIGKILL
   }
   process.exit(0);
 });
-// T0.3c 第 8 条：只在 ignoreEof 时挂常驻句柄——EOF 后不退出、等 SIGKILL 用；
-// 正常路径 EOF 直接 exit(0)，不该被定时器拖住
+// T0.3c item 8: attach the keep-alive handle only when ignoreEof is set — used for not exiting after EOF and waiting for SIGKILL;
+// the normal path exits directly on EOF and must not be held back by a timer
 if (script.ignoreEof) {
   setInterval(() => {}, 60_000);
 }

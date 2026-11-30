@@ -1,5 +1,7 @@
-// lib/credentials.mjs 的行为测试（T6-C）：凭据值的加解密、密钥派生、coding plan 四个键的读取规则。
-// 全部用临时目录与测试自造的密钥（ZCODE_CREDENTIAL_SECRET 固定测试值），不碰真实 ~/.zcode（RULES §9）。
+// Behavior tests for lib/credentials.mjs (T6-C): encryption/decryption of credential values, key
+// derivation, and the read rules for the four coding plan keys.
+// Everything uses temp dirs and test-made keys (ZCODE_CREDENTIAL_SECRET pinned to a test value);
+// the real ~/.zcode is never touched (RULES §9).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createCipheriv, createHash, randomBytes } from 'node:crypto';
@@ -21,11 +23,11 @@ test.after(async () => {
   for (const dir of dirs) await rm(dir, { recursive: true, force: true });
 });
 
-// 测试固定密钥：派生不依赖运行机器（任务单：测试里的 ZCODE_CREDENTIAL_SECRET 固定成测试值）
+// Test-fixed key: derivation does not depend on the running machine (task sheet: the tests' ZCODE_CREDENTIAL_SECRET is pinned to a test value)
 const SECRET = 'zcode-executor-test-credential-secret';
 const KEY = deriveCredentialKey({ env: { ZCODE_CREDENTIAL_SECRET: SECRET } });
 
-/** 用自造密钥加密成 enc:v1:<iv>.<tag>.<密文> 的形状（与 App 写盘的格式一致，三段 base64url）。 */
+/** Encrypt with a self-made key into the enc:v1:<iv>.<tag>.<ciphertext> shape (matching the App's on-disk format, three base64url parts). */
 function encrypt(plain, key = KEY) {
   const iv = randomBytes(12);
   const cipher = createCipheriv('aes-256-gcm', key, iv);
@@ -38,7 +40,7 @@ const ACCOUNT_ID = '10086';
 const individualKey = () => `account-key-individual-${randomBytes(4).toString('hex')}`;
 const teamKey = () => `account-key-team-${randomBytes(4).toString('hex')}`;
 
-/** enc:v2 夹具的加密端：照 App 3.18 的形状 enc:v2:<源>:<sha256(key)前24位hex>:<iv>.<tag>.<密文>。 */
+/** The encryption side of the enc:v2 fixture: the App 3.18 shape enc:v2:<source>:<first-24-hex-of-sha256(key)>:<iv>.<tag>.<ciphertext>. */
 function encryptV2(plain, { source, key }) {
   const iv = randomBytes(12);
   const cipher = createCipheriv('aes-256-gcm', key, iv);
@@ -48,7 +50,7 @@ function encryptV2(plain, { source, key }) {
   return `enc:v2:${source}:${fp}:${b64u(iv)}.${b64u(cipher.getAuthTag())}.${b64u(data)}`;
 }
 
-/** 写一份 credentials.json 夹具；entries 的值是明文，needEnc 的键会被加密。 */
+/** Write a credentials.json fixture; the values of entries are plaintext and the keys in needEnc get encrypted. */
 async function writeCredentials(entries, { encryptKeys = Object.keys(entries) } = {}) {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'zcode-cred-test-'));
   dirs.push(dir);
@@ -61,7 +63,7 @@ async function writeCredentials(entries, { encryptKeys = Object.keys(entries) } 
   return file;
 }
 
-/** 四个键齐全的标准夹具（family/accountId 可换），多余键用来验「只读四个键」。 */
+/** The standard fixture with all four keys (family/accountId swappable); extra keys verify "only the four keys are read". */
 function fullEntries({ family = 'bigmodel', accountId = ACCOUNT_ID } = {}) {
   const encoded = encodeURIComponent(accountId);
   return {
@@ -69,7 +71,7 @@ function fullEntries({ family = 'bigmodel', accountId = ACCOUNT_ID } = {}) {
     [`oauth:${family}:user_info`]: JSON.stringify({ id: accountId, username: 'u', displayName: 'd', rawProfile: {} }),
     [`account-provider:coding-plan:account:${family}-individual-coding-plan:account:${encoded}:api-key`]: individualKey(),
     [`account-provider:coding-plan:account:${family}-team-coding-plan:account:${encoded}:api-key`]: teamKey(),
-    // 别的键带坏密文也不该被碰到：实现若解了全表，这里就会炸
+    // other keys carrying bad ciphertext must not be touched either: an implementation that decrypts the whole table would blow up here
     [`oauth:${family}:access_token`]: 'enc:v1:garbage',
     'zcodejwttoken': 'enc:v1:garbage',
   };
@@ -77,19 +79,19 @@ function fullEntries({ family = 'bigmodel', accountId = ACCOUNT_ID } = {}) {
 
 // ---------- decryptCredentialValue ----------
 
-test('credentials：加密→解密 roundtrip（enc:v1: 三段 base64url，AES-256-GCM）', () => {
+test('credentials: encrypt→decrypt roundtrip (enc:v1: three base64url parts, AES-256-GCM)', () => {
   const plain = 'sk-account-roundtrip-1234567890';
   assert.equal(decryptCredentialValue(encrypt(plain), KEY), plain);
 });
 
-test('credentials：不带 enc:v1: 前缀的值按明文原样返回', () => {
+test('credentials: a value without the enc:v1: prefix is returned verbatim as plaintext', () => {
   assert.equal(decryptCredentialValue('plain-value', KEY), 'plain-value');
   assert.equal(decryptCredentialValue('', KEY), '');
 });
 
-test('credentials：密钥不匹配 → 抛 Error，message 不含密文也不含明文', () => {
+test('credentials: key mismatch → throws Error, and the message contains neither ciphertext nor plaintext', () => {
   const plain = 'sk-mismatch-secret-value';
-  const sealed = encrypt(plain, deriveCredentialKey({ env: { ZCODE_CREDENTIAL_SECRET: '另一个密钥' } }));
+  const sealed = encrypt(plain, deriveCredentialKey({ env: { ZCODE_CREDENTIAL_SECRET: 'another-secret' } }));
   assert.throws(() => decryptCredentialValue(sealed, KEY), (err) => {
     assert.ok(err instanceof Error);
     assert.equal(err.message.includes(sealed), false);
@@ -98,15 +100,15 @@ test('credentials：密钥不匹配 → 抛 Error，message 不含密文也不�
   });
 });
 
-test('credentials：格式不对（段数、iv/tag 长度）→ 抛 Error，message 不含密文', () => {
+test('credentials: malformed format (segment count, iv/tag length) → throws Error, and the message contains no ciphertext', () => {
   const sealed = encrypt('some-plaintext-value');
   const [, body] = sealed.split('enc:v1:');
   const [iv, tag, data] = body.split('.');
   const bad = {
-    '段数不对': `enc:v1:${iv}.${tag}`,
-    'iv 太短': `enc:v1:${iv.slice(0, 8)}.${tag}.${data}`,
-    'tag 太短': `enc:v1:${iv}.${tag.slice(0, 12)}.${data}`,
-    '不是 base64url': 'enc:v1:!!!.!!!.!!!',
+    'wrong segment count': `enc:v1:${iv}.${tag}`,
+    'iv too short': `enc:v1:${iv.slice(0, 8)}.${tag}.${data}`,
+    'tag too short': `enc:v1:${iv}.${tag.slice(0, 12)}.${data}`,
+    'not base64url': 'enc:v1:!!!.!!!.!!!',
   };
   for (const [name, value] of Object.entries(bad)) {
     assert.throws(() => decryptCredentialValue(value, KEY), (err) => {
@@ -117,24 +119,24 @@ test('credentials：格式不对（段数、iv/tag 长度）→ 抛 Error，mess
   }
 });
 
-test('credentials：env 未 trim 的密钥也能解 enc:v1（App 3.18 的候选表第一把是 env 原样）', () => {
-  // App 3.18 起对 enc:v1 按 [env 原样、env trim、平台派生] 依序试；之前只认 trim 后一把
+test('credentials: enc:v1 decrypts even with an untrimmed env key (the App 3.18 candidate list tries the raw env first)', () => {
+  // Since App 3.18 enc:v1 tries [raw env, trimmed env, platform-derived] in order; before, only the trimmed key was accepted
   const untrimmedKey = createHash('sha256').update('  secret-with-spaces  ', 'utf8').digest();
   const sealed = encrypt('plain-for-untrimmed', untrimmedKey);
   assert.equal(decryptCredentialValue(sealed, deriveCredentialKey({ env: { ZCODE_CREDENTIAL_SECRET: '  secret-with-spaces  ' } })), 'plain-for-untrimmed');
 });
 
-test('credentials：其它 enc:<版本> 前缀不当明文 → 抛「不认得」（issue #6 误报的根因）', () => {
+test('credentials: other enc:<version> prefixes are not treated as plaintext → throws "Unrecognized" (the root cause of the issue #6 false positive)', () => {
   for (const v of ['enc:v3:whatever', 'enc:garbage', 'enc:v2malformed']) {
     assert.throws(() => decryptCredentialValue(v, KEY), /Unrecognized/);
   }
-  // v2 结构对但调用方没给凭据上下文：也明确报错，不再静默当明文
+  // a structurally valid v2 without credentials context from the caller: also an explicit error, no longer silently treated as plaintext
   assert.throws(() => decryptCredentialValue('enc:v2:os:0123456789abcdef01234567:AAAA.BBBB.CCCC', KEY), /credentials file context/);
 });
 
-// ---------- enc:v2（App 3.18 起；issue #6） ----------
+// ---------- enc:v2 (since App 3.18; issue #6) ----------
 
-test('credentials：enc:v2:os roundtrip —— os 源密钥是指纹匹配的 32 字节随机数', () => {
+test('credentials: enc:v2:os roundtrip — the os source key is a fingerprint-matched 32-byte random value', () => {
   const osKey = randomBytes(32);
   const plain = 'sk-os-source-value-12345';
   const sealed = encryptV2(plain, { source: 'os', key: osKey });
@@ -142,7 +144,7 @@ test('credentials：enc:v2:os roundtrip —— os 源密钥是指纹匹配的 32
   assert.equal(decryptCredentialValue(sealed, ctx), plain);
 });
 
-test('credentials：enc:v2:env roundtrip —— env 源密钥 = sha256(managed secret)', () => {
+test('credentials: enc:v2:env roundtrip — the env source key = sha256(managed secret)', () => {
   const secret = 'managed-secret-for-env-source-12345678';
   const plain = 'sk-env-source-value';
   const sealed = encryptV2(plain, { source: 'env', key: createHash('sha256').update(secret, 'utf8').digest() });
@@ -150,7 +152,7 @@ test('credentials：enc:v2:env roundtrip —— env 源密钥 = sha256(managed s
   assert.equal(decryptCredentialValue(sealed, ctx), plain);
 });
 
-test('credentials：enc:v2 密钥指纹对不上 → 存储不可用（照 App 归 unavailable，不换源）', () => {
+test('credentials: enc:v2 key fingerprint mismatch → storage unavailable (classified unavailable like the App, no source switch)', () => {
   const sealed = encryptV2('x', { source: 'os', key: randomBytes(32) });
   const ctx = { credentialsFile: '/nonexistent/credentials.json', osSecret: randomBytes(32).toString('base64url'), env: {} };
   assert.throws(
@@ -159,25 +161,25 @@ test('credentials：enc:v2 密钥指纹对不上 → 存储不可用（照 App �
   );
 });
 
-test('credentials：enc:v2 结构不对 / 源不认得 → 格式错误', () => {
+test('credentials: bad enc:v2 structure / unknown source → malformed', () => {
   const ctx = { credentialsFile: '/nonexistent/credentials.json', osSecret: randomBytes(32).toString('base64url'), env: {} };
   for (const v of [
-    'enc:v2:os:nothex0123456789abcdef:AAAA.BBBB.CCCC', // 指纹非 hex
-    'enc:v2:bogus:0123456789abcdef01234567:AAAA.BBBB.CCCC', // 源不认得
-    'enc:v2:os:0123456789abcdef01234567', // 缺段
-    'enc:v2::0123456789abcdef01234567:AAAA.BBBB.CCCC', // 空源
+    'enc:v2:os:nothex0123456789abcdef:AAAA.BBBB.CCCC', // fingerprint is not hex
+    'enc:v2:bogus:0123456789abcdef01234567:AAAA.BBBB.CCCC', // unknown source
+    'enc:v2:os:0123456789abcdef01234567', // missing segments
+    'enc:v2::0123456789abcdef01234567:AAAA.BBBB.CCCC', // empty source
   ]) {
     assert.throws(() => decryptCredentialValue(v, ctx), /Malformed/);
   }
 });
 
-test('credentials：enc:v2:os 的密钥形状不对 → 存储不可用（unavailable）', () => {
+test('credentials: a wrong-shape enc:v2:os key → storage unavailable', () => {
   const sealed = encryptV2('x', { source: 'os', key: randomBytes(32) });
   const ctx = { credentialsFile: '/nonexistent/credentials.json', osSecret: 'too-short', env: {} };
   assert.throws(() => decryptCredentialValue(sealed, ctx), /shape/);
 });
 
-test('credentials：enc:v2:env 的 managed secret 找不到 → 存储不可用（unavailable）', async () => {
+test('credentials: a missing enc:v2:env managed secret → storage unavailable', async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'zcode-cred-test-'));
   dirs.push(dir);
   const file = path.join(dir, 'credentials.json');
@@ -188,7 +190,7 @@ test('credentials：enc:v2:env 的 managed secret 找不到 → 存储不可用�
   assert.match(out.error, /managed secret/i);
 });
 
-test('credentials：credential-source 钉了非 os 的值 → 整份凭据按不可用处理（照 App 口径）', async () => {
+test('credentials: credential-source pinned to a non-os value → the whole credential set is treated as unavailable (matching the App)', async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'zcode-cred-test-'));
   dirs.push(dir);
   const file = path.join(dir, 'credentials.json');
@@ -199,7 +201,7 @@ test('credentials：credential-source 钉了非 os 的值 → 整份凭据按不
   assert.match(out.error, /credential-source/);
 });
 
-test('credentials：enc:v2:os 整链路 —— credentials.json + 注入钥匙串密钥能读出 family', async () => {
+test('credentials: the enc:v2:os chain end to end — credentials.json plus an injected keychain secret reads out the family', async () => {
   const osKey = randomBytes(32);
   const entries = fullEntries({ family: 'zai' });
   const dir = await mkdtemp(path.join(os.tmpdir(), 'zcode-cred-test-'));
@@ -214,11 +216,11 @@ test('credentials：enc:v2:os 整链路 —— credentials.json + 注入钥匙�
   assert.ok(res.plans.individual);
 });
 
-test('credentials：enc:v1 候选表第一把是凭据旁的 credential-secret（App legacySecret）', async () => {
+test('credentials: the first enc:v1 candidate key is the credential-secret next to the credentials (the App legacySecret)', async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'zcode-cred-test-'));
   dirs.push(dir);
-  // App 在钥匙串不可用时会把受管密钥落到凭据旁的 credential-secret（600、32–4096 字节），
-  // 此时它也是 enc:v1 的第一把候选密钥
+  // when the keychain is unavailable the App drops the managed secret into a credential-secret next to
+  // the credentials (600, 32–4096 bytes); it is then also the first candidate key for enc:v1
   const secret = 'sidecar-managed-secret-0123456789';
   await writeFile(path.join(dir, 'credential-secret'), secret, { mode: 0o600 });
   const key = createHash('sha256').update(secret, 'utf8').digest();
@@ -231,13 +233,13 @@ test('credentials：enc:v1 候选表第一把是凭据旁的 credential-secret�
   assert.ok(res.plans.individual);
 });
 
-test('credentials：ZCODE_CREDENTIAL_SECRET_FILE 指的文件不查权限位（照 App），mode 640 也能当 v1 候选', async () => {
+test('credentials: the file ZCODE_CREDENTIAL_SECRET_FILE points at is not checked for permission bits (matching the App); mode 640 still works as a v1 candidate', async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'zcode-cred-test-'));
   dirs.push(dir);
   const secret = 'file-env-managed-secret-0123456789';
   const secretFile = path.join(dir, 'my-secret');
   await writeFile(secretFile, secret, { mode: 0o640 });
-  chmodSync(secretFile, 0o640); // 防 umask，确保真的是 640
+  chmodSync(secretFile, 0o640); // guard against umask, to be sure it is really 640
   const key = createHash('sha256').update(secret, 'utf8').digest();
   const file = path.join(dir, 'credentials.json');
   const out = {};
@@ -248,10 +250,11 @@ test('credentials：ZCODE_CREDENTIAL_SECRET_FILE 指的文件不查权限位（�
   assert.ok(res.plans.team);
 });
 
-test('credentials：纯 v2:os 凭据不受旁边不合规 credential-secret 影响（v1 候选懒算）', async () => {
+test('credentials: purely v2:os credentials are unaffected by a non-compliant credential-secret next to them (the v1 candidate is computed lazily)', async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'zcode-cred-test-'));
   dirs.push(dir);
-  // 长度不够且权限位不对的旁路文件：只有真解到 enc:v1 才会去解析它，纯 v2:os 不该被拖垮
+  // a sidecar file that is too short and has wrong permission bits: it is only parsed when an enc:v1
+  // value is really decrypted; pure v2:os must not be dragged down by it
   await writeFile(path.join(dir, 'credential-secret'), 'short', { mode: 0o644 });
   const osKey = randomBytes(32);
   const file = path.join(dir, 'credentials.json');
@@ -264,13 +267,14 @@ test('credentials：纯 v2:os 凭据不受旁边不合规 credential-secret 影�
 
 // ---------- deriveCredentialKey / defaultCredentialsPath ----------
 
-test('credentials：ZCODE_CREDENTIAL_SECRET 优先于平台派生（env 原样取 sha256，32 字节）', () => {
-  // App 3.18 起候选表第一把是 env 原样（不 trim）：deriveCredentialKey 返回的就是它
+test('credentials: ZCODE_CREDENTIAL_SECRET wins over platform derivation (sha256 of the raw env, 32 bytes)', () => {
+  // since App 3.18 the first candidate is the raw (untrimmed) env: that is exactly what deriveCredentialKey returns
   const key = deriveCredentialKey({ env: { ZCODE_CREDENTIAL_SECRET: `  ${SECRET}  ` } });
   assert.ok(Buffer.isBuffer(key));
   assert.equal(key.length, 32);
   assert.deepEqual(key, createHash('sha256').update(`  ${SECRET}  `, 'utf8').digest());
-  // 空白串在 App 口径里也是真值：第一把候选是 sha256('   ')，平台派生仍进候选表兜底
+  // a whitespace-only string is also truthy by the App's rules: the first candidate is sha256('   '),
+  // with platform derivation still in the candidate list as the fallback
   const blank = deriveCredentialKey({
     env: { ZCODE_CREDENTIAL_SECRET: '   ' },
     platform: 'darwin',
@@ -280,13 +284,13 @@ test('credentials：ZCODE_CREDENTIAL_SECRET 优先于平台派生（env 原样�
   assert.deepEqual(blank, createHash('sha256').update('   ', 'utf8').digest());
 });
 
-test('credentials：无环境变量时按 zcode-credential-fallback:<platform>:<homedir>:<username> 派生', () => {
+test('credentials: without the env variable, derive from zcode-credential-fallback:<platform>:<homedir>:<username>', () => {
   const key = deriveCredentialKey({ env: {}, platform: 'linux', homedir: '/home/t', username: 't' });
   const expected = createHash('sha256').update('zcode-credential-fallback:linux:/home/t:t', 'utf8').digest();
   assert.deepEqual(key, expected);
 });
 
-test('credentials：defaultCredentialsPath 落在 ZCODE_DATA_BASE_DIR 或 home 下的 .zcode/v2', () => {
+test('credentials: defaultCredentialsPath lands in .zcode/v2 under ZCODE_DATA_BASE_DIR or home', () => {
   assert.equal(
     defaultCredentialsPath({ ZCODE_DATA_BASE_DIR: '/tmp/fixture-data' }),
     path.join('/tmp/fixture-data', '.zcode', 'v2', 'credentials.json'),
@@ -294,12 +298,13 @@ test('credentials：defaultCredentialsPath 落在 ZCODE_DATA_BASE_DIR 或 home �
   const noBase = defaultCredentialsPath({ ZCODE_DATA_BASE_DIR: '' });
   assert.ok(noBase.startsWith(os.homedir()));
   assert.equal(path.relative(os.homedir(), noBase), path.join('.zcode', 'v2', 'credentials.json'));
-  // 注入 env 只给 HOME=B（不设 ZCODE_DATA_BASE_DIR）：凭据路径按 B 解，与 runtime 模型缓存同一数据根（review r3）
+  // inject only HOME=B into the env (no ZCODE_DATA_BASE_DIR): the credentials path resolves under B,
+  // the same data root as the runtime model cache (review r3)
   assert.equal(
     defaultCredentialsPath({ HOME: '/tmp/fixture-homeB' }),
     path.join('/tmp/fixture-homeB', '.zcode', 'v2', 'credentials.json'),
   );
-  // ZCODE_DATA_BASE_DIR 仍赢过 HOME
+  // ZCODE_DATA_BASE_DIR still beats HOME
   assert.equal(
     defaultCredentialsPath({ ZCODE_DATA_BASE_DIR: '/tmp/fixture-data', HOME: '/tmp/fixture-homeB' }),
     path.join('/tmp/fixture-data', '.zcode', 'v2', 'credentials.json'),
@@ -308,12 +313,12 @@ test('credentials：defaultCredentialsPath 落在 ZCODE_DATA_BASE_DIR 或 home �
 
 // ---------- readCodingPlanKeys ----------
 
-test('credentials：文件不存在返回 null', async () => {
+test('credentials: a missing file returns null', async () => {
   const file = path.join(os.tmpdir(), `zcode-cred-none-${Date.now()}.json`);
   assert.equal(readCodingPlanKeys({ credentialsPath: file, env: { ZCODE_CREDENTIAL_SECRET: SECRET } }), null);
 });
 
-test('credentials：坏 JSON 返回 {error}（中文原因），不抛', async () => {
+test('credentials: bad JSON returns {error} without throwing', async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'zcode-cred-test-'));
   dirs.push(dir);
   const file = path.join(dir, 'credentials.json');
@@ -323,20 +328,20 @@ test('credentials：坏 JSON 返回 {error}（中文原因），不抛', async (
   assert.equal('family' in out, false);
 });
 
-test('credentials：解不开（密钥不对）返回 {error}，error 里没有密文', async () => {
+test('credentials: undecryptable (wrong key) returns {error}, with no ciphertext in the error', async () => {
   const file = await writeCredentials(fullEntries(), {
-    encryptKeys: ['oauth:active_provider'], // 只加密 active_provider，用默认 KEY
+    encryptKeys: ['oauth:active_provider'], // only active_provider is encrypted, using the default KEY
   });
-  // 上面加密用的就是 KEY，换一把钥匙去读：active_provider 应解不开
+  // the encryption above used KEY itself; read with a different key: active_provider should fail to decrypt
   const out = readCodingPlanKeys({
     credentialsPath: file,
     env: { ZCODE_CREDENTIAL_SECRET: 'wrong-secret-entirely' },
   });
-  assert.ok(out?.error, '应返回 error');
+  assert.ok(out?.error, 'an error should be returned');
   assert.match(out.error, /decryption/);
 });
 
-test('credentials：缺 oauth:active_provider 返回 {error}', async () => {
+test('credentials: missing oauth:active_provider returns {error}', async () => {
   const entries = fullEntries();
   delete entries['oauth:active_provider'];
   const file = await writeCredentials(entries);
@@ -345,7 +350,7 @@ test('credentials：缺 oauth:active_provider 返回 {error}', async () => {
   assert.match(out.error, /active_provider/);
 });
 
-test('credentials：user_info 缺 id 返回 {error}', async () => {
+test('credentials: user_info without id returns {error}', async () => {
   const entries = fullEntries();
   entries['oauth:bigmodel:user_info'] = JSON.stringify({ username: 'no-id-here' });
   const file = await writeCredentials(entries);
@@ -354,7 +359,7 @@ test('credentials：user_info 缺 id 返回 {error}', async () => {
   assert.match(out.error, /id/);
 });
 
-test('credentials：zai user_info 是 rawProfile（id 在 user_id）→ 兜底取 user_id 拼 key（issue #6，App 3.17.2）', async () => {
+test('credentials: the zai user_info is a rawProfile (the id lives in user_id) → fall back to user_id to assemble the key (issue #6, App 3.17.2)', async () => {
   const accountId = 'zai-user-77';
   const entries = fullEntries({ family: 'zai', accountId });
   entries['oauth:zai:user_info'] = JSON.stringify({ user_id: accountId, name: 'someone', email: 'a@b.c', avatar: 'https://x/y.png' });
@@ -365,7 +370,7 @@ test('credentials：zai user_info 是 rawProfile（id 在 user_id）→ 兜底�
   assert.ok(out.plans.individual);
 });
 
-test('credentials：zai user_info 里 id 与 user_id 都缺 → 仍报没有账号 id', async () => {
+test('credentials: the zai user_info missing both id and user_id → still reports no account id', async () => {
   const entries = fullEntries({ family: 'zai' });
   entries['oauth:zai:user_info'] = JSON.stringify({ name: 'no-id-at-all' });
   const file = await writeCredentials(entries);
@@ -374,7 +379,7 @@ test('credentials：zai user_info 里 id 与 user_id 都缺 → 仍报没有账�
   assert.match(out.error, /account id/);
 });
 
-test('credentials：bigmodel user_info 缺 id 时不看 user_id（兜底只给 zai）', async () => {
+test('credentials: when the bigmodel user_info lacks id, user_id is not consulted (the fallback is zai-only)', async () => {
   const entries = fullEntries();
   entries['oauth:bigmodel:user_info'] = JSON.stringify({ user_id: 'should-not-count' });
   const file = await writeCredentials(entries);
@@ -383,7 +388,7 @@ test('credentials：bigmodel user_info 缺 id 时不看 user_id（兜底只给 z
   assert.match(out.error, /account id/);
 });
 
-test('credentials：四个键齐全 → family/accountId/plans 两把 key 都在，别的键不碰', async () => {
+test('credentials: all four keys present → family/accountId and both plan keys are there, other keys untouched', async () => {
   const entries = fullEntries();
   const file = await writeCredentials(entries);
   const out = readCodingPlanKeys({ credentialsPath: file, env: { ZCODE_CREDENTIAL_SECRET: SECRET } });
@@ -394,7 +399,7 @@ test('credentials：四个键齐全 → family/accountId/plans 两把 key 都在
   assert.equal(out.plans.team, entries['account-provider:coding-plan:account:bigmodel-team-coding-plan:account:10086:api-key']);
 });
 
-test('credentials：只有个人版 key → team 缺省（plans 里没有 team）', async () => {
+test('credentials: only the individual key → no team (plans has no team)', async () => {
   const entries = fullEntries();
   delete entries['account-provider:coding-plan:account:bigmodel-team-coding-plan:account:10086:api-key'];
   const file = await writeCredentials(entries);
@@ -404,7 +409,7 @@ test('credentials：只有个人版 key → team 缺省（plans 里没有 team�
   assert.ok(out.plans.individual);
 });
 
-test('credentials：两把 key 都没有 → plans 是空对象但 family/accountId 还在', async () => {
+test('credentials: neither key present → plans is an empty object but family/accountId remain', async () => {
   const entries = {
     'oauth:active_provider': 'zai',
     'oauth:zai:user_info': JSON.stringify({ id: '42' }),
@@ -414,9 +419,9 @@ test('credentials：两把 key 都没有 → plans 是空对象但 family/accoun
   assert.deepEqual(out, { family: 'zai', accountId: '42', plans: {} });
 });
 
-test('credentials：无前缀的明文值也认（App 未来某天写明文）', async () => {
+test('credentials: unprefixed plaintext values are accepted too (the App might write plaintext someday)', async () => {
   const entries = fullEntries({ family: 'bigmodel' });
-  // 全部按明文写
+  // write everything as plaintext
   const file = await writeCredentials(entries, { encryptKeys: [] });
   const out = readCodingPlanKeys({ credentialsPath: file, env: {} });
   assert.equal(out.family, 'bigmodel');
@@ -424,21 +429,22 @@ test('credentials：无前缀的明文值也认（App 未来某天写明文）',
   assert.ok(out.plans.team);
 });
 
-// ---------- T6-C-fix 第 4、5 条 ----------
+// ---------- T6-C-fix items 4 and 5 ----------
 
-test('credentials：active_provider 解出别的值 → error 不带解出来的值（T6-C-fix 第 4 条）', async () => {
+test('credentials: active_provider decrypts to some other value → the error does not carry the decrypted value (T6-C-fix item 4)', async () => {
   const odd = 'weird-family-not-zai-nor-bigmodel';
   const file = await writeCredentials({ 'oauth:active_provider': odd });
   const out = readCodingPlanKeys({ credentialsPath: file, env: { ZCODE_CREDENTIAL_SECRET: SECRET } });
   assert.ok(out?.error);
   assert.match(out.error, /not zai or bigmodel/);
-  assert.equal(out.error.includes(odd), false); // 解出来的值一律不进面向人的文案
+  assert.equal(out.error.includes(odd), false); // a decrypted value never goes into human-facing messages
 });
 
-test('credentials：api-key 解出来不是字符串（如明文数字）→ 当那一档没有 key（T6-C-fix 第 5 条）', async () => {
+test('credentials: an api-key that decrypts to a non-string (e.g. a plaintext number) → that plan is treated as keyless (T6-C-fix item 5)', async () => {
   const entries = fullEntries();
-  // 个人版存成了明文数字：照旧解密（无前缀原样返回），但非字符串当没有——
-  // 否则它进 secrets 抹除名单会让按值替换静默失效
+  // the individual key was stored as a plaintext number: it still decrypts (no prefix → returned as-is),
+  // but a non-string counts as missing — otherwise putting it on the secrets redaction list would
+  // silently break value-based replacement
   const numericKey = 'account-provider:coding-plan:account:bigmodel-individual-coding-plan:account:10086:api-key';
   entries[numericKey] = 42;
   const file = await writeCredentials(entries, { encryptKeys: Object.keys(entries).filter((k) => k !== numericKey) });
@@ -446,14 +452,14 @@ test('credentials：api-key 解出来不是字符串（如明文数字）→ 当
   assert.equal(out.error, undefined);
   assert.equal(out.family, 'bigmodel');
   assert.equal('individual' in out.plans, false);
-  assert.ok(out.plans.team); // 字符串那把照常
+  assert.ok(out.plans.team); // the string key works as usual
 });
 
-// ---------- readOffPeakAuth（闲时投递，decisions D20：只多解 zcodejwttoken） ----------
+// ---------- readOffPeakAuth (off-peak dispatch, decisions D20: only one extra key, zcodejwttoken) ----------
 
 const TEST_JWT = 'eyJhbGciOiJIUzI1NiJ9.eyJ1c2VyX2lkIjoxfQ.test-jwt-signature';
 
-/** 闲时夹具：四个键加一把 JWT；个人版 / 团队版 key 可去掉。 */
+/** Off-peak fixture: the four keys plus a JWT; the individual / team key can be removed. */
 function offPeakEntries({ family = 'bigmodel', individual = true, team = true } = {}) {
   const entries = fullEntries({ family });
   entries.zcodejwttoken = TEST_JWT;
@@ -462,7 +468,7 @@ function offPeakEntries({ family = 'bigmodel', individual = true, team = true } 
   return entries;
 }
 
-test('闲时凭据：JWT 与个人版 key 都在 → 返回 family、jwt、planKey（个人版）', async () => {
+test('off-peak credentials: both the JWT and the individual key present → returns family, jwt, planKey (individual)', async () => {
   const entries = offPeakEntries({ family: 'zai' });
   const file = await writeCredentials(entries);
   const out = readOffPeakAuth({ credentialsPath: file, env: { ZCODE_CREDENTIAL_SECRET: SECRET } });
@@ -473,9 +479,9 @@ test('闲时凭据：JWT 与个人版 key 都在 → 返回 family、jwt、planK
   });
 });
 
-test('闲时凭据：别的键是解不开的坏值也不影响——只比 D19 多读 zcodejwttoken 一个键', async () => {
+test('off-peak credentials: other keys being undecryptable garbage does not matter — exactly one more key than D19, zcodejwttoken', async () => {
   const entries = offPeakEntries();
-  entries['oauth:bigmodel:access_token'] = 'enc:v1:garbage'; // 不加密写进去，谁去解谁就炸
+  entries['oauth:bigmodel:access_token'] = 'enc:v1:garbage'; // written unencrypted: whoever tries to decrypt it blows up
   const file = await writeCredentials(entries, {
     encryptKeys: Object.keys(entries).filter((k) => k !== 'oauth:bigmodel:access_token'),
   });
@@ -484,14 +490,14 @@ test('闲时凭据：别的键是解不开的坏值也不影响——只比 D19 
   assert.equal(out.jwt, TEST_JWT);
 });
 
-test('闲时凭据：凭据文件不存在 → not-applicable，说没用账号登录', () => {
+test('off-peak credentials: no credentials file → not-applicable, saying no account is logged in', () => {
   const file = path.join(os.tmpdir(), `zcode-cred-none-${Date.now()}.json`);
   const out = readOffPeakAuth({ credentialsPath: file, env: { ZCODE_CREDENTIAL_SECRET: SECRET } });
   assert.equal(out.kind, 'not-applicable');
   assert.match(out.error, /logged in/);
 });
 
-test('闲时凭据：没有 zcodejwttoken → not-applicable，说没用账号登录', async () => {
+test('off-peak credentials: no zcodejwttoken → not-applicable, saying no account is logged in', async () => {
   const entries = offPeakEntries();
   delete entries.zcodejwttoken;
   const file = await writeCredentials(entries);
@@ -500,7 +506,7 @@ test('闲时凭据：没有 zcodejwttoken → not-applicable，说没用账号�
   assert.match(out.error, /logged in/);
 });
 
-test('闲时凭据：没有账号信息（active_provider）→ not-applicable', async () => {
+test('off-peak credentials: no account info (active_provider) → not-applicable', async () => {
   const entries = offPeakEntries();
   delete entries['oauth:active_provider'];
   const file = await writeCredentials(entries);
@@ -509,23 +515,23 @@ test('闲时凭据：没有账号信息（active_provider）→ not-applicable',
   assert.match(out.error, /logged in/);
 });
 
-test('闲时凭据：只有团队版 key → not-applicable「团队版暂不支持闲时投递」', async () => {
+test('off-peak credentials: only a team key → not-applicable, "team plans do not support off-peak dispatch yet"', async () => {
   const file = await writeCredentials(offPeakEntries({ individual: false }));
   const out = readOffPeakAuth({ credentialsPath: file, env: { ZCODE_CREDENTIAL_SECRET: SECRET } });
   assert.equal(out.kind, 'not-applicable');
   assert.match(out.error, /team plans/);
 });
 
-test('闲时凭据：两把 key 都没有 → not-applicable', async () => {
+test('off-peak credentials: neither key present → not-applicable', async () => {
   const file = await writeCredentials(offPeakEntries({ individual: false, team: false }));
   const out = readOffPeakAuth({ credentialsPath: file, env: { ZCODE_CREDENTIAL_SECRET: SECRET } });
   assert.equal(out.kind, 'not-applicable');
   assert.ok(out.error);
 });
 
-test('闲时凭据：JWT 解不开 → changed，error 里没有密文', async () => {
+test('off-peak credentials: the JWT does not decrypt → changed, with no ciphertext in the error', async () => {
   const entries = offPeakEntries();
-  const sealed = encrypt(TEST_JWT, deriveCredentialKey({ env: { ZCODE_CREDENTIAL_SECRET: '另一个密钥' } }));
+  const sealed = encrypt(TEST_JWT, deriveCredentialKey({ env: { ZCODE_CREDENTIAL_SECRET: 'another-secret' } }));
   entries.zcodejwttoken = sealed;
   const file = await writeCredentials(entries, { encryptKeys: Object.keys(entries).filter((k) => k !== 'zcodejwttoken') });
   const out = readOffPeakAuth({ credentialsPath: file, env: { ZCODE_CREDENTIAL_SECRET: SECRET } });
@@ -534,7 +540,7 @@ test('闲时凭据：JWT 解不开 → changed，error 里没有密文', async (
   assert.equal(out.error.includes(sealed), false);
 });
 
-test('闲时凭据：凭据文件不是合法 JSON → changed', async () => {
+test('off-peak credentials: the credentials file is not valid JSON → changed', async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'zcode-cred-test-'));
   dirs.push(dir);
   const file = path.join(dir, 'credentials.json');
@@ -543,7 +549,7 @@ test('闲时凭据：凭据文件不是合法 JSON → changed', async () => {
   assert.equal(out.kind, 'changed');
 });
 
-test('闲时凭据：user_info 解出来不是 JSON → changed', async () => {
+test('off-peak credentials: user_info does not decrypt to JSON → changed', async () => {
   const entries = offPeakEntries();
   entries['oauth:bigmodel:user_info'] = 'not-json';
   const file = await writeCredentials(entries);
@@ -551,7 +557,7 @@ test('闲时凭据：user_info 解出来不是 JSON → changed', async () => {
   assert.equal(out.kind, 'changed');
 });
 
-test('闲时凭据：失败时返回值里查不到 JWT 与 key', async () => {
+test('off-peak credentials: on failure the returned value contains neither the JWT nor a key', async () => {
   const entries = offPeakEntries({ individual: false });
   const file = await writeCredentials(entries);
   const out = readOffPeakAuth({ credentialsPath: file, env: { ZCODE_CREDENTIAL_SECRET: SECRET } });
@@ -561,53 +567,53 @@ test('闲时凭据：失败时返回值里查不到 JWT 与 key', async () => {
   assert.equal(JSON.stringify(out).includes(teamValue), false);
 });
 
-// ---------- readStartPlanAuth（start plan 投递，decisions D21：只要 active_provider 与 JWT） ----------
+// ---------- readStartPlanAuth (start plan dispatch, decisions D21: only active_provider and the JWT) ----------
 
-test('start plan 凭据：active_provider 与 JWT 都在 → 返回 family、jwt；user_info 与 coding plan key 缺席也能读', async () => {
+test('start plan credentials: both active_provider and the JWT present → returns family and jwt; user_info and the coding plan keys may be absent', async () => {
   const file = await writeCredentials({ 'oauth:active_provider': 'bigmodel', zcodejwttoken: TEST_JWT });
   const out = readStartPlanAuth({ credentialsPath: file, env: { ZCODE_CREDENTIAL_SECRET: SECRET } });
   assert.deepEqual(out, { family: 'bigmodel', jwt: TEST_JWT });
 });
 
-test('start plan 凭据：zai 族照常读', async () => {
+test('start plan credentials: the zai family reads as usual', async () => {
   const file = await writeCredentials({ 'oauth:active_provider': 'zai', zcodejwttoken: TEST_JWT });
   const out = readStartPlanAuth({ credentialsPath: file, env: { ZCODE_CREDENTIAL_SECRET: SECRET } });
   assert.deepEqual(out, { family: 'zai', jwt: TEST_JWT });
 });
 
-test('start plan 凭据：凭据文件不存在 → not-applicable，说没用账号登录', () => {
+test('start plan credentials: no credentials file → not-applicable, saying no account is logged in', () => {
   const file = path.join(os.tmpdir(), `zcode-cred-none-${Date.now()}.json`);
   const out = readStartPlanAuth({ credentialsPath: file, env: { ZCODE_CREDENTIAL_SECRET: SECRET } });
   assert.equal(out.kind, 'not-applicable');
   assert.match(out.error, /logged in/);
 });
 
-test('start plan 凭据：没有 active_provider → not-applicable', async () => {
+test('start plan credentials: no active_provider → not-applicable', async () => {
   const file = await writeCredentials({ zcodejwttoken: TEST_JWT });
   const out = readStartPlanAuth({ credentialsPath: file, env: { ZCODE_CREDENTIAL_SECRET: SECRET } });
   assert.equal(out.kind, 'not-applicable');
   assert.match(out.error, /oauth:active_provider/);
 });
 
-test('start plan 凭据：active_provider 不是 zai 或 bigmodel → changed，error 不回显值', async () => {
+test('start plan credentials: active_provider is neither zai nor bigmodel → changed, and the error does not echo the value', async () => {
   const file = await writeCredentials({ 'oauth:active_provider': 'other-family', zcodejwttoken: TEST_JWT });
   const out = readStartPlanAuth({ credentialsPath: file, env: { ZCODE_CREDENTIAL_SECRET: SECRET } });
   assert.equal(out.kind, 'changed');
   assert.equal(JSON.stringify(out).includes('other-family'), false);
 });
 
-test('start plan 凭据：没有 zcodejwttoken → not-applicable', async () => {
+test('start plan credentials: no zcodejwttoken → not-applicable', async () => {
   const file = await writeCredentials({ 'oauth:active_provider': 'bigmodel' });
   const out = readStartPlanAuth({ credentialsPath: file, env: { ZCODE_CREDENTIAL_SECRET: SECRET } });
   assert.equal(out.kind, 'not-applicable');
   assert.match(out.error, /zcodejwttoken/);
 });
 
-test('start plan 凭据：JWT 解不开 → changed，error 里没有密文', async () => {
-  const sealed = encrypt(TEST_JWT, deriveCredentialKey({ env: { ZCODE_CREDENTIAL_SECRET: '另一个密钥' } }));
+test('start plan credentials: the JWT does not decrypt → changed, with no ciphertext in the error', async () => {
+  const sealed = encrypt(TEST_JWT, deriveCredentialKey({ env: { ZCODE_CREDENTIAL_SECRET: 'another-secret' } }));
   const file = await writeCredentials(
     { 'oauth:active_provider': 'bigmodel', zcodejwttoken: sealed },
-    { encryptKeys: ['oauth:active_provider'] }, // zcodejwttoken 原样写入，别再包一层加密
+    { encryptKeys: ['oauth:active_provider'] }, // zcodejwttoken is written verbatim; do not wrap it in another layer of encryption
   );
   const out = readStartPlanAuth({ credentialsPath: file, env: { ZCODE_CREDENTIAL_SECRET: SECRET } });
   assert.equal(out.kind, 'changed');

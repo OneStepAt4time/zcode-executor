@@ -1,8 +1,8 @@
 MIT License
 
 Copyright (c) 2026 dsh-zcode-executor contributors
-Copyright (c) 2026 zcode-executor contributors — src/client/view.ts 逐字搬自其 hooks/view.mjs、
-skills/zcode-executor/SKILL.md 以其同名 skill 为底稿（上游 Apache-2.0）
+Copyright (c) 2026 zcode-executor contributors — src/client/view.ts is copied verbatim from its
+hooks/view.mjs, and skills/zcode-executor/SKILL.md is based on its skill of the same name (upstream Apache-2.0)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -24,17 +24,17 @@ SOFTWARE.
 
 ---
 
-NOTICE — 上游出处：
+NOTICE — upstream provenance:
 
-* `src/client/view.ts` 自 zcode-executor（Apache-2.0，projects/zcode-executor）的
-  `hooks/view.mjs` 逐字搬入，只加 TypeScript 类型不改逻辑。
-* `skills/zcode-executor/SKILL.md` 以 zcode-executor 的同名 skill 为底稿改写（AskUserQuestion
-  段改为对话内转述、`/zcode` 改为右栏 tab、删 Claude 专属措辞）。
+* `src/client/view.ts` is copied verbatim from zcode-executor's (Apache-2.0, projects/zcode-executor)
+  `hooks/view.mjs`, with TypeScript types added and no logic changes.
+* `skills/zcode-executor/SKILL.md` is rewritten from zcode-executor's skill of the same name (the AskUserQuestion
+  section became an in-conversation restatement, `/zcode` became a right-sidebar tab, and Claude-specific wording was removed).
 
-其余为本仓库原创。
+The rest is original to this repository.
 
 ---
 
-授权说明：`src/client/view.ts` 与 `skills/zcode-executor/SKILL.md` 衍生自 zcode-executor
-（Apache-2.0，github.com/kyomio/zcode-executor），这两件继续按 Apache-2.0 授权，许可证全文见
-该仓库 LICENSE；本文件其余部分为 MIT。
+License note: `src/client/view.ts` and `skills/zcode-executor/SKILL.md` are derived from zcode-executor
+(Apache-2.0, github.com/kyomio/zcode-executor); these two files remain licensed under Apache-2.0, with the full license text in
+that repository's LICENSE; the rest of this file is MIT.

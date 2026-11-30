@@ -1,48 +1,59 @@
-// 本文件负责：测试用的闲时服务器（node:http），复刻 zcode.z.ai `/api/v1/off-peak` 的取号、查排位、结算、查资格。
-// 不负责：闲时模型请求（`/anthropic/v1/messages`，回合由 mock-appserver 模拟）；任何真网络。
-// 和谁打交道：lib/offpeak.mjs 的客户端（测试里用 origin 或 ZCODE_EXECUTOR_OFFPEAK_ORIGIN 指过来）。
+// This file provides: an off-peak server for tests (node:http), replicating zcode.z.ai `/api/v1/off-peak`
+// ticket taking, position polling, settle, and eligibility checks.
+// Not provided: off-peak model requests (`/anthropic/v1/messages`, turns are simulated by mock-appserver);
+// any real network.
+// Who talks to it: the lib/offpeak.mjs client (tests point origin or ZCODE_EXECUTOR_OFFPEAK_ORIGIN at it).
 //
-// 状态机照 ZCode App 3.14.1 自带的开发用模拟网关（app.asar host 进程的 mock gateway）写，
-// 响应形状与业务码对照真机（verified.md「闲时任务探针」，2026-09-27）：
-// - 取号后 queued，过 readyDelayMs 变 ready；截止时间照真机随时间走、不看有没有人来查：
-//   ready_deadline = 取号时间 + readyDelayMs + readyTtlMs（真机约 queued_at + 310 秒），到点未开跑 → expired；
-//   active_deadline = 开跑时间 + activeMs（真机 3 小时整），到点 → expired。
-//   settle 后 settled（已过期的号 settle 仍回 200、state 原样 expired，真机）；未知票号在 status 里是 not_found。
-//   同一个 task_id 再取号，旧号作废（expired）。
-// - 结算不存在的号回 200、state settled：照 App mock 网关，真机未验。
-// - 成功包成 {code:0, msg:'success', data, logid}；失败 {code, msg, logid}：缺参数 400/3000，
-//   额度用完 429/3103 带 data.next_take_at（App mock 网关），没资格 3101（HTTP 状态真机没见过，这里用 400）。
-// - 鉴权头 authorization: Bearer <jwt> 与 x-coding-plan-api-key 缺一或不匹配 → 401。
-// 请求记录只存方法、路径、body 和鉴权是否正确的布尔值，不存凭据原值。
+// The state machine follows the dev mock gateway bundled with ZCode App 3.14.1 (the mock gateway of the
+// app.asar host process), with response shapes and business codes cross-checked against the real app
+// (verified.md "off-peak task probe", 2026-09-27):
+// - After taking a ticket the state is queued; past readyDelayMs it becomes ready. Deadlines advance with time
+//   like the real app, regardless of whether anyone polls:
+//   ready_deadline = taken time + readyDelayMs + readyTtlMs (about queued_at + 310 s on the real app); if the
+//   turn has not started by then → expired;
+//   active_deadline = start time + activeMs (exactly 3 hours on the real app); past it → expired.
+//   After settle the state is settled (on the real app, settling an expired ticket still returns 200 with state
+//   unchanged as expired); an unknown ticket id shows up as not_found in status.
+//   Taking a ticket again for the same task_id voids the old one (expired).
+// - Settling a nonexistent ticket returns 200 with state settled: follows the App mock gateway, unverified on the real app.
+// - Success is wrapped as {code:0, msg:'success', data, logid}; failures as {code, msg, logid}: missing params
+//   400/3000, quota exhausted 429/3103 with data.next_take_at (App mock gateway), not eligible 3101 (the real
+//   HTTP status was never observed; 400 is used here).
+// - Missing or mismatched auth headers authorization: Bearer <jwt> or x-coding-plan-api-key → 401.
+// The request log stores only method, path, body, and the boolean of whether auth was right; never the raw credentials.
 //
-// 失败注入用法（路由名：availability / take / status / settle）：
-//   startMockOffPeak({ failRoute: { settle: { status: 500, times: 3 } } })   // 前 3 次结算回 500，之后正常
-//   startMockOffPeak({ failRoute: { status: { delayMs: 500 } } })            // 查排位先等 500 毫秒再正常答（测超时）
+// Failure injection usage (route names: availability / take / status / settle):
+//   startMockOffPeak({ failRoute: { settle: { status: 500, times: 3 } } })   // first 3 settles return 500, then normal
+//   startMockOffPeak({ failRoute: { status: { delayMs: 500 } } })            // status polls wait 500 ms before answering normally (tests timeouts)
 //   startMockOffPeak({ failRoute: { take: { status: 302, headers: { location: '…' }, body: '' } } })
-//   mock.setFailRoute('take', { status: 429, body: { code: 3103, msg: 'limit' } })  // 运行中换上
-//   mock.setFailRoute('take', null)                                           // 撤掉，恢复正常
-//   { status: { status: 200, body: (req) => ({ code: 0, data: … }) } }          // body 是函数：按请求 body 现算响应
-//   mock.setJwt('新 JWT')   // 之后只认新 JWT，旧的回 401（模拟用户在 App 里重新登录，旧 JWT 作废；
-//                           // 401 = JWT 失效出自 SPEC-offpeak F 的分类，重新登录后旧 JWT 是否立刻作废真机未验证）
+//   mock.setFailRoute('take', { status: 429, body: { code: 3103, msg: 'limit' } })  // swap in while running
+//   mock.setFailRoute('take', null)                                           // remove again, back to normal
+//   { status: { status: 200, body: (req) => ({ code: 0, data: … }) } }          // body as a function: compute the response from the request body
+//   mock.setJwt('new JWT')   // from then on only the new JWT is accepted, the old one gets 401 (simulates the user
+//                           // re-logging-in in the App, voiding the old JWT;
+//                           // 401 = JWT invalid comes from SPEC-offpeak F's classification; whether a re-login voids the old
+//                           // JWT immediately on the real app is unverified)
 import http from 'node:http';
 
 const PREFIX = '/api/v1/off-peak';
 
 /**
- * 起一个模拟闲时服务器。
+ * Starts a mock off-peak server.
  * @param {object} [options]
- * @param {string} [options.jwt] 期望的 JWT（Bearer 后面那段）
- * @param {string} [options.planKey] 期望的 x-coding-plan-api-key
- * @param {boolean} [options.eligible=true] false → 取号回 3101
- * @param {number} [options.quotaExhaustedCount=0] 前 N 次取号回 3103
- * @param {number} [options.readyDelayMs=50] queued → ready 的时间
- * @param {number} [options.readyTtlMs=300000] ready 多久没开跑就 expired（真机约 5 分钟）
- * @param {number} [options.activeMs=10800000] active 最长时间（真机 3 小时）
- * @param {number} [options.nextPollS=1] 回给客户端的 next_poll_after（秒）
- * @param {object} [options.failRoute] 按路由（availability / take / status / settle）强制行为：
- *   { status?, body?, headers?, delayMs?, times? }——delayMs 先等再答；给了 status 就回这个 HTTP 状态、
- *   响应头和 body（body 是字符串原样发，是对象就 JSON；缺省 {code:status, msg:'forced failure'}）；
- *   times 给了就只作用前 N 次请求，之后这条路由恢复正常；body 也可以是函数 (请求 body) => 响应 body。
+ * @param {string} [options.jwt] expected JWT (the part after Bearer)
+ * @param {string} [options.planKey] expected x-coding-plan-api-key
+ * @param {boolean} [options.eligible=true] false → taking a ticket returns 3101
+ * @param {number} [options.quotaExhaustedCount=0] the first N ticket takes return 3103
+ * @param {number} [options.readyDelayMs=50] time from queued → ready
+ * @param {number} [options.readyTtlMs=300000] how long ready may sit unstarted before expired (about 5 minutes on the real app)
+ * @param {number} [options.activeMs=10800000] longest active duration (3 hours on the real app)
+ * @param {number} [options.nextPollS=1] next_poll_after returned to the client (seconds)
+ * @param {object} [options.failRoute] force behavior per route (availability / take / status / settle):
+ *   { status?, body?, headers?, delayMs?, times? } — delayMs waits before answering; when status is given the route
+ *   answers with that HTTP status, those headers and that body (a string body goes out verbatim, an object as JSON;
+ *   default {code:status, msg:'forced failure'});
+ *   when times is given it applies only to the first N requests, after which the route returns to normal; body may
+ *   also be a function (request body) => response body.
  * @returns {Promise<{origin: string, requests: object[], activate: (ticketId: string) => boolean,
  *   setFailRoute: (route: string, behavior: object|null) => void, setJwt: (jwt: string) => void, close: () => Promise<void>}>}
  */
@@ -57,17 +68,17 @@ export async function startMockOffPeak({
   nextPollS = 1,
   failRoute: initialFailRoute = {},
 } = {}) {
-  // 逐条拷一份：times 计数与 setFailRoute 不改调用方的对象
+  // copy entry by entry: the times counters and setFailRoute must not mutate the caller's object
   const failRoute = Object.fromEntries(Object.entries(initialFailRoute).map(([k, v]) => [k, { ...v }]));
-  let expectedJwt = jwt; // setJwt 可换
+  let expectedJwt = jwt; // swappable via setJwt
   const tickets = new Map(); // ticketId → { ticketId, taskId, state, takenAt, seq, readyDeadline?, activeDeadline? }
-  const byTask = new Map(); // taskId → 最新 ticketId
+  const byTask = new Map(); // taskId → latest ticketId
   const requests = [];
   let quotaLeft = quotaExhaustedCount;
   let seq = 0;
   let logSeq = 0;
 
-  // 按时间推进状态，查询与结算前都先推一次（App mock 网关的 advance）
+  // advance state by clock; both polling and settle advance once first (the App mock gateway's advance)
   function advance(t, now) {
     if (t.state === 'queued' && now - t.takenAt >= readyDelayMs) {
       t.state = 'ready';
@@ -84,7 +95,7 @@ export async function startMockOffPeak({
 
   function send(res, status, payload, headers = {}) {
     const logid = `mock-log-${++logSeq}`;
-    const body = typeof payload === 'string' ? payload : JSON.stringify({ logid, ...payload }); // failRoute 指定的 logid 优先
+    const body = typeof payload === 'string' ? payload : JSON.stringify({ logid, ...payload }); // a logid specified by failRoute wins
     res.writeHead(status, { 'content-type': 'application/json', ...headers });
     res.end(body);
   }
@@ -124,9 +135,9 @@ export async function startMockOffPeak({
     if (!name) return send(res, 404, { code: 404, msg: 'not found' });
 
     const forced = failRoute[name];
-    if (forced?.times !== undefined && --forced.times <= 0) delete failRoute[name]; // 这次是最后一次
+    if (forced?.times !== undefined && --forced.times <= 0) delete failRoute[name]; // this was the last one
     if (forced?.delayMs) await new Promise((r) => setTimeout(r, forced.delayMs));
-    if (res.destroyed) return; // 客户端超时先走了
+    if (res.destroyed) return; // the client already timed out and left
     if (forced?.status) {
       const payload = typeof forced.body === 'function' ? forced.body(body) : forced.body;
       return send(res, forced.status, payload ?? { code: forced.status, msg: 'forced failure' }, forced.headers);
@@ -184,7 +195,7 @@ export async function startMockOffPeak({
       return ok(res, { next_poll_after: nextPollS, tickets: list });
     }
 
-    // settle
+    // settle route
     const ticketId = decodeURIComponent(route.split('/')[2]);
     const t = tickets.get(ticketId);
     if (t) {
@@ -199,7 +210,7 @@ export async function startMockOffPeak({
   return {
     origin: `http://127.0.0.1:${port}`,
     requests,
-    /** 模拟回合开跑：ready 的号变 active 并给 active_deadline；不是 ready 返回 false。 */
+    /** Simulates a turn starting: a ready ticket becomes active and gets an active_deadline; non-ready returns false. */
     activate(ticketId) {
       const t = tickets.get(ticketId);
       if (!t) return false;
@@ -210,12 +221,12 @@ export async function startMockOffPeak({
       t.activeDeadline = now + activeMs;
       return true;
     },
-    /** 运行中设置或替换某条路由的失败行为（形状同 options.failRoute 的一项）；传 null 撤掉。 */
+    /** Sets or replaces one route's failure behavior while running (same shape as one options.failRoute entry); null removes it. */
     setFailRoute(route, behavior) {
       if (behavior) failRoute[route] = { ...behavior };
       else delete failRoute[route];
     },
-    /** 之后只认这个 JWT（旧的回 401）。 */
+    /** From then on only this JWT is accepted (the old one gets 401). */
     setJwt(value) {
       expectedJwt = value;
     },
