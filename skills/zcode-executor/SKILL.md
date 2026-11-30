@@ -59,6 +59,33 @@ git -C "$WT" <跑测试的命令>
 默认投递立刻返回、后台 runner 继续工作；`follow` 用宿主的后台任务工具启动（`run_in_background: true`），记下返回的 job id。
 仅当前下一步确实依赖结果且无独立工作时才等待该后台任务；`send --wait` 是可选阻塞用法，挂起时以退出码 5 返回。
 
+## Plan first, then build (`--mode plan`)
+
+English section. Use a plan session when the approach is not settled yet and you want to agree on a plan with zcode before it edits anything.
+The mode is fixed by `new`; `list` and `status` show it as `mode=`.
+
+```bash
+# 1. Plan session: zcode only reads the code and proposes a plan (without --mode the session is build, the default)
+zcode-executor new --cwd "$WT" --title T-xxx-plan --tier strong --mode plan --json
+
+# 2. Ask for the plan. Nothing is edited in this turn.
+zcode-executor send <id> "Read the code and propose an implementation plan for tasks/T-xxx.md. Do not edit anything." --task "$WT/tasks/T-xxx.md"
+
+# 3. The turn suspends on a plan approval: exit code 5 from --wait / follow, and status prints the plan
+zcode-executor status <id>        # human: "挂起: plan approval" followed by the plan text; --json: pending.kind "plan", pending.plan
+
+# 4a. Approve it: zcode switches to build mode and continues in the same turn
+zcode-executor approve <id>
+
+# 4b. Or send feedback: zcode stays in plan mode, revises the plan and asks again
+zcode-executor answer <id> -- "Step 2 should reuse the existing queue helper; drop step 3."
+```
+
+- Read the whole plan against the task file before approving. `deny <id>` rejects it without feedback; `answer <id>` with no text does not approve it (exit code 2).
+- **Approving a plan is not a gate bypass.** Every tool call zcode makes after the approval goes through the hard rules, the model review and the pending approval, exactly as in a build session. The gate does not change with the mode.
+- After an approval `status` and `list` show `mode=build`: that session builds from then on. To plan again, open a new plan session.
+- Only `plan` and `build` can be selected; any other `--mode` value exits 2. A plain question from zcode (AskUserQuestion) is still answered with `answer <id> <值…>`, as described under 退出码 5.
+
 ## git 一律 `-C <绝对路径>`，别靠 cd
 
 主仓和执行副本是两个目录，`cd` 之后后续 git 命令可能落在错的仓库（真踩过：merge 落在执行副本自合并，主仓没动，下一单缺上一单代码）。
@@ -167,7 +194,7 @@ zcode-executor doctor --offpeak [--json]        # 只查闲时接口（同样留
 zcode-executor quota [--json]                   # 今天本工具取过几次闲时号、服务器现在能不能取；零额度，不取号
 zcode-executor models [--json]                  # 可用模型、思考等级、禁用原因、自动分到哪个等级
 zcode-executor list [--project 关键字] [--json]  # 登记簿里的会话：本地 id、sess_、上次结果、是否挂起
-zcode-executor new --cwd <绝对路径> [--title T] [--tier fast|strong] [--thought 档] [--deny "工具…"] [--provider id] [--json]
+zcode-executor new --cwd <绝对路径> [--title T] [--tier fast|strong] [--mode plan|build] [--thought 档] [--deny "工具…"] [--provider id] [--json]
 zcode-executor send <id> <正文|-> [--task 文件] [--wait] [--steer] [--timeout 秒] [--task-type feature|bugfix|investigate] [--checkpoint] [--stream] [--json]
 zcode-executor send <id> <正文|-> --offpeak [--task 文件] [--wait] [--timeout 秒] [--stream] [--json]  # 闲时投递：当场取号
 zcode-executor send <id> --offpeak --resume [--wait] [--stream] [--json]  # 接着跑没收尾的闲时投递

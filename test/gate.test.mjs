@@ -646,6 +646,26 @@ test('gate：提问不进红线与模型审批，直接挂起，answer 按值应
   assert.deepEqual(answer.content.answers, { '用哪个名字？': '甲' });
 });
 
+test('gate: a plan proposal (requestUserInput with plan_approval) skips the hard rules and the model review and suspends as kind plan', async () => {
+  const { gate, calls, events } = makeGate({ texts: ['Y'] });
+  const p = gate.handlers.question({
+    requestId: 'req_plan1',
+    sessionId: 'sess_x',
+    toolCallId: 'call_plan',
+    schema: { interaction: 'plan_approval' },
+    input: { plan: '1. Read the code\n2. Propose an implementation plan' },
+  });
+  await sleep(5);
+  assert.equal(calls.length, 0); // a plan changes nothing: no model call is spent on it
+  assert.equal(events.at(-1).stage, 'question'); // still a requestUserInput in the event log
+  assert.equal(gate.current().kind, 'plan'); // but its own kind, so the plan text is kept
+  assert.equal(gate.current().plan, '1. Read the code\n2. Propose an implementation plan');
+  gate.answer({ decision: 'allow' });
+  const answer = await p;
+  assert.deepEqual(answer, { action: 'accept', content: { answers: { 'Review this implementation plan.': 'approve' } } });
+  assert.equal(gate.current(), null);
+});
+
 test('gate：review.enabled:false（不传 complete）→ 红线仍判、其余挂起、零次模型调用', async () => {
   const { gate, calls, cwd } = makeGate({ complete: null, texts: ['Y'] });
   // 界内操作：没有模型审批可用，挂起
