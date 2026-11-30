@@ -76,7 +76,7 @@ test('就绪前号接连失效把 3 个号用完：failed「闲时号用完了�
   assert.equal(r.status, 4, r.stderr);
   const out = JSON.parse(r.stdout);
   assert.equal(out.outcome, 'failed');
-  assert.equal(out.reason, '闲时号用完了（共 3 个）');
+  assert.equal(out.reason, 'all 3 off-peak tickets were used up');
   await waitRunnerGone(s.runsDir);
   assert.deepEqual(readRecord(s.recordPath), [], '号没就绪不该起 app-server');
   assert.equal(takeRequests(s).length, 3);
@@ -153,7 +153,7 @@ test('运行中号接连失效把 3 个号用完：failed「闲时号用完了�
   assert.equal(r.status, 4, r.stderr);
   const out = JSON.parse(r.stdout);
   assert.equal(out.outcome, 'failed');
-  assert.equal(out.reason, '闲时号用完了（共 3 个）');
+  assert.equal(out.reason, 'all 3 off-peak tickets were used up');
   await waitRunnerGone(s.runsDir);
   trackPids(s.runsDir);
   assert.equal(offPeakSends(s).length, 3);

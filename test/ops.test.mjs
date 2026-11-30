@@ -326,7 +326,7 @@ test('cancel：回合进行中 cancel → mock 收到 session/stop，last 结算
   );
   const last = JSON.parse(await readFile(path.join(env.runsDir, 'last.json'), 'utf8'));
   assert.equal(last.outcome, 'cancelled');
-  assert.equal(last.reason, '已被 cancel 叫停');
+  assert.equal(last.reason, 'stopped by cancel');
   const queueLeft = await readdir(path.join(env.runsDir, 'queue'));
   assert.equal(queueLeft.filter((f) => f.endsWith('.json')).length, 0); // 队列清空
   assert.ok(readEvents(env.runsDir).some((e) => e.type === 'executor.cancel')); // events 有 executor.cancel

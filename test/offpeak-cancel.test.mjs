@@ -34,7 +34,7 @@ test('排号中 cancel：runner 停止轮询、结算当前号，投递以 cance
   await waitRunnerGone(s.runsDir);
   const last = lastJson(s);
   assert.equal(last.outcome, 'cancelled');
-  assert.equal(last.reason, '已被 cancel 叫停');
+  assert.equal(last.reason, 'stopped by cancel');
   assert.equal(last.text, '闲时的活');
   assert.deepEqual(resultsOf(s), ['cancelled']);
   assert.deepEqual(settledTickets(s), ['mock-ticket-1']);

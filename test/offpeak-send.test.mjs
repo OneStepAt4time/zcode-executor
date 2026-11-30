@@ -353,7 +353,7 @@ test('等号时查排位暂时不可用（5xx）：stderr 每次一行，按封�
   assert.equal(r.status, 0, r.stderr);
   assert.equal(JSON.parse(r.stdout).outcome, 'done');
   await waitRunnerGone(s.runsDir);
-  assert.equal([...runnerLog(s).matchAll(/^runner: 等号时查排位暂时失败/gm)].length, 3);
+  assert.equal([...runnerLog(s).matchAll(/^runner: the status check temporarily failed while waiting/gm)].length, 3);
   await assertNoSecrets(s, [r.stdout, r.stderr]);
 });
 
@@ -362,7 +362,7 @@ test('等号时查排位连续不可用超过上限：投递以 failed 结束', 
   const r = await runBin(s.env, ['send', s.entry.id, '闲时的活', '--offpeak', '--wait', '--json']);
   trackPids(s.runsDir);
   assert.equal(r.status, 4, r.stderr);
-  assert.match(JSON.parse(r.stdout).reason, /连续失败/);
+  assert.match(JSON.parse(r.stdout).reason, /failed continuously/);
   await waitRunnerGone(s.runsDir);
   assert.deepEqual(readRecord(s.recordPath), []);
   await assertNoSecrets(s, [r.stdout, r.stderr]);
@@ -373,7 +373,7 @@ test('等号时查排位返回接口变了（404）：投递立刻以 failed 结
   const r = await runBin(s.env, ['send', s.entry.id, '闲时的活', '--offpeak', '--wait', '--json']);
   trackPids(s.runsDir);
   assert.equal(r.status, 4, r.stderr);
-  assert.match(JSON.parse(r.stdout).reason, /查排位失败/);
+  assert.match(JSON.parse(r.stdout).reason, /status check failed while waiting/);
   await waitRunnerGone(s.runsDir);
   assert.deepEqual(readRecord(s.recordPath), []);
   await assertNoSecrets(s, [r.stdout, r.stderr]);
@@ -384,7 +384,7 @@ test('updateAccountConfig 被拒：投递以 failed 结束，不发 session/send
   const r = await runBin(s.env, ['send', s.entry.id, '闲时的活', '--offpeak', '--wait', '--json']);
   trackPids(s.runsDir);
   assert.equal(r.status, 4, r.stderr);
-  assert.match(JSON.parse(r.stdout).reason, /闲时授权没推成/);
+  assert.match(JSON.parse(r.stdout).reason, /authorization push failed/);
   await waitRunnerGone(s.runsDir);
   trackPids(s.runsDir);
   assert.equal(readRecord(s.recordPath).some((m) => m.method === 'session/send'), false);
@@ -398,7 +398,7 @@ test('updateAccountConfig 回执 revision 对不上：投递以 failed 结束', 
   const r = await runBin(s.env, ['send', s.entry.id, '闲时的活', '--offpeak', '--wait', '--json']);
   trackPids(s.runsDir);
   assert.equal(r.status, 4, r.stderr);
-  assert.match(JSON.parse(r.stdout).reason, /回执对不上/);
+  assert.match(JSON.parse(r.stdout).reason, /receipt mismatch/);
   await waitRunnerGone(s.runsDir);
   trackPids(s.runsDir);
   assert.equal(readRecord(s.recordPath).some((m) => m.method === 'session/send'), false);

@@ -144,7 +144,7 @@ test('回合已结束、正在结算号时 --steer：runner 不把它当普通�
   const failed = readEvents(s.runsDir).filter((e) => e.type === 'executor.steer_failed');
   assert.equal(failed.length, 1);
   assert.equal(failed[0].text, '顺手补个测试');
-  assert.match(failed[0].reason, /闲时回合已结束/);
+  assert.match(failed[0].reason, /turn has already ended/);
   assert.equal(offpeakJson(s).phase, 'done');
   assert.deepEqual(await queueFiles(s), []);
   await assertNoSecrets(s, [r.stdout, r.stderr, steer.stdout, steer.stderr]);
