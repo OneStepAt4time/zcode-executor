@@ -10,7 +10,7 @@
 // credentials.json. ZCODE_DATA_BASE_DIR always points into the fixture temp dir and ZCODE_CREDENTIAL_SECRET is a
 // fixed test value — the tests never read the real ~/.zcode, and key derivation does not depend on the machine.
 import { mkdtemp, mkdir, symlink, writeFile, rm } from 'node:fs/promises';
-import { mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createCipheriv, randomBytes, randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
@@ -315,4 +315,25 @@ export function canCreateSymlinks() {
     }
   }
   return symlinkCapable;
+}
+
+let posixFileModes;
+/**
+ * Runtime probe for `{ skip: ... }`: does this platform report POSIX permission bits? A file is written with mode
+ * 0o600 and checked to come back without group/other bits. Windows has no such bits (every writable file reports
+ * 0o666), so there a config carrying the Jev API key can never pass the 0600 check of readSecretConfig in
+ * lib/config.mjs, and nothing can be asserted about a file's mode. Cached per process; an unexpected error is thrown.
+ */
+export function hasPosixFileModes() {
+  if (posixFileModes === undefined) {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'zcode-mode-probe-'));
+    try {
+      const file = path.join(dir, 'probe');
+      writeFileSync(file, '', { mode: 0o600 });
+      posixFileModes = (statSync(file).mode & 0o077) === 0;
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  return posixFileModes;
 }

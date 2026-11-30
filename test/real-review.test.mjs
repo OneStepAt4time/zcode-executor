@@ -7,9 +7,13 @@ import { spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { startMock, readRecord } from './helpers.mjs';
+import { startMock, readRecord, hasPosixFileModes } from './helpers.mjs';
 
 const SCRIPT = fileURLToPath(new URL('../scripts/real-review.mjs', import.meta.url));
+// These cases configure review.jev.apiKey, so the config has to pass the 0600 check of readSecretConfig (lib/config.mjs).
+// That check reads POSIX permission bits, which a platform without them cannot satisfy for any file: the Jev key
+// cannot be held there at all, and the check itself stays as it is
+const noJevConfig = !hasPosixFileModes() && 'the config carries a Jev API key and must pass the POSIX permission check of readSecretConfig, which this platform has no mode bits for';
 
 async function setup(t, { review = {}, replies = ['Y'] } = {}) {
   const home = await mkdtemp(path.join(os.tmpdir(), 'zcode-real-review-test-'));
@@ -58,7 +62,7 @@ test('without --yes it exits and states the three-stage call budget and the Writ
   assert.ok(!(await readdir(home)).includes('network-attempt'));
 });
 
-test('review.enabled:false refuses even with --yes, before spawning and before paying', async (t) => {
+test('review.enabled:false refuses even with --yes, before spawning and before paying', { skip: noJevConfig }, async (t) => {
   const { run, mock, home } = await setup(t, { review: { enabled: false, jev: { apiKey: 'synthetic-jev-key' } } });
   const result = run(['--yes']);
   assert.equal(result.status, 1, result.stderr);
@@ -68,7 +72,7 @@ test('review.enabled:false refuses even with --yes, before spawning and before p
   assert.ok(!(await readdir(home)).includes('network-attempt'));
 });
 
-test('Write configured with Jev skips it locally; ZCode call #1 is the fast screen, #2 the slow judge', async (t) => {
+test('Write configured with Jev skips it locally; ZCode call #1 is the fast screen, #2 the slow judge', { skip: noJevConfig }, async (t) => {
   const { run, home } = await setup(t, {
     review: { jev: { apiKey: 'synthetic-jev-key' } }, replies: ['N', '结论: allow'],
   });
