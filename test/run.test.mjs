@@ -340,7 +340,7 @@ test('剧本 v4CommandStatus: rejected → executor.steer_failed + steerUnavaila
   assert.equal(steer.status, 0, steer.stderr); // steerUnavailable 还没置上：入队放行
   await waitFor(async () => (readEvents(env.runsDir).some((e) => e.type === 'executor.steer_failed') ? true : undefined));
   const failed = readEvents(env.runsDir).find((e) => e.type === 'executor.steer_failed');
-  assert.match(failed.reason, /v4 命令 sendText 未被接受：rejected/);
+  assert.match(failed.reason, /v4 command sendText not accepted: rejected/);
   assert.equal(failed.text, '插句话'); // 返工第 2 条：失败也留正文
   const state = JSON.parse(await readFile(path.join(env.runsDir, 'state.json'), 'utf8'));
   assert.match(state.steerUnavailable, /rejected/);

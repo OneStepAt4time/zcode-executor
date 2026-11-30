@@ -203,7 +203,7 @@ test('剧本开 runtimeHeaders 且 spawn 没给 providerAuth → 回合在模型
     const session = await attachSession({ client, sessionId: SESSION_ID, cwd: mock.dir, eventsPath: path.join(mock.dir, 'events.jsonl') });
     const result = await session.send('hi');
     assert.equal(result.outcome, 'failed');
-    assert.equal(result.reason, 'zcode-executor 没有 provider zcode-executor 的 API key，模型请求发不出去');
+    assert.equal(result.reason, 'zcode-executor has no API key for provider zcode-executor, the model request cannot be sent');
     assert.equal(result.lastText, '');
   } finally {
     await client.close({ timeoutMs: 2000 }).catch(() => {});

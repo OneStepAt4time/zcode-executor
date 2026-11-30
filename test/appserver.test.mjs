@@ -274,7 +274,7 @@ test('spawn：没有个人 provider 文件（参数与环境都没有）→ 抛 
   try {
     await assert.rejects(AppServerClient.spawn({ zcodePath: mock.zcodePath, cwd: mock.dir, env }), (err) => {
       assert.ok(err instanceof ExecutorError);
-      assert.match(err.message, /个人 provider 文件/);
+      assert.match(err.message, /personal provider file/);
       assert.match(err.message, /ZCODE_PERSONAL_PROVIDER_CONFIG_FILE/);
       return true;
     });
@@ -290,7 +290,7 @@ test('spawn：内置 provider 文件的环境变量指向不存在的文件 → 
   try {
     await assert.rejects(
       AppServerClient.spawn({ zcodePath: mock.zcodePath, cwd: mock.dir, env }),
-      (err) => err instanceof ExecutorError && /ZCODE_BUILTIN_PROVIDER_CONFIG_FILE 指向的文件不存在/.test(err.message),
+      (err) => err instanceof ExecutorError && /ZCODE_BUILTIN_PROVIDER_CONFIG_FILE env var points at a file that does not exist/.test(err.message),
     );
     assert.deepEqual(readRecord(mock.recordPath), []); // 没起 mock，记录为空
   } finally {
@@ -548,7 +548,7 @@ test('command()：sendText 指向不存在的会话 → 抛 ExecutorError，deta
       (err) => {
         assert.ok(err instanceof ExecutorError);
         // 本机探针（App 3.12.2，2026-09-21）：不存在的 sessionId → {status:"rejected", reasonCode:"proto.sessionNotFound"}
-        assert.match(err.message, /v4 命令 sendText 未被接受：rejected（proto\.sessionNotFound）/);
+        assert.match(err.message, /v4 command sendText not accepted: rejected \(proto\.sessionNotFound\)/);
         assert.equal(err.details.reasonCode, 'proto.sessionNotFound');
         assert.equal(err.details.type, 'sendText');
         assert.equal(err.details.status, 'rejected');
@@ -565,7 +565,7 @@ test('command()：sendText 空正文 → 抛错，details 带 proto.invalidPaylo
     // 本机探针（App 3.12.2，2026-09-21）：空正文 →
     // {status:"failed", reasonCode:"proto.invalidPayload", message:"input must not be empty"}
     await assert.rejects(client.command(created.session.sessionId, 'sendText', { text: '' }), (err) => {
-      assert.match(err.message, /v4 命令 sendText 未被接受：failed（proto\.invalidPayload）：input must not be empty/);
+      assert.match(err.message, /v4 command sendText not accepted: failed \(proto\.invalidPayload\): input must not be empty/);
       assert.equal(err.details.reasonCode, 'proto.invalidPayload');
       assert.equal(err.details.message, 'input must not be empty');
       return true;
@@ -608,7 +608,7 @@ test('剧本让方法挂住 → 请求超时，信息里有方法名', async () 
     const startedAt = Date.now();
     await assert.rejects(client.request('session/list', {}, { timeoutMs: 200 }), (err) => {
       assert.ok(err instanceof ExecutorError);
-      assert.match(err.message, /超时/);
+      assert.match(err.message, /timed out waiting/);
       assert.match(err.message, /session\/list/);
       return true;
     });
@@ -623,7 +623,7 @@ test('exitAfter 让子进程崩：挂着的请求全部 reject，exited code 3',
     assert.deepEqual(await answered, { eventSeq: 0, snapshot: {} }); // exitAfter 的方法本身有应答
     await assert.rejects(pending, (err) => {
       assert.ok(err instanceof ExecutorError);
-      assert.match(err.message, /退出/);
+      assert.match(err.message, /exited/);
       assert.equal(err.details.method, 'session/list');
       return true;
     });
@@ -656,7 +656,7 @@ test('stdin 关闭后 request 立刻 reject，不等满超时', async () => {
     void client.close({ timeoutMs: 5000 }); // 关 stdin，进程还活着
     await assert.rejects(client.request('anything', {}, { timeoutMs: 30_000 }), (err) => {
       assert.ok(err instanceof ExecutorError);
-      assert.match(err.message, /连接已关闭/);
+      assert.match(err.message, /the connection is closed/);
       assert.match(err.message, /anything/);
       return true;
     });
@@ -843,10 +843,10 @@ test('剧本开 runtimeHeaders：providerAuth 没给 key → 应答 headersAppli
       assert.deepEqual(types, ['turn.started', 'turn.failed']);
       const failed = notifications.find((n) => n.params?.type === 'turn.failed');
       const answer = readRecord(recordPath).find((m) => isResponse(m) && m.result?.headersApplied !== undefined);
-      assert.deepEqual(answer.result, { headersApplied: false, errorMessage: 'zcode-executor 没有 provider zcode-executor 的 API key，模型请求发不出去' });
+      assert.deepEqual(answer.result, { headersApplied: false, errorMessage: 'zcode-executor has no API key for provider zcode-executor, the model request cannot be sent' });
       // zcode.cjs：失败信息取应答里的 errorMessage，没给才是那句固定原文
       assert.equal(failed.params.payload.error.message, answer.result.errorMessage);
-      assert.ok(stderrLines.some((l) => l.includes('appserver: 没有 provider zcode-executor 的 API key')));
+      assert.ok(stderrLines.some((l) => l.includes('appserver: no API key for provider zcode-executor')));
     },
   );
 });
@@ -910,7 +910,7 @@ test('剧本开 runtimeHeaders：generateText 头没应用上 → -32031，messa
       ),
       (err) => {
         assert.equal(err.details.code, -32031);
-        assert.match(err.message, /没有 provider zcode-executor 的 API key/);
+        assert.match(err.message, /has no API key for provider zcode-executor/);
         return true;
       },
     );
