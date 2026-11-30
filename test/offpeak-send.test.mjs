@@ -67,7 +67,7 @@ test('send --offpeak：只有团队版 → 退出码 2「团队版暂不支持�
   const s = await setup(t, { credentials: { jwt: TEST_JWT, individual: false, team: true } });
   const r = await runBin(s.env, ['send', s.entry.id, '活', '--offpeak']);
   assert.equal(r.status, 2, r.stderr);
-  assert.match(r.stderr, /团队版暂不支持/);
+  assert.match(r.stderr, /does not support team plans/);
   assert.equal(s.server.requests.length, 0);
 });
 
@@ -87,7 +87,7 @@ test('send --offpeak：取号 3101 → 退出码 2「没有闲时资格」', asy
   const s = await setup(t, { offpeak: { eligible: false } });
   const r = await runBin(s.env, ['send', s.entry.id, '活', '--offpeak']);
   assert.equal(r.status, 2, r.stderr);
-  assert.match(r.stderr, /没有闲时资格/);
+  assert.match(r.stderr, /no off-peak eligibility/);
 });
 
 test('send --offpeak：会话的 provider 已不在 provider 表里 → 退出码 2，不取号', async (t) => {
@@ -416,11 +416,11 @@ test('结算一直失败：回合照样 done，退避重试 3 次后号记进 of
   assert.equal(op.phase, 'done');
   assert.equal(op.unsettledTickets.length, 1);
   assert.equal(op.unsettledTickets[0].ticketId, 'mock-ticket-1');
-  assert.match(op.unsettledTickets[0].error, /结算失败/);
+  assert.match(op.unsettledTickets[0].error, /settle failed/);
   assert.match(op.unsettledTickets[0].at, /Z$/);
   assert.equal(op.settledAt, null);
   assert.equal(settleRequests(s).length, 4, '首次 + 退避重试 3 次');
-  assert.equal([...runnerLog(s).matchAll(/^runner: 闲时号 mock-ticket-1 结算失败/gm)].length, 1, '重试用完才打一行');
+  assert.equal([...runnerLog(s).matchAll(/^runner: off-peak ticket mock-ticket-1 settle failed/gm)].length, 1, '重试用完才打一行');
   assert.equal(readEvents(s.runsDir).some((e) => e.type === 'executor.offpeak.settled'), false);
   await assertNoSecrets(s, [r.stdout, r.stderr]);
 });
