@@ -1,5 +1,5 @@
-// lib/pending.mjs 的行为测试：闸门挂起、排队、应答转换。全部对 test/mock-appserver.mjs 跑，
-// 不发真机 session/send，不花额度。real-send 的行为在 test/real-send.test.mjs。
+// Behavior tests for lib/pending.mjs: gate suspensions, queueing, answer conversion. Everything runs against
+// test/mock-appserver.mjs — no real-app session/send is sent, no quota is spent. The real-send behavior lives in test/real-send.test.mjs.
 import test from 'node:test';
 import { mkdtemp, rm } from 'node:fs/promises';
 import assert from 'node:assert/strict';
@@ -19,20 +19,21 @@ test.after(async () => {
 });
 
 const SESSION_ID = 'sess_test-1';
-// 记录里的应答：3.12 起每回合第一条是 requestProviderRuntimeHeaders 的（headersApplied），闸门的应答排它后面
+// Answers in the record: since 3.12 the first item of every turn is requestProviderRuntimeHeaders's
+// (headersApplied), so the gate's answers come after that in the filters
 
-// 起 mock + 客户端 + 挂起闸门的公共壳：pendingPath 放进 mkdtemp 目录随 cleanup 一起清。
-// spawn 失败也要清临时目录、收掉起了一半的客户端（T2.7 第 3 条）
+// Common shell that starts the mock + client + suspension gate: pendingPath goes into an mkdtemp directory
+// cleaned up with the rest. A spawn failure must still clean the temp dir and collect the half-started client (T2.7 item 3)
 async function withGateSession(script, opts, fn) {
   const mock = await startMock({ script });
   mockDirs.push(mock.dir);
   const pendingPath = path.join(mock.dir, 'pending.json');
   let client = null;
   try {
-    // 3.12：回合前 mock 要 provider 运行时头，providerAuth 答 startMock 的 key
+    // 3.12: before a turn the mock asks for provider runtime headers; providerAuth answers with startMock's key
     client = await AppServerClient.spawn({ zcodePath: mock.zcodePath, cwd: mock.dir, env: mock.env, providerAuth: () => mock.apiKey });
     pids.push(client.pid);
-    // opts.onPending 的第二参把 gate 传回去：同步 answer 的用例要用
+    // opts.onPending's second argument hands the gate back: used by the cases that answer synchronously
     const gate = createPendingGate({ pendingPath, onPending: (pending) => opts.onPending?.(pending, gate) });
     const session = await attachSession({
       client,
@@ -49,7 +50,7 @@ async function withGateSession(script, opts, fn) {
 }
 
 const PERMISSION_SCRIPT = {
-  turns: [{ permission: { toolName: 'Bash', input: { command: 'ls' }, reason: '列目录' } }],
+  turns: [{ permission: { toolName: 'Bash', input: { command: 'ls' }, reason: 'list the directory' } }],
 };
 
 const QUESTION_SCRIPT = {
@@ -57,38 +58,38 @@ const QUESTION_SCRIPT = {
     {
       question: {
         questions: [
-          { question: '选择模式', options: [{ label: '快速' }, { label: '稳妥' }] },
-          { question: '选模块', multiSelect: true, options: [{ value: 'a', label: 'A 模块' }, { value: 'b', label: 'B 模块' }, { value: 'c', label: 'C 模块' }] },
+          { question: 'pick a mode', options: [{ label: 'fast' }, { label: 'safe' }] },
+          { question: 'pick modules', multiSelect: true, options: [{ value: 'a', label: 'module A' }, { value: 'b', label: 'module B' }, { value: 'c', label: 'module C' }] },
         ],
       },
     },
   ],
 };
 
-test('permissionResponse：allow / deny 的形状，其它抛错', () => {
+test('permissionResponse: the shape of allow / deny, anything else throws', () => {
   const withAllow = { options: [{ optionId: 'allow', kind: 'allow_once' }] };
   assert.deepEqual(permissionResponse(withAllow, 'allow'), { decision: 'allow' });
   assert.deepEqual(permissionResponse({}, 'deny'), { decision: 'deny', reason: 'denied by a human' });
   assert.throws(() => permissionResponse({}, 'maybe'), (err) => err?.name === 'ExecutorError');
 });
 
-test('permissionResponse：options 没有 allow_once 时 allow 抛错（RULES §8）', () => {
+test('permissionResponse: allow throws when options have no allow_once (RULES §8)', () => {
   const pending = { options: [{ optionId: 'deny', kind: 'deny_once' }] };
   assert.throws(() => permissionResponse(pending, 'allow'), (err) => err?.name === 'ExecutorError');
-  assert.doesNotThrow(() => permissionResponse(pending, 'deny')); // deny 不受 allow_once 限制
+  assert.doesNotThrow(() => permissionResponse(pending, 'deny')); // deny is not subject to the allow_once restriction
 });
 
-test('optionClass：deny 类认 deny 和 deny_once，allow 类只认 allow_once（任务单 T1.3）', () => {
+test('optionClass: the deny class recognizes deny and deny_once, the allow class only allow_once (task brief T1.3)', () => {
   assert.equal(optionClass({ kind: 'allow_once' }), 'allow');
-  assert.equal(optionClass({ kind: 'allow_always' }), undefined); // 「一直允许」不算放行依据
-  assert.equal(optionClass({ kind: 'deny' }), 'deny'); // 真机拒绝项的 kind 是 deny
+  assert.equal(optionClass({ kind: 'allow_always' }), undefined); // "always allow" is not an approval basis
+  assert.equal(optionClass({ kind: 'deny' }), 'deny'); // the real app's deny option has kind deny
   assert.equal(optionClass({ kind: 'deny_once' }), 'deny');
   assert.equal(optionClass({}), undefined);
   assert.equal(optionClass(undefined), undefined);
 });
 
-test('permissionResponse：只有 allow_always 没有 allow_once 时 allow 抛错，deny 照常', () => {
-  // 真机形状（任务单 T1.3）：allow_project 是 allow_always，放行依据只有 allow_once
+test('permissionResponse: allow throws when there is only allow_always and no allow_once, deny works as usual', () => {
+  // Real-app shape (task brief T1.3): allow_project is allow_always; the only approval basis is allow_once
   const pending = {
     options: [
       { optionId: 'allow_once', kind: 'allow_once', response: { decision: 'allow' } },
@@ -102,30 +103,30 @@ test('permissionResponse：只有 allow_always 没有 allow_once 时 allow 抛�
   assert.deepEqual(permissionResponse(alwaysOnly, 'deny'), { decision: 'deny', reason: 'denied by a human' });
 });
 
-test('questionResponse：序号、option.value、自由文字三种匹配', () => {
+test('questionResponse: three kinds of matching — by index, by option.value, by free text', () => {
   const pending = {
     questions: [
-      { question: '选择模式', options: [{ label: '快速' }, { label: '稳妥' }] },
-      { question: '选模块', multiSelect: true, options: [{ value: 'a', label: 'A 模块' }, { value: 'b', label: 'B 模块' }] },
-      { question: '还有什么要求' },
+      { question: 'pick a mode', options: [{ label: 'fast' }, { label: 'safe' }] },
+      { question: 'pick modules', multiSelect: true, options: [{ value: 'a', label: 'module A' }, { value: 'b', label: 'module B' }] },
+      { question: 'any other requests' },
     ],
   };
-  const out = questionResponse(pending, ['2', ['a', 'b'], '别删 .git']);
+  const out = questionResponse(pending, ['2', ['a', 'b'], 'do not delete .git']);
   assert.deepEqual(out, {
     action: 'accept',
-    content: { answers: { '选择模式': '稳妥', '选模块': 'A 模块, B 模块', '还有什么要求': '别删 .git' } },
+    content: { answers: { 'pick a mode': 'safe', 'pick modules': 'module A, module B', 'any other requests': 'do not delete .git' } },
   });
-  // 按 label 匹配
-  const byLabel = questionResponse(pending, ['快速', 'A 模块', '无']);
-  assert.equal(byLabel.content.answers['选择模式'], '快速');
-  // 数量不对 / 不是多选给数组 / 对不上 都抛 ExecutorError
-  assert.throws(() => questionResponse(pending, ['快速', 'A 模块']), (e) => e?.name === 'ExecutorError');
-  assert.throws(() => questionResponse(pending, [['快速', '稳妥'], 'A 模块', '无']), (e) => e?.name === 'ExecutorError');
-  assert.throws(() => questionResponse(pending, ['不存在', 'A 模块', '无']), (e) => e?.name === 'ExecutorError');
+  // matching by label
+  const byLabel = questionResponse(pending, ['fast', 'module A', 'none']);
+  assert.equal(byLabel.content.answers['pick a mode'], 'fast');
+  // wrong count / an array given for a non-multi question / no match — all throw ExecutorError
+  assert.throws(() => questionResponse(pending, ['fast', 'module A']), (e) => e?.name === 'ExecutorError');
+  assert.throws(() => questionResponse(pending, [['fast', 'safe'], 'module A', 'none']), (e) => e?.name === 'ExecutorError');
+  assert.throws(() => questionResponse(pending, ['nonexistent', 'module A', 'none']), (e) => e?.name === 'ExecutorError');
 });
 
 // A plan proposal (zcode's ExitPlanMode): requestUserInput with schema.interaction "plan_approval" and the plan
-// in input.plan, no questions (docs/reference/zcode-app-server-protocol.md「interaction/requestUserInput」)
+// in input.plan, no questions (docs/reference/zcode-app-server-protocol.md, interaction/requestUserInput)
 const PLAN_SCRIPT = {
   turns: [{ questions: [{ schema: { interaction: 'plan_approval' }, input: { plan: '1. Implement login\n2. Implement signup' } }] }],
 };
@@ -134,9 +135,9 @@ const PLAN_APPROVAL_ACCEPT = { action: 'accept', content: { answers: { 'Review t
 
 test('planResponse: approve is the fixed plan_approval accept shape, decline keeps its reason, feedback is the decline reason, anything else throws', () => {
   assert.deepEqual(planResponse({ decision: 'allow' }), PLAN_APPROVAL_ACCEPT);
-  assert.deepEqual(planResponse({ action: 'decline', reason: '任务已取消' }), { action: 'decline', reason: '任务已取消' });
+  assert.deepEqual(planResponse({ action: 'decline', reason: 'task cancelled' }), { action: 'decline', reason: 'task cancelled' });
   assert.deepEqual(planResponse({ action: 'decline' }), { action: 'decline', reason: 'cancelled' });
-  assert.deepEqual(planResponse({ values: ['第二步改用现有的队列助手'] }), { action: 'decline', reason: '第二步改用现有的队列助手' });
+  assert.deepEqual(planResponse({ values: ['step 2 should reuse the existing queue helper'] }), { action: 'decline', reason: 'step 2 should reuse the existing queue helper' });
   // A tool-style deny, an empty answer, several or blank feedback values: none of them is an answer to a plan
   for (const bad of [{}, { decision: 'deny' }, { values: [] }, { values: ['a', 'b'] }, { values: ['  '] }, { values: [42] }, undefined, null]) {
     assert.throws(() => planResponse(bad), (e) => e?.name === 'ExecutorError', JSON.stringify(bad));
@@ -171,42 +172,42 @@ test('plan approval with feedback: answer(values) declines with the feedback as 
     await waitFor(() => gate.current());
     assert.throws(() => gate.answer({ decision: 'deny' }), (e) => e?.name === 'ExecutorError'); // a plan is not denied like a tool
     assert.equal(gate.current().kind, 'plan'); // still pending, it can be answered again
-    gate.answer({ values: ['第二步要先说明兼容性'] });
+    gate.answer({ values: ['step 2 must explain compatibility first'] });
     const result = await sendPromise;
     assert.equal(result.outcome, 'done');
     const answers = readRecord(recordPath).filter((m) => m.id !== undefined && m.method === undefined && m.result?.headersApplied === undefined);
-    assert.deepEqual(answers[0].result, { action: 'decline', reason: '第二步要先说明兼容性' });
+    assert.deepEqual(answers[0].result, { action: 'decline', reason: 'step 2 must explain compatibility first' });
     assert.equal(readRecord(recordPath).find((m) => m.recorded === 'planApproval').approved, false);
   });
 });
 
-test('permission 挂起全链路：pending 形状、answer(allow)、回合 done、pending 删除', async () => {
+test('permission suspension end to end: the pending shape, answer(allow), the turn done, the pending removed', async () => {
   await withGateSession(PERMISSION_SCRIPT, {}, async ({ gate, session, pendingPath, recordPath }) => {
     const sendPromise = session.send('hi');
     const pending = await waitFor(() => gate.current());
     assert.equal(pending.kind, 'permission');
     assert.equal(pending.stage, 'pending');
     assert.equal(pending.why, 'waiting for a human');
-    assert.equal(pending.reason, '列目录'); // T1.2b 第 9 条：reason 字段
-    assert.match(pending.at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/); // 带 Z 的 UTC
+    assert.equal(pending.reason, 'list the directory'); // T1.2b item 9: the reason field
+    assert.match(pending.at, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/); // UTC with a Z
     assert.equal(pending.toolName, 'Bash');
     assert.deepEqual(pending.input, { command: 'ls' });
     assert.ok(Array.isArray(pending.options) && pending.options.length >= 2);
-    assert.ok(readPending(pendingPath)); // 纯读也能看到同一份
+    assert.ok(readPending(pendingPath)); // a pure read sees the same pending
 
     gate.answer({ decision: 'allow' });
     const result = await sendPromise;
     assert.equal(result.outcome, 'done');
-    assert.equal(gate.current(), null); // 应答后 pending 已删
+    assert.equal(gate.current(), null); // after the answer the pending is gone
     assert.equal(readPending(pendingPath), null);
-    // 临时文件也不残留（rename 消费掉了）
+    // no leftover temp file either (rename consumed it)
     assert.equal(readPending(`${pendingPath}.${process.pid}.tmp`), null);
     const answers = readRecord(recordPath).filter((m) => m.id !== undefined && m.method === undefined && m.result?.headersApplied === undefined);
     assert.deepEqual(answers[0].result, { decision: 'allow' });
   });
 });
 
-test('answer(deny) → mock 收到 {decision:deny, reason:人工拒绝}', async () => {
+test('answer(deny) → the mock receives {decision:deny, reason:denied by a human}', async () => {
   await withGateSession(PERMISSION_SCRIPT, {}, async ({ gate, session, recordPath }) => {
     const sendPromise = session.send('hi');
     await waitFor(() => gate.current());
@@ -218,7 +219,7 @@ test('answer(deny) → mock 收到 {decision:deny, reason:人工拒绝}', async 
   });
 });
 
-test('question 两题：values 按序号与 option.value 匹配，多选拼接', async () => {
+test('two questions: values match by index and option.value, multi-select joins', async () => {
   await withGateSession(QUESTION_SCRIPT, {}, async ({ gate, session, recordPath }) => {
     const sendPromise = session.send('hi');
     await waitFor(() => gate.current());
@@ -228,48 +229,49 @@ test('question 两题：values 按序号与 option.value 匹配，多选拼接',
     const answers = readRecord(recordPath).filter((m) => m.id !== undefined && m.method === undefined && m.result?.headersApplied === undefined);
     assert.deepEqual(answers[0].result, {
       action: 'accept',
-      content: { answers: { '选择模式': '稳妥', '选模块': 'A 模块, B 模块' } },
+      content: { answers: { 'pick a mode': 'safe', 'pick modules': 'module A, module B' } },
     });
   });
 });
 
-test('按 label 匹配也算对', async () => {
+test('matching by label also counts as correct', async () => {
   await withGateSession(QUESTION_SCRIPT, {}, async ({ gate, session, recordPath }) => {
     const sendPromise = session.send('hi');
     await waitFor(() => gate.current());
-    gate.answer({ values: ['快速', 'B 模块'] });
+    gate.answer({ values: ['fast', 'module B'] });
     const result = await sendPromise;
     assert.equal(result.outcome, 'done');
     const answers = readRecord(recordPath).filter((m) => m.id !== undefined && m.method === undefined && m.result?.headersApplied === undefined);
-    assert.deepEqual(answers[0].result.content.answers, { '选择模式': '快速', '选模块': 'B 模块' });
+    assert.deepEqual(answers[0].result.content.answers, { 'pick a mode': 'fast', 'pick modules': 'module B' });
   });
 });
 
-test('答案对不上：answer 抛 ExecutorError，pending.json 还在', async () => {
+test('answers that do not match: answer throws ExecutorError and pending.json stays', async () => {
   await withGateSession(QUESTION_SCRIPT, {}, async ({ gate, session }) => {
     const sendPromise = session.send('hi');
     await waitFor(() => gate.current());
-    assert.throws(() => gate.answer({ values: ['不存在', 'a'] }), (e) => e?.name === 'ExecutorError');
-    assert.equal(gate.current().kind, 'question'); // pending 没被删，还能重新 answer
-    gate.answer({ values: ['1', ['a']] }); // 再答对，回合继续
+    assert.throws(() => gate.answer({ values: ['nonexistent', 'a'] }), (e) => e?.name === 'ExecutorError');
+    assert.equal(gate.current().kind, 'question'); // the pending was not removed, it can be answered again
+    gate.answer({ values: ['1', ['a']] }); // answer correctly this time, the turn continues
     const result = await sendPromise;
     assert.equal(result.outcome, 'done');
   });
 });
 
-test('没有挂起时 answer 抛 ExecutorError', () => {
+test('answer throws ExecutorError when nothing is pending', () => {
   const gate = createPendingGate({ pendingPath: path.join(os.tmpdir(), `zcode-pending-none-${Date.now()}.json`) });
   assert.throws(() => gate.answer({ decision: 'allow' }), (e) => e?.name === 'ExecutorError');
   assert.equal(gate.current(), null);
 });
 
-test('onPending 里同步 answer 也能通（不死锁）', async () => {
-  // T1.2b 第 4 条：currentEntry 在写盘和调 onPending 之前就登记好
+test('answering synchronously inside onPending also works (no deadlock)', async () => {
+  // T1.2b item 4: currentEntry is registered before the disk write and the onPending call
   await withGateSession(
     PERMISSION_SCRIPT,
     {
       onPending: (pending, gate) => {
-        // onPending 里同步 answer：如果 currentEntry 晚于 onPending 登记，这里会抛「无处可去」
+        // answering synchronously inside onPending: if currentEntry were registered after onPending,
+        // this would throw "nowhere to go"
         gate.answer({ decision: 'allow' });
       },
     },
@@ -281,7 +283,7 @@ test('onPending 里同步 answer 也能通（不死锁）', async () => {
   );
 });
 
-test('两个反向请求接连来：先排队，第一个应答后第二个才落盘', async () => {
+test('two reverse requests arriving back to back: the second queues, landing on disk only after the first is answered', async () => {
   const script = {
     serverRequestsDelayMs: 300,
     serverRequests: [
@@ -289,28 +291,28 @@ test('两个反向请求接连来：先排队，第一个应答后第二个才�
         method: 'interaction/requestPermission',
         params: { requestId: 'rq1', toolName: 'Bash', input: { command: 'ls' }, options: [{ optionId: 'allow', kind: 'allow_once' }, { optionId: 'deny', kind: 'deny_once' }] },
       },
-      { method: 'interaction/requestUserInput', params: { requestId: 'rq2', questions: [{ question: '继续吗', options: [{ label: '继续' }] }] } },
+      { method: 'interaction/requestUserInput', params: { requestId: 'rq2', questions: [{ question: 'continue?', options: [{ label: 'Continue' }] }] } },
     ],
   };
   await withGateSession(script, {}, async ({ gate, recordPath }) => {
     const first = await waitFor(() => gate.current());
-    assert.equal(first.kind, 'permission'); // 第二个在排队，pendingPath 只有第一个
+    assert.equal(first.kind, 'permission'); // the second is queued; pendingPath holds only the first
     assert.equal(first.requestId, 'rq1');
     gate.answer({ decision: 'allow' });
     const second = await waitFor(() => (gate.current()?.kind === 'question' ? gate.current() : undefined));
     assert.equal(second.requestId, 'rq2');
-    gate.answer({ values: ['继续'] });
+    gate.answer({ values: ['Continue'] });
     const answers = await waitFor(() => {
       const list = readRecord(recordPath).filter((m) => m.id !== undefined && m.method === undefined && m.result?.headersApplied === undefined);
       return list.length >= 2 ? list : undefined;
     });
     assert.deepEqual(answers[0].result, { decision: 'allow' });
-    assert.deepEqual(answers[1].result, { action: 'accept', content: { answers: { '继续吗': '继续' } } });
+    assert.deepEqual(answers[1].result, { action: 'accept', content: { answers: { 'continue?': 'Continue' } } });
     assert.equal(gate.current(), null);
   });
 });
 
-test('ZCE-6 F4：gate.abort() 中止当前挂起并删 pending.json，不阻塞后续排队请求', async () => {
+test('ZCE-6 F4: gate.abort() aborts the current pending and deletes pending.json without blocking later queued requests', async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'zcode-pending-abort-'));
   mockDirs.push(dir);
   const pendingPath = path.join(dir, 'pending.json');
@@ -330,7 +332,7 @@ test('ZCE-6 F4：gate.abort() 中止当前挂起并删 pending.json，不阻塞�
   });
   await waitFor(() => (gate.current()?.requestId === 'rq_abort_1' ? true : undefined));
   const p1Rejected = assert.rejects(p1, (err) => err?.name === 'ExecutorError');
-  assert.equal(gate.abort('回合已超时，中止挂起'), true);
+  assert.equal(gate.abort('turn timed out, aborting the pending request'), true);
   await p1Rejected;
 
   const second = await waitFor(() => (gate.current()?.requestId === 'rq_abort_2' ? gate.current() : undefined));
@@ -340,7 +342,7 @@ test('ZCE-6 F4：gate.abort() 中止当前挂起并删 pending.json，不阻塞�
   assert.equal(gate.current(), null);
 });
 
-test('ZCE-6 F4：gate.close() 拒掉当前与排队的挂起请求，且在飞 review() 回落后不再落盘 pending.json', async () => {
+test('ZCE-6 F4: gate.close() rejects the current and queued pending requests, and after an in-flight review() falls back it still does not write pending.json', async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'zcode-gate-close-'));
   mockDirs.push(dir);
   const pendingPath = path.join(dir, 'pending.json');
@@ -365,12 +367,13 @@ test('ZCE-6 F4：gate.close() 拒掉当前与排队的挂起请求，且在飞 r
   await waitFor(() => (pendingGate.current()?.requestId === 'rq_close_1' ? true : undefined));
   const r1 = assert.rejects(p1, (err) => err?.code === PENDING_ABORTED);
   const r2 = assert.rejects(p2, (err) => err?.code === PENDING_ABORTED);
-  assert.equal(pendingGate.close('回合已结束'), true);
+  assert.equal(pendingGate.close('turn already ended'), true);
   await Promise.all([r1, r2]);
-  assert.deepEqual(seenOnPending, ['rq_close_1'], 'close() 后排队的 rq_close_2 不得落盘或触发 onPending');
+  assert.deepEqual(seenOnPending, ['rq_close_1'], 'after close() the queued rq_close_2 must not hit disk or trigger onPending');
   assert.equal(readPending(pendingPath), null);
 
-  // 模拟在飞 review() 慢于回合结束才抛错回落：close() 后不写 pending.json、不记 gate-error
+  // simulate an in-flight review() that throws and falls back only after the turn ended: after close() no pending.json
+  // is written and no gate-error is recorded
   const events = [];
   let releaseReview;
   const fullGate = createGate({
@@ -391,7 +394,7 @@ test('ZCE-6 F4：gate.close() 拒掉当前与排队的挂起请求，且在飞 r
     options: [{ optionId: 'allow', kind: 'allow_once' }],
   });
   await waitFor(() => (typeof releaseReview === 'function' ? true : undefined));
-  fullGate.close('回合已结束');
+  fullGate.close('turn already ended');
   releaseReview();
   await assert.rejects(inflight, (err) => err?.code === PENDING_ABORTED);
   assert.equal(readPending(pendingPath), null);
