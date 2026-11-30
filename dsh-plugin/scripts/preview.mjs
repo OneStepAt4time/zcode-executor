@@ -147,20 +147,20 @@ const snap = (over) => ({
 });
 const SAMPLE_SESSIONS = [
   snap({ id: 'x_9f31c2a0', title: 'T4-board', task: 'tasks/T4-board.md', phase: 'pending', since: ago(3), repo: SAMPLE_REPO,
-    replyMarkdown: ['看板骨架已经搭完，四列拖拽都能动。', '', '`npm test` 12 例全绿，剩交互细节下一轮补。'].join('\n'),
+    replyMarkdown: ['The board skeleton is in place; all four columns drag.', '', '`npm test` 12 cases all green; interaction polish comes next round.'].join('\n'),
     pendingDetail: { kind: 'permission', toolName: 'Bash', summary: 'rm -rf node_modules && npm ci',
-      reason: '含删除操作，慢判转人工——任何越出执行副本的写入或删除一律转人工。' } }),
+      reason: 'Contains a delete operation; the slow review escalated to a human — any write or delete reaching outside the worktree escalates to a human.' } }),
   snap({ id: 'x_a1b2c3d4', title: 'T2-auth-flow', task: 'tasks/T2-auth.md', phase: 'running', since: ago(6), repo: SAMPLE_REPO,
     replyMarkdown: [
-      '会话过期的问题定位到了：',
+      'Found the session-expiry problem:',
       '',
-      '`refresh()` 在 401 后没有重试，token 就断了。',
+      '`refresh()` doesn\'t retry after a 401, so the token just breaks.',
       '',
-      '修法是给 client 加一层重试队列，过期时先续 token 再重放原请求。要点：',
+      'The fix is a retry queue on the client — on expiry renew the token first, then replay the original request. Key points:',
       '',
-      '- `authFetch()` 包一层，401 时挂进队列等续期；',
-      '- 并发请求只触发一次 `refresh()`，其余共享同一个 Promise；',
-      '- 续期失败统一抛 `SessionExpired`，路由层跳登录。',
+      '- wrap `authFetch()` so a 401 enqueues the request to await renewal;',
+      '- concurrent requests trigger `refresh()` only once, the rest sharing the same Promise;',
+      '- a failed renewal throws `SessionExpired` uniformly, and the routing layer jumps to login.',
       '',
       '```',
       'const r = await fetch(url, init);',
@@ -170,7 +170,7 @@ const SAMPLE_SESSIONS = [
       '}',
       '```',
       '',
-      '改完跑 `npm test`，两处旧用例要跟着改 mock。',
+      'After the change run `npm test`; two old cases need their mocks updated to match.',
     ].join('\n'),
     activeTool: { toolName: 'Edit', summary: 'src/auth/session.ts' },
     recentTools: [
@@ -182,7 +182,7 @@ const SAMPLE_SESSIONS = [
   snap({ id: 'x_77aa01ff', title: 'T5-rename', task: 'tasks/T5-rename.md', phase: 'running', since: ago(12), repo: SAMPLE_REPO,
     offpeakQueue: { phase: 'queued', position: 2 } }),
   snap({ id: 'x_4e0b19cc', title: 'T1-api-client', task: 'tasks/T1-api.md', phase: 'exited', lastOutcome: 'done', since: ago(2), repo: SAMPLE_REPO,
-    reply: ['client 封装完成，四个端点都有测试覆盖，npm test 41 个用例全绿。'] }),
+    reply: ['Client wrapper done; all four endpoints have test coverage, npm test 41 cases all green.'] }),
   // Five ended rows (same as reducer.test.mjs:176-182): timed out (40 min, stably outside the 30-min window; avoids the 30-min boundary to prevent jitter) / failed / cancelled (zeta-base, filtered out by this project's scope) / idle / exited
   snap({ id: 'x_11aaaaaa', title: 'T0-probe', phase: 'exited', lastOutcome: 'timeout', since: ago(40), repo: SAMPLE_REPO }),
   snap({ id: 'x_22bbbbbb', title: 'T3-flaky-test', phase: 'exited', lastOutcome: 'failed', since: ago(48), repo: SAMPLE_REPO }),
@@ -428,7 +428,7 @@ const SYMBOLS = `<svg width="0" height="0" style="position:absolute" aria-hidden
 </svg>`;
 
 const html = `<!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -511,7 +511,7 @@ const checks = [
   ['Reply collapsing in use (the running card has exactly 1 "Expand reply" button; pending and ended cards with ≤2 lines render flat with no button. The style comments also mention "Expand reply", so only button elements are counted)', (html.match(/>Expand reply<\/button>/g) ?? []).length === 1],
   ['Reply collapsed to its first two lines by default (mirrors the CC mod): the running card has exactly one zxe-peek containing two <p>', (html.match(/<div class="zxe-peek"><p>[^<]*<\/p><p>[^<]*<\/p><\/div>/g) ?? []).length === 1],
   ['Unfolded replies render flat (mirrors the CC mod): short replies of pending and ended cards use zxe-flat to show the whole text (exactly 2 DOM classes; CSS rule text not counted)', (html.match(/class="zxe-reply zxe-flat"/g) ?? []).length === 2],
-  ['Ended card reply no longer hidden: reply text "client 封装完成" appears directly in the HTML (fold=false, flat)', html.includes('client 封装完成')],
+  ['Ended card reply no longer hidden: reply text "Client wrapper done" appears directly in the HTML (fold=false, flat)', html.includes('Client wrapper done')],
   ['Ended rows clickable (2026-10-07 spec): row carries role="button"', html.includes('role="button"')],
   [`Every --dsw-* token referenced by the plugin styles is defined in THEME_CSS (missing ${missingTokens.join(', ') || 'none'})`, missingTokens.length === 0],
 ];
