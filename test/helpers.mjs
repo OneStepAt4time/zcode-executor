@@ -9,7 +9,7 @@
 // real zcode-builtin.json, 2026-09-21 checked against ZCode source 3.14.0); optionally writes an encrypted
 // credentials.json. ZCODE_DATA_BASE_DIR always points into the fixture temp dir and ZCODE_CREDENTIAL_SECRET is a
 // fixed test value — the tests never read the real ~/.zcode, and key derivation does not depend on the machine.
-import { copyFile, mkdtemp, mkdir, symlink, writeFile, rm } from 'node:fs/promises';
+import { chmod, copyFile, mkdtemp, mkdir, symlink, writeFile, rm } from 'node:fs/promises';
 import { mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { createCipheriv, randomBytes, randomUUID } from 'node:crypto';
@@ -373,6 +373,23 @@ export async function symlinkDir(target, link) {
   const type = canCreateSymlinks() ? 'dir' : 'junction';
   await symlink(path.resolve(target), link, type);
   return type;
+}
+
+/**
+ * Makes a file unreadable by this user — the "locked" file of the tests — and returns the function that undoes it
+ * (call that before the directory holding the file is cleaned up). Where files have POSIX modes every bit is taken
+ * away with chmod 000; Windows has none, so the same comes from a deny-read ACE for Everyone set with icacls (part of
+ * Windows; the group is named by its SID because its name is localized): the owner can still stat the file and
+ * rewrite the ACL, while a read fails with EPERM, which the readers treat like any other unreadable file.
+ */
+export async function makeUnreadable(file) {
+  if (hasPosixFileModes()) {
+    await chmod(file, 0o000);
+    return () => chmod(file, 0o600);
+  }
+  const acl = (args) => execFileSync('icacls', [file, ...args], { stdio: 'ignore' });
+  acl(['/deny', '*S-1-1-0:(R)']);
+  return async () => acl(['/remove:d', '*S-1-1-0']);
 }
 
 /**
