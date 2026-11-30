@@ -1,6 +1,6 @@
-// test/watch.test.mjs —— watch 子命令的行为测试（SPEC-watch-pane D）：起 node bin/zcode-executor
-// watch 子进程（ZCODE_EXECUTOR_HOME 指 mkdtemp 临时目录，轮询/去抖经环境变量调快），
-// 按行收 stdout 等想要的行出现；不碰协议层，不花额度。
+// test/watch.test.mjs — behavior tests for the watch subcommand (SPEC-watch-pane D): a node bin/zcode-executor
+// watch subprocess is started (ZCODE_EXECUTOR_HOME points at an mkdtemp temp dir; polling/debounce sped up via env vars),
+// stdout is collected per line until the wanted line appears; the protocol layer is never touched, no quota is spent.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -22,7 +22,7 @@ test.after(async () => {
 });
 
 const T = (n) => `2026-10-02T00:0${n}:00Z`;
-const DEAD_PID = 999999999; // 照 run.test.mjs 的造法：肯定不存在的 pid
+const DEAD_PID = 999999999; // built the same way as run.test.mjs: a pid that certainly does not exist
 const SEND = { type: 'executor.send', at: T(0), text: '干活', task: null };
 const delta = (text) => ({ type: 'model.streaming', payload: { assistantMessageId: 'm1', kind: 'text_delta', delta: `${text}\n` } });
 const SESSION_FILES = { state: 'state.json', last: 'last.json', pending: 'pending.json', offpeak: 'offpeak.json', lock: 'lock', events: 'events.jsonl' };
@@ -38,7 +38,7 @@ async function makeHome(entries = {}) {
 
 const entryOf = (id) => ({ id, sessionId: null, title: 't', cwd: null });
 
-/** 造 runs/<id>/ 下的文件；events 是事件数组（逐行 JSON），字符串值原样写（造坏 JSON 用）。 */
+/** Builds files under runs/<id>/; events is an array of events (one JSON per line), string values are written verbatim (for making broken JSON). */
 async function makeSession(home, id, files = {}) {
   const dir = path.join(home, 'runs', id);
   await mkdir(dir, { recursive: true });
@@ -62,12 +62,13 @@ const exitedSession = (id, endedAt = T(1)) => ({
 });
 
 /**
- * 起 watch 子进程：按行收 stdout、stderr，waitForLine 等想要的行出现（带超时，先查已有的行）。
- * 返回 { child, lines, stderrLines, exited, waitForLine }；exited 是退出码的 Promise。
+ * Starts the watch subprocess: stdout and stderr are collected per line, and waitForLine waits for the wanted line
+ * (with a timeout, checking the already-seen lines first).
+ * Returns { child, lines, stderrLines, exited, waitForLine }; exited is a Promise for the exit code.
  */
 function startWatch(home, { json = true, cwd } = {}) {
   const child = spawn(process.execPath, [BIN, 'watch', ...(json ? ['--json'] : [])], {
-    cwd: cwd ?? home, // hello 的 repo 按进程 cwd 的所属仓库算
+    cwd: cwd ?? home, // hello's repo follows the repo owning the process cwd
     env: {
       ...process.env,
       ZCODE_EXECUTOR_HOME: home,
@@ -75,7 +76,7 @@ function startWatch(home, { json = true, cwd } = {}) {
       ZCODE_EXECUTOR_WATCH_IDLE_MS: '100',
       ZCODE_EXECUTOR_WATCH_DEBOUNCE_MS: '150',
     },
-    stdio: ['ignore', 'pipe', 'pipe'], // mod 起子进程时 stdin 一开始就是关的，watch 也不看它
+    stdio: ['ignore', 'pipe', 'pipe'], // when mod spawns a subprocess its stdin starts out closed; watch does not look at it either
   });
   watchPids.push(child.pid);
   const lines = [];
@@ -95,14 +96,14 @@ function startWatch(home, { json = true, cwd } = {}) {
       try {
         obj = JSON.parse(line);
       } catch {
-        // 人读行不是 JSON
+        // a human-readable line is not JSON
       }
       for (const w of [...waiters]) {
         let hit = false;
         try {
           hit = w.test(obj, line);
         } catch {
-          hit = false; // 判定抛错当不匹配
+          hit = false; // a throwing matcher counts as no match
         }
         if (hit) {
           waiters.splice(waiters.indexOf(w), 1);
@@ -138,9 +139,9 @@ function startWatch(home, { json = true, cwd } = {}) {
       const timer = setTimeout(() => {
         const i = waiters.indexOf(waiter);
         if (i !== -1) waiters.splice(i, 1);
-        reject(new Error(`waitForLine 超时（${timeoutMs}ms）。已有 ${lines.length} 行，末尾：${lines.slice(-4).join(' | ').slice(0, 500)}`));
+        reject(new Error(`waitForLine timed out (${timeoutMs}ms). ${lines.length} lines so far, tail: ${lines.slice(-4).join(' | ').slice(0, 500)}`));
       }, timeoutMs);
-      timer.unref(); // 等到行了就 clearTimeout；没等到也不让这个计时器拖住进程
+      timer.unref(); // once the line arrives clearTimeout runs; if it never does, this timer must not hold the process open
       const waiter = {
         test: matches,
         resolve: (hit) => {
@@ -156,7 +157,7 @@ function startWatch(home, { json = true, cwd } = {}) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** promise 与超时赛跑：谁先到算谁，赢的一方清掉计时器，不给事件循环留尾巴（RULES §3）。 */
+/** Races a promise against a timeout: whichever lands first wins, and the winner clears the timer so the event loop keeps no tail (RULES §3). */
 function withinTimeout(promise, ms, onTimeout) {
   return new Promise((resolve) => {
     const timer = setTimeout(() => resolve(onTimeout), ms);
@@ -174,9 +175,9 @@ function withinTimeout(promise, ms, onTimeout) {
   });
 }
 
-// ---------- 输出的骨架 ----------
+// ---------- the skeleton of the output ----------
 
-test('watch --json：第一行 hello（带启动目录的所属仓库）、首轮每会话一行、然后 synced', async (t) => {
+test('watch --json: the first line is hello (with the startup dir\'s owning repo), then one line per session in the first round, then synced', async (t) => {
   const workParent = await mkdtemp(path.join(os.tmpdir(), 'zcode-watch-cwd-'));
   dirs.push(workParent);
   const repo = path.join(workParent, 'repo');
@@ -187,17 +188,17 @@ test('watch --json：第一行 hello（带启动目录的所属仓库）、首�
   await makeSession(home, 'x_00000002', { state: { ...EXITED_STATE, sessionId: 'x_00000002' }, last: EXITED_LAST(T(1)) });
   const w = startWatch(home, { cwd: repoReal });
   const hello = await w.waitForLine((o) => o?.type === 'hello');
-  assert.equal(hello.obj.repo, repoReal); // cwd 就是主仓库时 repo 是它自己
+  assert.equal(hello.obj.repo, repoReal); // when the cwd is the main repo itself, repo is that same path
   await w.waitForLine((o) => o?.type === 'session' && o.session.id === 'x_00000001');
   await w.waitForLine((o) => o?.type === 'session' && o.session.id === 'x_00000002');
   const synced = await w.waitForLine((o) => o?.type === 'synced');
   assert.ok(w.lines.indexOf(hello.line) < w.lines.indexOf(synced.line));
-  assert.equal(JSON.parse(w.lines[0]).type, 'hello'); // hello 是第一行
+  assert.equal(JSON.parse(w.lines[0]).type, 'hello'); // hello is the first line
 });
 
-// ---------- 空闲会话 ----------
+// ---------- idle sessions ----------
 
-test('watch --json：空闲会话改 last.json 出新行；重写同样内容不出新行', async (t) => {
+test('watch --json: rewriting last.json of an idle session emits a new line; rewriting identical content emits none', async (t) => {
   const home = await makeHome({ x_00000001: entryOf('x_00000001') });
   const lastPath = path.join(home, 'runs', 'x_00000001', 'last.json');
   await makeSession(home, 'x_00000001', { state: { ...EXITED_STATE, sessionId: 'x_00000001' }, last: EXITED_LAST(T(1)) });
@@ -208,22 +209,22 @@ test('watch --json：空闲会话改 last.json 出新行；重写同样内容不
   await writeFile(lastPath, JSON.stringify(next));
   await w.waitForLine((o) => o?.type === 'session' && o.session.id === 'x_00000001' && o.session.lastEndedAt === T(2));
   const afterChange = w.lines.length;
-  await writeFile(lastPath, JSON.stringify(next)); // 同样内容再写一遍：指纹变了、快照没变
-  await sleep(400); // 给几轮轮询的机会
-  assert.equal(w.lines.length, afterChange); // 没有新行
+  await writeFile(lastPath, JSON.stringify(next)); // identical content written again: the fingerprint changed, the snapshot did not
+  await sleep(400); // give it a few polling rounds
+  assert.equal(w.lines.length, afterChange); // no new line
   assert.ok(afterChange > afterSync);
 });
 
-// ---------- 进行中会话 ----------
+// ---------- running sessions ----------
 
 const runningSession = (home, id, extraEvents = []) =>
   makeSession(home, id, {
-    lock: { pid: process.pid }, // 活 pid：测试进程自己
+    lock: { pid: process.pid }, // a live pid: the test process itself
     state: { sessionId: id, pid: process.pid, phase: 'running', startedAt: T(0), updatedAt: T(0), current: null },
     events: [SEND, delta('第一行'), ...extraEvents],
   });
 
-test('watch --json：进行中会话追加事件出新快照，reply 变了', async (t) => {
+test('watch --json: appending events to a running session emits a new snapshot with a changed reply', async (t) => {
   const home = await makeHome({ x_00000002: entryOf('x_00000002') });
   const eventsPath = path.join(home, 'runs', 'x_00000002', 'events.jsonl');
   await runningSession(home, 'x_00000002');
@@ -236,27 +237,27 @@ test('watch --json：进行中会话追加事件出新快照，reply 变了', as
   );
 });
 
-test('watch --json：去抖窗口内连写三次，同一会话只出一到两行且最后一行最新', async (t) => {
+test('watch --json: three writes within one debounce window produce one or two lines for the same session, the last line the newest', async (t) => {
   const home = await makeHome({ x_00000003: entryOf('x_00000003') });
   const eventsPath = path.join(home, 'runs', 'x_00000003', 'events.jsonl');
   await runningSession(home, 'x_00000003');
   const w = startWatch(home);
-  await w.waitForLine((o) => o?.type === 'session' && o.session.id === 'x_00000003'); // 首轮那行
+  await w.waitForLine((o) => o?.type === 'session' && o.session.id === 'x_00000003'); // the first-round line
   const baseline = w.lines.length;
   for (const text of ['快1', '快2', '快3']) {
     await appendFile(eventsPath, `${JSON.stringify(delta(text))}\n`);
-    await sleep(40); // 150ms 的去抖窗口内连写三次
+    await sleep(40); // three writes inside the 150ms debounce window
   }
   await w.waitForLine((o) => o?.type === 'session' && o.session.id === 'x_00000003' && o.session.reply.at(-1) === '快3');
-  await sleep(300); // 等可能还没到点的输出都出来
+  await sleep(300); // wait for any output that has not come due yet
   const burst = w.lines.slice(baseline).filter((l) => l.includes('"x_00000003"'));
-  assert.ok(burst.length >= 1 && burst.length <= 2, `去抖失效：出了 ${burst.length} 行`);
-  assert.equal(JSON.parse(burst.at(-1)).session.reply.at(-1), '快3'); // 最后一行是最新内容
+  assert.ok(burst.length >= 1 && burst.length <= 2, `debounce failed: ${burst.length} lines came out`);
+  assert.equal(JSON.parse(burst.at(-1)).session.reply.at(-1), '快3'); // the last line carries the newest content
 });
 
-// ---------- 登记簿增删 ----------
+// ---------- registry additions and removals ----------
 
-test('watch --json：登记簿删会话出 removed，加会话出它的快照', async (t) => {
+test('watch --json: removing a session from the registry emits removed; adding one emits its snapshot', async (t) => {
   const home = await makeHome({ x_00000004: entryOf('x_00000004'), x_00000005: entryOf('x_00000005') });
   await makeSession(home, 'x_00000004', { state: { ...EXITED_STATE, sessionId: 'x_00000004' }, last: EXITED_LAST(T(1)) });
   await makeSession(home, 'x_00000005', { state: { ...EXITED_STATE, sessionId: 'x_00000005' }, last: EXITED_LAST(T(1)) });
@@ -274,12 +275,12 @@ test('watch --json：登记簿删会话出 removed，加会话出它的快照', 
 
 // ---------- stale ----------
 
-test('watch --json：state 写 running 而 lock 里是已退出的 pid → phase stale', async (t) => {
+test('watch --json: state says running while the lock holds an exited pid → phase stale', async (t) => {
   const home = await makeHome({ x_00000007: entryOf('x_00000007') });
   const w = startWatch(home);
   await w.waitForLine((o) => o?.type === 'synced');
   const dead = spawn(process.execPath, ['-e', 'process.exit(0)']);
-  await new Promise((resolve) => dead.once('exit', resolve)); // 先等它退干净，pid 才是死的
+  await new Promise((resolve) => dead.once('exit', resolve)); // wait for a clean exit first, so the pid is truly dead
   await makeSession(home, 'x_00000007', {
     lock: { pid: dead.pid },
     state: { sessionId: 'x_00000007', pid: dead.pid, phase: 'running', startedAt: T(0), updatedAt: T(2), current: null },
@@ -287,9 +288,9 @@ test('watch --json：state 写 running 而 lock 里是已退出的 pid → phase
   await w.waitForLine((o) => o?.type === 'session' && o.session.id === 'x_00000007' && o.session.phase === 'stale');
 });
 
-// ---------- 出错与退出 ----------
+// ---------- errors and exiting ----------
 
-test('watch --json：登记簿坏 JSON 先打 stderr 不退出，持续坏下去约 10 轮后以 1 退出', async (t) => {
+test('watch --json: a broken registry JSON first goes to stderr without exiting, and after staying broken for about 10 rounds the process exits 1', async (t) => {
   const home = await makeHome({ x_00000001: entryOf('x_00000001') });
   await makeSession(home, 'x_00000001', { state: { ...EXITED_STATE, sessionId: 'x_00000001' }, last: EXITED_LAST(T(1)) });
   const w = startWatch(home);
@@ -297,35 +298,35 @@ test('watch --json：登记簿坏 JSON 先打 stderr 不退出，持续坏下去
   await writeFile(path.join(home, 'sessions.json'), '{broken');
   await waitFor(() => (w.stderrLines.some((l) => l.startsWith('watch:')) ? w.stderrLines : undefined));
   const early = await withinTimeout(w.exited, 250, 'alive');
-  assert.equal(early, 'alive'); // 第一轮读坏不退出
+  assert.equal(early, 'alive'); // the first round reading broken JSON does not exit
   const code = await withinTimeout(w.exited, 8000, 'timeout');
-  assert.equal(code, 1); // 持续坏下去：10 轮后以 1 退出
+  assert.equal(code, 1); // it stays broken: after 10 rounds the process exits 1
 });
 
-test('watch --json：启动时登记簿就是坏的 → 不发 synced，以 1 退出', async (t) => {
+test('watch --json: the registry is broken at startup → no synced is emitted and the process exits 1', async (t) => {
   const home = await makeHome();
   await writeFile(path.join(home, 'sessions.json'), '{broken');
   const w = startWatch(home);
   const code = await withinTimeout(w.exited, 8000, 'timeout');
   assert.equal(code, 1);
-  assert.equal(w.lines.some((l) => l.includes('"synced"')), false); // 首轮没读成：synced 永远不发
+  assert.equal(w.lines.some((l) => l.includes('"synced"')), false); // the first round never read cleanly: synced is never emitted
 });
 
-test('watch --json：读端关闭后触发一次变化，进程以 0 退出（EPIPE）', async (t) => {
+test('watch --json: a change triggered after the read end is closed makes the process exit 0 (EPIPE)', async (t) => {
   const home = await makeHome({ x_00000001: entryOf('x_00000001') });
   const lastPath = path.join(home, 'runs', 'x_00000001', 'last.json');
   await makeSession(home, 'x_00000001', { state: { ...EXITED_STATE, sessionId: 'x_00000001' }, last: EXITED_LAST(T(1)) });
   const w = startWatch(home);
   await w.waitForLine((o) => o?.type === 'synced');
   w.child.stdout.destroy();
-  await writeFile(lastPath, JSON.stringify(EXITED_LAST(T(3)))); // 触发一次变化，写已断的管道
+  await writeFile(lastPath, JSON.stringify(EXITED_LAST(T(3)))); // trigger a change, writing into the broken pipe
   const code = await withinTimeout(w.exited, 5000, 'timeout');
   assert.equal(code, 0);
 });
 
-// ---------- 快照内容 ----------
+// ---------- snapshot content ----------
 
-test('watch --json：会话在运行期间结束，reply 保留事件里算好的那几行', async (t) => {
+test('watch --json: a session that ends while running keeps the reply lines computed from the events', async (t) => {
   const home = await makeHome({ x_00000008: entryOf('x_00000008') });
   const dir = path.join(home, 'runs', 'x_00000008');
   await runningSession(home, 'x_00000008');
@@ -333,17 +334,17 @@ test('watch --json：会话在运行期间结束，reply 保留事件里算好�
   await w.waitForLine((o) => o?.type === 'synced');
   await appendFile(path.join(dir, 'events.jsonl'), `${JSON.stringify(delta('第二行'))}\n`);
   await w.waitForLine((o) => o?.type === 'session' && o.session.id === 'x_00000008' && o.session.reply.at(-1) === '第二行');
-  // 回合结束：state 改 exited、写 last.json——lastText 与事件里的回复不同
+  // the turn ends: state flips to exited and last.json is written — its lastText differs from the events' reply
   await writeFile(path.join(dir, 'state.json'), JSON.stringify({ sessionId: 'x_00000008', pid: DEAD_PID, phase: 'exited', startedAt: T(0), updatedAt: T(2), current: null }));
   await writeFile(path.join(dir, 'last.json'), JSON.stringify({ outcome: 'done', lastText: '拼接成一条的尾巴', startedAt: T(0), endedAt: T(2), task: null }));
   await w.waitForLine((o) => o?.type === 'session' && o.session.id === 'x_00000008' && o.session.phase === 'exited');
   const finalLine = w.lines.filter((l) => l.includes('"x_00000008"')).at(-1);
   const finalSnap = JSON.parse(finalLine).session;
-  assert.deepEqual(finalSnap.reply, ['第一行', '第二行']); // 保留事件里的回复，不回退 lastText
-  assert.equal(finalSnap.lastEndOutcome, 'done'); // SPEC 新增字段：结束结果
+  assert.deepEqual(finalSnap.reply, ['第一行', '第二行']); // the events' reply is kept, no fallback to lastText
+  assert.equal(finalSnap.lastEndOutcome, 'done'); // a SPEC-added field: the ending outcome
 });
 
-test('watch --json：有 pending.json 的会话快照 phase 是 pending', async (t) => {
+test('watch --json: a session with a pending.json snapshots as phase pending', async (t) => {
   const home = await makeHome({ x_00000009: entryOf('x_00000009') });
   await makeSession(home, 'x_00000009', {
     lock: { pid: process.pid },
@@ -354,7 +355,7 @@ test('watch --json：有 pending.json 的会话快照 phase 是 pending', async 
   await w.waitForLine((o) => o?.type === 'session' && o.session.id === 'x_00000009' && o.session.phase === 'pending');
 });
 
-test('watch --json：hello.repo 与同仓库会话快照的 repo 相等（真 git 仓库）', async (t) => {
+test('watch --json: hello.repo equals the repo in a same-repo session snapshot (a real git repo)', async (t) => {
   const workParent = await mkdtemp(path.join(os.tmpdir(), 'zcode-watch-repo-'));
   dirs.push(workParent);
   const repo = path.join(workParent, 'repo');
@@ -366,25 +367,25 @@ test('watch --json：hello.repo 与同仓库会话快照的 repo 相等（真 gi
   const hello = await w.waitForLine((o) => o?.type === 'hello');
   const snap = await w.waitForLine((o) => o?.type === 'session' && o.session.id === 'x_0000000a');
   assert.equal(hello.obj.repo, repoReal);
-  assert.equal(snap.obj.session.repo, repoReal); // 会话所属仓库与 hello 同一口径（都是真实路径）
+  assert.equal(snap.obj.session.repo, repoReal); // the session's owning repo matches hello's standard (both real paths)
 });
 
-// ---------- 人读输出 ----------
+// ---------- human-readable output ----------
 
-test('watch 不带 --json：人读文字变化才出新行，不含 JSON', async (t) => {
+test('watch without --json: a new line appears only when the human-readable text changes, and never contains JSON', async (t) => {
   const home = await makeHome({ x_00000001: entryOf('x_00000001') });
   const dir = path.join(home, 'runs', 'x_00000001');
-  await makeSession(home, 'x_00000001', {}); // 没有任何状态文件：首轮是「空闲」
+  await makeSession(home, 'x_00000001', {}); // no state files at all: the first round is "idle"
   const w = startWatch(home, { json: false });
   const first = await w.waitForLine((o, line) => line.startsWith('x_00000001'));
-  assert.ok(first.line.includes('idle'), `首轮该是空闲：${first.line}`);
-  // 阶段从 idle 变 exited：人读文字确实变了，必须出新行
+  assert.ok(first.line.includes('idle'), `the first round should be idle: ${first.line}`);
+  // the phase moves from idle to exited: the human-readable text really changed, so a new line is mandatory
   await makeSession(home, 'x_00000001', {
     state: { ...EXITED_STATE, sessionId: 'x_00000001' },
     last: EXITED_LAST(T(1)),
   });
   const next = await w.waitForLine((o, line) => line.startsWith('x_00000001') && line.includes('ended'));
   assert.notEqual(next.line, first.line);
-  assert.ok(w.lines.every((l) => !l.trimStart().startsWith('{')), '人读模式不该有 JSON 行');
+  assert.ok(w.lines.every((l) => !l.trimStart().startsWith('{')), 'human-readable mode must not emit JSON lines');
   assert.ok(w.lines.every((l) => !l.includes('"type"')));
 });
