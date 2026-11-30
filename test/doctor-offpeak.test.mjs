@@ -364,7 +364,7 @@ test('闲时服务地址不合法：不带参数的 doctor 报 ⑤ 暂时不可�
   const only = await runDoctor(['doctor', '--offpeak', '--json'], { envOverrides });
   assert.equal(only.status, 1);
   assert.equal(only.stdout, '');
-  assert.match(only.stderr, /^doctor: 闲时服务地址必须是 https/m);
+  assert.match(only.stderr, /^doctor: the off-peak service address must be https/m);
 });
 
 // ---------- 直接调 runOffPeakCheck：暂时性失败、重跑、形状不对（SPEC-offpeak F「补充分类」） ----------
