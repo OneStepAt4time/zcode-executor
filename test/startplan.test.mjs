@@ -1,5 +1,6 @@
-// start plan 投递的纯函数单测（lib/startplan-provider.mjs，decisions D21）。
-// 只测形状与报错；内置配置夹具照真机 zcode-builtin.json 的 start plan 条目形状（2026-09-29 本机 3.14.1）。
+// Pure-function unit tests for start-plan delivery (lib/startplan-provider.mjs, decisions D21).
+// Only shape and error cases are tested; the builtin config fixture follows the start plan entry shape of the real
+// zcode-builtin.json (local App 3.14.1 on 2026-09-29).
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { ExecutorError } from '../lib/errors.mjs';
@@ -19,7 +20,7 @@ test.after(async () => {
   for (const dir of dirs) await rm(dir, { recursive: true, force: true });
 });
 
-/** 内置配置夹具：providerRules 与 modelRules 的形状照真机（modelRules 给 startplan-provider 不用，只放条目）。 */
+/** Builtin config fixture: providerRules and modelRules shaped like the real thing (modelRules are unused by startplan-provider; entries only). */
 function builtinConfig({ families = ['bigmodel', 'zai'], models = ['GLM-5.3-Flash', 'GLM-5.2', 'GLM-5-Turbo'], revision = 'mock-revision-1' } = {}) {
   return {
     revision,
@@ -41,23 +42,23 @@ function builtinConfig({ families = ['bigmodel', 'zai'], models = ['GLM-5.3-Flas
   };
 }
 
-test('startplan：providerId 按族拼，族不对抛 ExecutorError(2)', () => {
+test('startplan: providerId is composed per family; a wrong family throws ExecutorError(2)', () => {
   assert.equal(startPlanProviderId('bigmodel'), 'account:bigmodel-start-plan');
   assert.equal(startPlanProviderId('zai'), 'account:zai-start-plan');
   assert.throws(() => startPlanProviderId('team'), (err) => err instanceof ExecutorError && err.exitCode === 2);
 });
 
-test('startplan：模型表从内置条目的 builtinModelIds 来', () => {
+test('startplan: the model table comes from the builtinModelIds of the builtin entry', () => {
   assert.deepEqual(startPlanModelIds(builtinConfig(), 'bigmodel'), ['GLM-5.3-Flash', 'GLM-5.2', 'GLM-5-Turbo']);
 });
 
-test('startplan：内置文件没条目、providerRules 不是数组 → 模型表 null（交给调用方报接口变了）', () => {
+test('startplan: builtin file without entries or non-array providerRules → model table null (the caller reports the interface change)', () => {
   assert.equal(startPlanModelIds({ config: { providerConfigRules: { providerRules: [] } } }, 'bigmodel'), null);
   assert.equal(startPlanModelIds({ config: {} }, 'bigmodel'), null);
   assert.equal(startPlanModelIds(null, 'bigmodel'), null);
 });
 
-test('startplan：授权配置形状与闲时同款，revision 前缀是 zcode-executor-start-plan', () => {
+test('startplan: the account config has the same shape as off-peak, with the revision prefix zcode-executor-start-plan', () => {
   const config = buildStartPlanAccountConfig({ family: 'bigmodel', basedOnZCodeBuiltinRevision: 'zcode-builtin:rev:hash', now: 1234 });
   assert.deepEqual(config, {
     revision: 'zcode-executor-start-plan:1234',
@@ -67,31 +68,31 @@ test('startplan：授权配置形状与闲时同款，revision 前缀是 zcode-e
   });
 });
 
-test('startplan：授权配置缺 basedOnZCodeBuiltinRevision 抛 ExecutorError(2)', () => {
+test('startplan: account config without basedOnZCodeBuiltinRevision throws ExecutorError(2)', () => {
   assert.throws(() => buildStartPlanAccountConfig({ family: 'bigmodel' }), (err) => err instanceof ExecutorError && err.exitCode === 2);
 });
 
-test('startplan：send 参数——modelSelection 加 options、modelExecution 是 execution 作用域，没有 requestAuth', () => {
+test('startplan: send params — modelSelection gains options, modelExecution is the execution scope, and there is no requestAuth', () => {
   const params = buildStartPlanSendParams({ family: 'bigmodel', modelId: 'GLM-5.3-Flash', reasoningLevel: 'high' });
   assert.deepEqual(params, {
     modelSelection: { providerId: 'account:bigmodel-start-plan', modelId: 'GLM-5.3-Flash', options: { reasoningLevel: 'high' } },
     modelExecution: { selectionScope: 'execution', memoryExtraction: 'skip' },
   });
-  // 思考等级为空不带 options（同 buildModelSelection）
+  // An empty reasoning level ships no options (same as buildModelSelection)
   const bare = buildStartPlanSendParams({ family: 'zai', modelId: 'GLM-5.2' });
   assert.deepEqual(bare.modelSelection, { providerId: 'account:zai-start-plan', modelId: 'GLM-5.2' });
 });
 
-test('startplan：send 参数缺 modelId 抛 ExecutorError(2)', () => {
+test('startplan: send params without modelId throw ExecutorError(2)', () => {
   assert.throws(() => buildStartPlanSendParams({ family: 'bigmodel' }), (err) => err instanceof ExecutorError && err.exitCode === 2);
 });
 
-test('startplan：send 参数与授权配置里查不到任何凭据形状的字段（JWT 走反向请求，不进 send 参数）', () => {
+test('startplan: neither the send params nor the account config contains any credential-shaped field (the JWT goes through the reverse request, never into send params)', () => {
   const params = JSON.stringify(buildStartPlanSendParams({ family: 'bigmodel', modelId: 'GLM-5.3-Flash', reasoningLevel: 'high' }));
   assert.equal(/jwt|apiKey|requestAuth|Bearer/i.test(params), false);
 });
 
-test('startplan：builtinRevision 可从 offpeak-provider 复用（读真机形状的内置文件）', async () => {
+test('startplan: builtinRevision can be reused from offpeak-provider (reads a builtin file shaped like the real one)', async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'zcode-startplan-test-'));
   dirs.push(dir);
   const file = path.join(dir, 'zcode-builtin.json');

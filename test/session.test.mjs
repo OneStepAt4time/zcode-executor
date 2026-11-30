@@ -1,7 +1,7 @@
-// lib/session.mjs 的行为测试：attachSession / Session / settleTurn。
-// 全部对 test/mock-appserver.mjs 跑（T0.3 的 helpers），不发真机 session/send，不花额度。
-// 3.12 起每个回合前 mock 会要一次 provider 运行时头（verified.md「3.12.2 直连探针实测」表第 5 行），spawn 都带
-// providerAuth 答 startMock 的 key，回合才跑得起来。
+// Behavior tests for lib/session.mjs: attachSession / Session / settleTurn.
+// Everything runs against test/mock-appserver.mjs (the T0.3 helpers): no real-app session/send, no quota spent.
+// From 3.12 on the mock asks for provider runtime headers before every turn (verified.md "3.12.2 direct-probe
+// measurements" table row 5), so every spawn passes providerAuth answering with the startMock key, otherwise no turn can run.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, rm, mkdtemp } from 'node:fs/promises';
@@ -23,8 +23,8 @@ test.after(async () => {
 
 const SESSION_ID = 'sess_test-1';
 
-// 起 mock + 客户端 + attach 会话的公共壳；eventsPath 在临时目录里由本壳指定（路径约定归调用者）。
-// spawn 失败也要清临时目录、收掉起了一半的客户端（T2.7 第 3 条）
+// Common shell for mock + client + attached session; eventsPath is chosen by this shell inside a temp dir (the path convention belongs to the caller).
+// A spawn failure must still clean temp dirs and shut down the half-started client (T2.7 item 3)
 async function withSession(script, opts, fn) {
   const mock = await startMock({ script });
   mockDirs.push(mock.dir);
@@ -49,7 +49,8 @@ async function withSession(script, opts, fn) {
       onEvent: opts.onEvent,
       secrets: opts.secrets,
     });
-    // 闲时回合要先推授权（mock 照真机：没推或版本号不对，回合报 provider_not_found）
+    // Off-peak turns need the account config pushed first (mock mirrors the real app: without it or with a wrong
+    // revision, the turn fails with provider_not_found)
     if (opts.authorizeOffPeak) {
       await client.request(
         'provider/updateAccountConfig',
@@ -63,7 +64,7 @@ async function withSession(script, opts, fn) {
   }
 }
 
-test('settleTurn：completed → done，lastText 拼接 text_delta，usage 透传；无 assistantMessageId 时 lastMessageText 与 lastText 相等', () => {
+test('settleTurn: completed → done, lastText joins text_delta, usage passed through; without assistantMessageId lastMessageText equals lastText', () => {
   const settled = settleTurn([
     { type: 'turn.started', payload: {} },
     { type: 'model.streaming', payload: { kind: 'text_delta', delta: '你好' } },
@@ -74,10 +75,10 @@ test('settleTurn：completed → done，lastText 拼接 text_delta，usage 透�
   assert.deepEqual(settled, {
     outcome: 'done', reason: null, lastText: '你好，世界', lastMessageText: '你好，世界',
     usage: { totalTokens: 42 }, errorCode: null, errorReason: null,
-  }); // 事件没有 assistantMessageId（旧形状）：全部 delta 算同一条消息，两字段相等
+  }); // events carry no assistantMessageId (old shape): all deltas count as one message, both fields equal
 });
 
-test('settleTurn：lastMessageText 只取最后一个 assistantMessageId 的 delta（最终回复），lastText 仍是整回合拼接', () => {
+test('settleTurn: lastMessageText only takes deltas of the last assistantMessageId (the final reply); lastText still joins the whole turn', () => {
   const settled = settleTurn([
     { type: 'turn.started', payload: {} },
     { type: 'model.streaming', payload: { assistantMessageId: 'm1', kind: 'text_delta', delta: '我先读任务单。' } },
@@ -88,17 +89,17 @@ test('settleTurn：lastMessageText 只取最后一个 assistantMessageId 的 del
   ]);
   assert.equal(settled.lastText, '我先读任务单。开始改代码。改完了，测试全绿。');
   assert.equal(settled.lastMessageText, '改完了，测试全绿。');
-  assert.equal(settleTurn([]).lastMessageText, ''); // 空回合两字段都是空串
+  assert.equal(settleTurn([]).lastMessageText, ''); // empty turn: both fields are empty strings
 });
 
-test('settleTurn：failed 的 error.code 统一成字符串放进 errorCode，没有 code 为 null', () => {
+test('settleTurn: a failed error.code is normalized to a string in errorCode; without a code it is null', () => {
   assert.equal(settleTurn([{ type: 'turn.failed', payload: { error: { code: 1308, message: 'x' } } }]).errorCode, '1308');
   assert.equal(settleTurn([{ type: 'turn.failed', payload: { error: { code: '3104', message: 'x' } } }]).errorCode, '3104');
   assert.equal(settleTurn([{ type: 'turn.failed', payload: { error: { message: 'x' } } }]).errorCode, null);
   assert.equal(settleTurn([{ type: 'turn.started', payload: {} }]).errorCode, null);
 });
 
-test('settleTurn：failed 带 error.message', () => {
+test('settleTurn: failed carries error.message', () => {
   const failed = settleTurn([{ type: 'turn.failed', payload: { error: { code: 1308, message: 'prompt is running' } } }]);
   assert.equal(failed.outcome, 'failed');
   assert.equal(failed.reason, 'prompt is running');
@@ -106,24 +107,24 @@ test('settleTurn：failed 带 error.message', () => {
   assert.equal(none.outcome, null);
 });
 
-// 六种 resultType 各一条（2026-09-21 对照 ZCode 源码：非 success 也走 turn.completed，不走 turn.failed；
-// 结束事件只有这两个）
-test('settleTurn：resultType 缺省 → done', () => {
+// One case per resultType (2026-09-21, checked against ZCode source: non-success still goes through turn.completed,
+// not turn.failed; these two are the only end events)
+test('settleTurn: missing resultType → done', () => {
   const settled = settleTurn([{ type: 'turn.completed', payload: { usage: { totalTokens: 3 } } }]);
   assert.deepEqual(settled, { outcome: 'done', reason: null, lastText: '', lastMessageText: '', usage: { totalTokens: 3 }, errorCode: null, errorReason: null });
 });
 
-test('settleTurn：resultType null 也算缺省 → done', () => {
+test('settleTurn: null resultType also counts as missing → done', () => {
   const settled = settleTurn([{ type: 'turn.completed', payload: { resultType: null, usage: { totalTokens: 3 } } }]);
   assert.deepEqual(settled, { outcome: 'done', reason: null, lastText: '', lastMessageText: '', usage: { totalTokens: 3 }, errorCode: null, errorReason: null });
 });
 
-test('settleTurn：resultType success → done', () => {
+test('settleTurn: resultType success → done', () => {
   const settled = settleTurn([{ type: 'turn.completed', payload: { resultType: 'success', usage: { totalTokens: 4 } } }]);
   assert.deepEqual(settled, { outcome: 'done', reason: null, lastText: '', lastMessageText: '', usage: { totalTokens: 4 }, errorCode: null, errorReason: null });
 });
 
-test('settleTurn：resultType cancelled → outcome cancelled，reason 说明被叫停', () => {
+test('settleTurn: resultType cancelled → outcome cancelled, reason explains the stop', () => {
   const settled = settleTurn([{ type: 'turn.completed', payload: { resultType: 'cancelled', usage: { totalTokens: 0 } } }]);
   assert.deepEqual(settled, {
     outcome: 'cancelled',
@@ -136,31 +137,31 @@ test('settleTurn：resultType cancelled → outcome cancelled，reason 说明被
   });
 });
 
-test('settleTurn：resultType error_max_turns → failed，reason 带 resultType 值', () => {
+test('settleTurn: resultType error_max_turns → failed, reason carries the resultType value', () => {
   const settled = settleTurn([{ type: 'turn.completed', payload: { resultType: 'error_max_turns' } }]);
   assert.equal(settled.outcome, 'failed');
   assert.equal(settled.reason, 'turn.completed resultType=error_max_turns');
 });
 
-test('settleTurn：resultType error_max_budget → failed', () => {
+test('settleTurn: resultType error_max_budget → failed', () => {
   const settled = settleTurn([{ type: 'turn.completed', payload: { resultType: 'error_max_budget' } }]);
   assert.equal(settled.outcome, 'failed');
   assert.equal(settled.reason, 'turn.completed resultType=error_max_budget');
 });
 
-test('settleTurn：resultType error_during_execution → failed', () => {
+test('settleTurn: resultType error_during_execution → failed', () => {
   const settled = settleTurn([{ type: 'turn.completed', payload: { resultType: 'error_during_execution' } }]);
   assert.equal(settled.outcome, 'failed');
   assert.equal(settled.reason, 'turn.completed resultType=error_during_execution');
 });
 
-test('settleTurn：resultType error_max_tool_calls → failed', () => {
+test('settleTurn: resultType error_max_tool_calls → failed', () => {
   const settled = settleTurn([{ type: 'turn.completed', payload: { resultType: 'error_max_tool_calls' } }]);
   assert.equal(settled.outcome, 'failed');
   assert.equal(settled.reason, 'turn.completed resultType=error_max_tool_calls');
 });
 
-test('attach 后 send：事件依次落盘，outcome done，lastText 与 usage 正确', async () => {
+test('send after attach: events land on disk in order, outcome done, lastText and usage correct', async () => {
   const script = {
     turns: [
       {
@@ -178,7 +179,7 @@ test('attach 后 send：事件依次落盘，outcome done，lastText 与 usage �
     assert.equal(result.reason, null);
     assert.equal(result.lastText, '你好，世界');
     assert.deepEqual(result.usage, { totalTokens: 0 });
-    assert.match(result.startedAt, /^\d{4}-\d{2}-\d{2}T/); // ISO 8601（RULES §6）
+    assert.match(result.startedAt, /^\d{4}-\d{2}-\d{2}T/); // ISO 8601 (RULES §6)
     assert.match(result.endedAt, /^\d{4}-\d{2}-\d{2}T/);
     const raw = await readFile(eventsPath, 'utf8');
     const events = raw
@@ -193,7 +194,7 @@ test('attach 后 send：事件依次落盘，outcome done，lastText 与 usage �
   });
 });
 
-test('剧本开 runtimeHeaders 且 spawn 没给 providerAuth → 回合在模型请求前失败，reason 说明缺哪个 provider 的 key', async () => {
+test('scenario enables runtimeHeaders and spawn gave no providerAuth → the turn fails before the model request, reason names the provider missing a key', async () => {
   const script = { runtimeHeaders: true, turns: [{ events: [{ type: 'model.streaming', payload: { kind: 'text_delta', delta: '不该到' } }] }] };
   const mock = await startMock({ script });
   mockDirs.push(mock.dir);
@@ -211,7 +212,7 @@ test('剧本开 runtimeHeaders 且 spawn 没给 providerAuth → 回合在模型
   }
 });
 
-test('剧本 fail → outcome failed，reason 是剧本里的 message', async () => {
+test('scenario fails the turn → outcome failed, reason is the message from the scenario', async () => {
   const script = {
     turns: [{ fail: { code: 1308, message: 'prompt is running' } }],
   };
@@ -222,43 +223,44 @@ test('剧本 fail → outcome failed，reason 是剧本里的 message', async ()
   });
 });
 
-test('只有未知结束事件 → 不结算，outcome null', async () => {
+test('only an unknown end event → not settled, outcome null', async () => {
   const script = {
     turns: [
       {
-        hang: true, // 挡住引擎自动推的 turn.completed，制造「只有未知事件」
+        hang: true, // block the engine-pushed turn.completed to create an "unknown event only" turn
         events: [
-          // 随便一个不在事件枚举里的类型（旧协议里那个已删的收尾事件也在其列）
+          // Any type outside the event enum (the removed end event of the old protocol is among these)
           { type: 'turn.finished', payload: { status: 'success', inputTokens: 1, outputTokens: 4, totalTokens: 5 } },
         ],
       },
     ],
   };
   await withSession(script, {}, async ({ session }) => {
-    // 2026-09-21 对照 ZCode 源码：结束事件只有 turn.completed / turn.failed，
-    // 未知事件只落盘、不结算；回合要等真正的结束事件（这里等不到，按超时收）
+    // 2026-09-21, checked against ZCode source: the only end events are turn.completed / turn.failed;
+    // unknown events are only written to disk, never settle; the turn waits for a real end event (never arrives
+    // here, so it ends by timeout)
     const result = await session.send('hi', { timeoutMs: 300 });
     assert.equal(result.outcome, 'timeout');
     assert.deepEqual(result.usage, null);
   });
 });
 
-test('hang + timeoutMs → outcome timeout，mock 记录里的 session/stop 带 id（请求，不是通知）', async () => {
+test('hang + timeoutMs → outcome timeout, and the session/stop in the mock record carries an id (a request, not a notification)', async () => {
   const script = { turns: [{ hang: true }] };
   await withSession(script, {}, async ({ session, recordPath }) => {
     const startedAt = Date.now();
     const result = await session.send('hi', { timeoutMs: 300 });
     assert.equal(result.outcome, 'timeout');
     assert.match(result.reason, /turn timed out/);
-    // 宽限期最多 5 秒（任务单定死），总耗时应略高于 300ms + 5s，不能无限等
+    // Grace period is capped at 5 seconds (fixed by the task spec); total elapsed should be a bit over 300ms + 5s, never unbounded
     assert.ok(Date.now() - startedAt < 8000);
     const record = readRecord(recordPath);
-    // 2026-09-21 对照 ZCode 源码：app-server 忽略无 id 的消息，session/stop 必须带 id 才会被处理
+    // 2026-09-21, checked against ZCode source: app-server ignores messages without id; session/stop must carry one to be handled
     assert.ok(record.some((m) => m.method === 'session/stop' && m.id !== undefined));
   });
 });
 
-test('exitAfter session/send → outcome exited，reason 带退出码', async () => {
+test('exitAfter session/send → outcome exited, reason carries the exit code', async () => {
   const script = { exitAfter: 'session/send' };
   await withSession(script, {}, async ({ session }) => {
     const result = await session.send('hi');
@@ -267,7 +269,7 @@ test('exitAfter session/send → outcome exited，reason 带退出码', async ()
   });
 });
 
-test('两次 send 串行：第二回合 lastText 独立，两回合事件都在', async () => {
+test('two sends run serially: the second turn has its own lastText, and both turns left events', async () => {
   const script = {
     turns: [
       { events: [{ type: 'model.streaming', payload: { kind: 'text_delta', delta: '第一回合' } }] },
@@ -290,8 +292,9 @@ test('两次 send 串行：第二回合 lastText 独立，两回合事件都在'
   });
 });
 
-test('回合中 steer 走 v4/command sendText（requestedDelivery guide）：delivery queue，events 有 turn.steerQueued', async () => {
-  // 会话得先 session/create 建（v4 网关只认建过的会话，2026-09-21 本机探针），attach 用建出来的 id
+test('steer mid-turn goes through v4/command sendText (requestedDelivery guide): delivery queue, events include turn.steerQueued', async () => {
+  // The session must first be created via session/create (the v4 gateway only accepts created sessions,
+  // local probe 2026-09-21); attach uses the created id
   const script = {
     turns: [{ events: [{ type: 'model.streaming', payload: { kind: 'text_delta', delta: '慢慢来' }, delayMs: 400 }] }],
   };
@@ -314,7 +317,8 @@ test('回合中 steer 走 v4/command sendText（requestedDelivery guide）：del
     const eventsPath = path.join(mock.dir, 'nested', 'events.jsonl');
     const session = await attachSession({ client, sessionId: created.session.sessionId, cwd: mock.dir, eventsPath, resume: false });
     const sendPromise = session.send('慢慢跑');
-    // 等 turn.started 落盘再插话：mock 收到 send 就置了 activeTurn，此刻 v4 sendText 走排队的 guide 路径
+    // Wait for turn.started to land on disk before steering: the mock sets activeTurn as soon as the send arrives,
+    // so at this moment the v4 sendText takes the queueing guide path
     await waitFor(async () => {
       try {
         return (await readFile(eventsPath, 'utf8')).includes('turn.started') ? true : undefined;
@@ -328,13 +332,14 @@ test('回合中 steer 走 v4/command sendText（requestedDelivery guide）：del
     assert.equal(ack.status, 'accepted');
     const result = await sendPromise;
     assert.equal(result.outcome, 'done');
-    assert.equal(result.lastText, '慢慢来'); // 插话不混进本回合的正文
-    // 记录文件：v4/command 的信封确实发出去了，type 与 requestedDelivery 都对
+    assert.equal(result.lastText, '慢慢来'); // the steer text does not mix into this turn's body
+    // Record file: the v4/command envelope really went out, with the right type and requestedDelivery
     const envelope = readRecord(mock.recordPath).filter((m) => m.method === 'v4/command').pop();
     assert.equal(envelope.params.type, 'sendText');
     assert.equal(envelope.params.payload.text, '插一句');
     assert.equal(envelope.params.payload.requestedDelivery, 'guide');
-    // 旧事件流照推 steer 生命周期事件（2026-09-21 对照 ZCode 源码：steerQueued/steerDrained 是普通回合事件）
+    // The old event stream still carries the steer lifecycle events (2026-09-21, checked against ZCode source:
+    // steerQueued/steerDrained are ordinary turn events)
     const events = (await readFile(eventsPath, 'utf8')).split('\n').filter((l) => l.trim()).map((l) => JSON.parse(l));
     const queued = events.find((e) => e.type === 'turn.steerQueued');
     assert.equal(queued.payload.input, '插一句');
@@ -346,11 +351,13 @@ test('回合中 steer 走 v4/command sendText（requestedDelivery guide）：del
   }
 });
 
-test('空闲时 steer → 抛 ExecutorError（delivery=startNow），自动发 v4 stop 叫停计划外回合', async () => {
-  // 2026-09-21 对照 ZCode 源码：空闲会话收到 sendText 直接起新回合（startNow）；runner 的观察点
-  // 500ms 一轮，插话可能在回合收尾后才到——这已是计划外的回合，steer 要立刻叫停并按失败处理。
-  // 会话先 session/create（v4 网关只认建过的）；空闲时 sendText 会拿第 0 个 turn 直接起新回合，
-  // delayMs 300 让计划外回合跑得够久，v4 stop 才落在活动回合里（叫停以 cancelled 收尾）
+test('steer while idle → throws ExecutorError (delivery=startNow) and automatically sends a v4 stop to kill the unplanned turn', async () => {
+  // 2026-09-21, checked against ZCode source: an idle session that receives sendText starts a new turn right away
+  // (startNow); the runner observes in 500ms rounds, so a steer may arrive after the turn has finished — that is an
+  // unplanned turn, and steer must stop it immediately and treat it as a failure.
+  // The session is created first (the v4 gateway only accepts created ones); while idle, sendText starts a new turn
+  // using turn 0 directly; delayMs 300 keeps the unplanned turn alive long enough that the v4 stop lands inside an
+  // active turn (the stop ends it as cancelled)
   const script = {
     turns: [{ events: [{ type: 'model.streaming', payload: { kind: 'text_delta', delta: '不该跑' }, delayMs: 300 }] }],
   };
@@ -379,9 +386,9 @@ test('空闲时 steer → 抛 ExecutorError（delivery=startNow），自动发 v
       assert.equal(typeof err.details.commandId, 'string');
       return true;
     });
-    // 叫停真的发了：mock 记录里有 type:'stop' 的 v4/command
+    // The stop really went out: the mock record has a v4/command with type:'stop'
     await waitFor(async () => (readRecord(mock.recordPath).some((m) => m.method === 'v4/command' && m.params?.type === 'stop') ? true : undefined));
-    // 计划外回合被叫停收尾：事件文件里随后有 resultType:'cancelled' 的 turn.completed
+    // The unplanned turn was ended by the stop: the events file then has a turn.completed with resultType:'cancelled'
     await waitFor(async () => {
       try {
         const events = (await readFile(eventsPath, 'utf8')).split('\n').filter((l) => l.trim()).map((l) => JSON.parse(l));
@@ -396,8 +403,8 @@ test('空闲时 steer → 抛 ExecutorError（delivery=startNow），自动发 v
   }
 });
 
-test('steer 指向不存在的会话 → 抛 proto.sessionNotFound', async () => {
-  // SESSION_ID 从没在 mock 里 session/create 过：v4 网关只查会话存在与否（本机探针 2026-09-21）
+test('steer aimed at a nonexistent session → throws proto.sessionNotFound', async () => {
+  // SESSION_ID was never session/create'd in the mock: the v4 gateway only checks session existence (local probe 2026-09-21)
   await withSession({}, {}, async ({ session }) => {
     await assert.rejects(session.steer('插不进'), (err) => {
       assert.match(err.message, /proto\.sessionNotFound/);
@@ -408,7 +415,7 @@ test('steer 指向不存在的会话 → 抛 proto.sessionNotFound', async () =>
   });
 });
 
-test('回合中再发 session/send 仍被拒 -32010（插话已改走 v4/command，不再发它）', async () => {
+test('a second session/send mid-turn is still rejected with -32010 (steering moved to v4/command, this no longer sends it)', async () => {
   const script = {
     turns: [
       {
@@ -418,7 +425,8 @@ test('回合中再发 session/send 仍被拒 -32010（插话已改走 v4/command
   };
   await withSession(script, {}, async ({ session, client, eventsPath, recordPath }) => {
     const sendPromise = session.send('慢慢跑');
-    // 等 turn.started 落盘：它由 mock 在 activeTurn 置位之后推，此刻再发 session/send 必撞 -32010
+    // Wait for turn.started to land on disk: the mock pushes it after setting activeTurn, so another session/send
+    // now must hit -32010
     await waitFor(async () => {
       try {
         return (await readFile(eventsPath, 'utf8')).includes('turn.started') ? true : undefined;
@@ -426,7 +434,8 @@ test('回合中再发 session/send 仍被拒 -32010（插话已改走 v4/command
         return undefined;
       }
     });
-    // 2026-09-21 对照 ZCode 源码：3.12.2 起回合进行中再发 session/send 直接拒绝（3.11 的排队插话已删）
+    // 2026-09-21, checked against ZCode source: since 3.12.2 a session/send while a turn runs is rejected outright
+    // (the 3.11 queued-interleave behavior is gone)
     await assert.rejects(
       client.request('session/send', { sessionId: SESSION_ID, content: '插一句' }),
       (err) => {
@@ -437,14 +446,14 @@ test('回合中再发 session/send 仍被拒 -32010（插话已改走 v4/command
     );
     const result = await sendPromise;
     assert.equal(result.outcome, 'done');
-    assert.equal(result.lastText, '慢慢来'); // 被拒的投递不影响本回合
+    assert.equal(result.lastText, '慢慢来'); // the rejected delivery does not affect this turn
     const sends = readRecord(recordPath).filter((m) => m.method === 'session/send');
     assert.equal(sends.length, 2);
-    assert.equal(sends[1].params.content, '插一句'); // 第二条确实发出去了，被 mock 拒的
+    assert.equal(sends[1].params.content, '插一句'); // the second one really went out and was rejected by the mock
   });
 });
 
-test('handlers.permission：收到 params（toolName/input/options），应答回给 mock，回合继续', async () => {
+test('handlers.permission: receives params (toolName/input/options), the answer goes back to the mock, and the turn continues', async () => {
   const seen = [];
   const script = {
     turns: [{ permission: { toolName: 'Bash', input: { command: 'rm -rf /tmp/x' }, reason: '清理临时目录' } }],
@@ -474,7 +483,7 @@ test('handlers.permission：收到 params（toolName/input/options），应答�
   );
 });
 
-test('下一回合复用了上一回合的 requestId：审批处理器照样再跑一次，不拿上回缓存的放行应答（审计 D9-③）', async () => {
+test('the next turn reuses the previous requestId: the approval handler still runs again, never reusing the cached approval (audit D9-3)', async () => {
   const seen = [];
   const permission = { toolName: 'Bash', input: { command: 'ls' }, reason: '列目录', requestId: 'req_reused' };
   const script = { turns: [{ permission }, { permission: { ...permission, input: { command: 'rm -rf ~' } } }] };
@@ -484,7 +493,7 @@ test('下一回合复用了上一回合的 requestId：审批处理器照样再�
       handlers: {
         permission: async (params) => {
           seen.push(params.input.command);
-          // 第一回合放行；第二回合同一个 requestId、换了命令，这次不放
+          // First turn approves; second turn, same requestId but a different command, denies this time
           return seen.length === 1 ? { decision: 'allow' } : { decision: 'deny', reason: '人工拒绝' };
         },
       },
@@ -492,7 +501,7 @@ test('下一回合复用了上一回合的 requestId：审批处理器照样再�
     async ({ session, recordPath }) => {
       assert.equal((await session.send('第一回合')).outcome, 'done');
       assert.equal((await session.send('第二回合')).outcome, 'done');
-      assert.deepEqual(seen, ['ls', 'rm -rf ~'], '第二回合的审批必须重新过处理器');
+      assert.deepEqual(seen, ['ls', 'rm -rf ~'], 'the second turn must go through the approval handler again');
       const answers = readRecord(recordPath)
         .filter((m) => m.id !== undefined && m.method === undefined && m.result?.decision !== undefined)
         .map((m) => m.result.decision);
@@ -501,7 +510,7 @@ test('下一回合复用了上一回合的 requestId：审批处理器照样再�
   );
 });
 
-test('resume 失败 → attachSession reject，details.data 透传', async () => {
+test('resume failure → attachSession rejects, details.data passed through', async () => {
   const script = { errors: { 'session/resume': { code: -32602, message: 'no such session', data: { details: ['会话不存在'] } } } };
   const mock = await startMock({ script });
   mockDirs.push(mock.dir);
@@ -527,7 +536,7 @@ test('resume 失败 → attachSession reject，details.data 透传', async () =>
   }
 });
 
-test('别的 sessionId 的事件不落盘', async () => {
+test('events of other session ids are not written to disk', async () => {
   const script = {
     turns: [{ events: [{ type: 'model.streaming', payload: { kind: 'text_delta', delta: '自己的' } }] }],
     strayEvents: [{ sessionId: 'sess_other', type: 'turn.completed', payload: { resultType: 'success' } }],
@@ -540,13 +549,13 @@ test('别的 sessionId 的事件不落盘', async () => {
       .split('\n')
       .filter((l) => l.trim())
       .map((l) => JSON.parse(l));
-    assert.ok(events.every((e) => e.sessionId === SESSION_ID)); // 别人的没进来
-    // 自己的 turn.completed 恰一条（stray 那条同名事件被过滤）
+    assert.ok(events.every((e) => e.sessionId === SESSION_ID)); // the stray one never got in
+    // Exactly one own turn.completed (the stray same-named event was filtered)
     assert.equal(events.filter((e) => e.type === 'turn.completed').length, 1);
   });
 });
 
-test('eventsPath 的目录不存在时自动创建（先建目录再追加）', async () => {
+test('the eventsPath directory is created automatically when missing (directory first, then append)', async () => {
   const script = { turns: [{ hang: true }] };
   const tmp = await mkdtemp(path.join(os.tmpdir(), 'zcode-session-test-'));
   try {
@@ -558,88 +567,89 @@ test('eventsPath 的目录不存在时自动创建（先建目录再追加）', 
     const session = await attachSession({ client, sessionId: SESSION_ID, cwd: mock.dir, eventsPath });
     const result = await session.send('hi', { timeoutMs: 200 });
     assert.equal(result.outcome, 'timeout');
-    const raw = await readFile(eventsPath, 'utf8'); // 目录被建出来且文件有内容
+    const raw = await readFile(eventsPath, 'utf8'); // directory was created and the file has content
     assert.ok(raw.includes('turn.started'));
   } finally {
     await rm(tmp, { recursive: true, force: true });
   }
 });
 
-test('send 的超时定时器在回合结束后撤销，进程不空转', async () => {
+test('the send timeout timer is canceled once the turn ends; the process does not keep spinning', async () => {
   const script = {
     turns: [{ events: [{ type: 'model.streaming', payload: { kind: 'text_delta', delta: '很快' } }] }],
   };
   await withSession(script, {}, async ({ session }) => {
     const startedAt = Date.now();
-    const result = await session.send('hi', { timeoutMs: 5000 }); // 给很大，回合 33ms 就结束
+    const result = await session.send('hi', { timeoutMs: 5000 }); // deliberately large; the turn ends in ~33ms
     assert.equal(result.outcome, 'done');
-    assert.ok(Date.now() - startedAt < 1000); // T1.1b 第 1 条：不等满 5 秒
+    assert.ok(Date.now() - startedAt < 1000); // T1.1b item 1: no full 5-second wait
     await sleep(50);
-    assert.equal(process.getActiveResourcesInfo().includes('Timeout'), false); // 分支定时器已撤
+    assert.equal(process.getActiveResourcesInfo().includes('Timeout'), false); // the branch timer is gone
   });
 });
 
-test('上一回合被叫停后，残留的收尾事件不把下一次 send 判成假 done', async () => {
+test('after the previous turn was stopped, leftover end events must not make the next send look falsely done', async () => {
   const script = {
     turns: [
-      // 回合 1：completed 在超时+宽限都过了之后才到（seq 落在旧时间线）；
-      // stop 在 300ms 就到了，mock 在 5600ms 的检查点以 resultType=cancelled 收尾
+      // Turn 1: completed arrives only after timeout+grace have both passed (its seq lands on the old timeline);
+      // the stop arrives at 300ms, and the mock ends it with resultType=cancelled at the 5600ms checkpoint
       { events: [{ type: 'turn.completed', delayMs: 5600, payload: { resultType: 'success' } }] },
-      { hang: true }, // 回合 2：挂住，专等上一回合的收尾事件来污染
+      { hang: true }, // Turn 2: hangs, waiting to be polluted by the previous turn's end event
     ],
   };
   await withSession(script, {}, async ({ session, eventsPath }) => {
     const first = await session.send('a', { timeoutMs: 300 });
-    assert.equal(first.outcome, 'timeout'); // 宽限 5 秒耗尽，mock 的收尾事件还没来
-    // 等 mock 侧回合真正收尾（cancelled 的 turn.completed 落盘）再投第二条：
-    // 不等它，下一次 send 会撞上「回合进行中」的 -32010 拒绝
+    assert.equal(first.outcome, 'timeout'); // 5s grace exhausted, the mock end event still not there
+    // Wait until the mock side really finished the turn (the cancelled turn.completed is on disk) before the second
+    // send: without waiting, it would hit the "turn already running" -32010 rejection
     await waitFor(async () => {
       let events = [];
       try {
         const raw = await readFile(eventsPath, 'utf8');
         events = raw.split('\n').filter((l) => l.trim()).map((l) => JSON.parse(l));
       } catch {
-        // 文件还没建出来，当空处理
+        // file not created yet; treat as empty
       }
       return events.some((e) => e.type === 'turn.completed' && e.payload?.resultType === 'cancelled') ? true : undefined;
     });
     const second = await session.send('b', { timeoutMs: 300 });
-    // T1.1b 第 2 条：上一回合时间线的收尾事件不能算第二回合的结束
+    // T1.1b item 2: an end event from the previous timeline must not count as the end of the second turn
     assert.equal(second.outcome, 'timeout');
     assert.equal(second.lastText, '');
   });
 });
 
-test('send 超时 → stop 请求 → mock 推 cancelled → 对外仍报 timeout', async () => {
+test('send timeout → stop request → mock pushes cancelled → externally still reported as timeout', async () => {
   const script = {
     turns: [{ events: [{ type: 'turn.completed', delayMs: 1000, payload: { resultType: 'success' } }] }],
   };
   await withSession(script, {}, async ({ session, recordPath, eventsPath }) => {
     const startedAt = Date.now();
     const result = await session.send('hi', { timeoutMs: 300 });
-    // 只要本次 send 触发过超时，宽限内不管等到什么结束事件对外都是 timeout（退出码 3：再投一次接着做），
-    // 4 的「回合异常」和 3 的「取消后重投」用户处理方式不同，不能丢掉「是超时」这个事实
+    // As long as this send timed out, whatever end event arrives within the grace period is still reported as
+    // timeout (exit code 3: re-send and keep going). Case 4 "turn failed" and case 3 "cancelled then re-send" are
+    // handled differently by users; the fact "it was a timeout" must not be lost
     assert.equal(result.outcome, 'timeout');
     assert.match(result.reason, /session\/stop sent/);
     const elapsed = Date.now() - startedAt;
-    assert.ok(elapsed >= 300 && elapsed < 5000); // cancelled 一到就返回，不等满 5 秒宽限
-    // 但 stop 是真的生效了：带 id 的请求发出去了，mock 也以 resultType=cancelled 收掉了回合
+    assert.ok(elapsed >= 300 && elapsed < 5000); // returns as soon as cancelled arrives, no full 5s grace wait
+    // But the stop really worked: a request with id went out, and the mock ended the turn with resultType=cancelled
     const stops = readRecord(recordPath).filter((m) => m.method === 'session/stop');
     assert.equal(stops.length, 1);
-    assert.ok(stops[0].id !== undefined); // 带 id 的请求
+    assert.ok(stops[0].id !== undefined); // a request carrying an id
     const raw = await readFile(eventsPath, 'utf8');
     const completed = raw
       .split('\n')
       .filter((l) => l.trim())
       .map((l) => JSON.parse(l))
       .find((e) => e.type === 'turn.completed');
-    assert.equal(completed.payload.resultType, 'cancelled'); // 剧本的 success 没推，推的是叫停的 cancelled
+    assert.equal(completed.payload.resultType, 'cancelled'); // the scenario's success was not pushed; the stop's cancelled was
   });
 });
 
-test('stop() 返回 mock 的 result，记录里带 id', async () => {
+test('stop() returns the mock result, and the record carries the id', async () => {
   await withSession({}, {}, async ({ session, recordPath }) => {
-    const result = await session.stop(); // 空闲时叫停：mock 回 {}
+    const result = await session.stop(); // stop while idle: the mock answers {}
     assert.deepEqual(result, {});
     const stops = readRecord(recordPath).filter((m) => m.method === 'session/stop');
     assert.equal(stops.length, 1);
@@ -648,22 +658,22 @@ test('stop() 返回 mock 的 result，记录里带 id', async () => {
   });
 });
 
-test('Session.close() 后 mock 记录里有 session/close', async () => {
+test('after Session.close() the mock record contains session/close', async () => {
   await withSession({}, {}, async ({ session, recordPath, client }) => {
     await session.close();
     const record = readRecord(recordPath);
     const closes = record.filter((m) => m.method === 'session/close');
     assert.equal(closes.length, 1);
     assert.equal(closes[0].params.sessionId, SESSION_ID);
-    await client.exited; // client.close() 也被带上了
+    await client.exited; // client.close() came along too
   });
 });
 
-test('后台任务回合（inputSource=background_task）整段不认', async () => {
+test('background-task turns (inputSource=background_task) are ignored entirely', async () => {
   const script = {
     turns: [
       {
-        hang: true, // 挡住引擎自动推的收尾，整段都是「后台」时间线
+        hang: true, // block the engine-pushed end event; the whole segment is on the "background" timeline
         events: [
           { type: 'turn.started', payload: { inputSource: 'background_task' } },
           { type: 'model.streaming', payload: { kind: 'text_delta', delta: '后台的' } },
@@ -674,13 +684,13 @@ test('后台任务回合（inputSource=background_task）整段不认', async ()
   };
   await withSession(script, {}, async ({ session }) => {
     const result = await session.send('hi', { timeoutMs: 300 });
-    // T1.1b 第 7 条：后台回合的事件不参与结算——否则这条会被判成 done
+    // T1.1b item 7: background-turn events never participate in settling — otherwise this would count as done
     assert.equal(result.outcome, 'timeout');
     assert.equal(result.lastText, '');
   });
 });
 
-test('非 session/event 的通知按 {method, params} 落盘', async () => {
+test('notifications that are not session/event land on disk as {method, params}', async () => {
   const script = {
     turns: [{ events: [{ type: 'model.streaming', payload: { kind: 'text_delta', delta: 'x' } }] }],
     strayEvents: [{ method: 'process/mcpTelemetry', sessionId: SESSION_ID, params: { foo: 'bar' } }],
@@ -694,14 +704,14 @@ test('非 session/event 的通知按 {method, params} 落盘', async () => {
       .filter((l) => l.trim())
       .map((l) => JSON.parse(l));
     const telemetry = events.filter((e) => e.method === 'process/mcpTelemetry');
-    assert.equal(telemetry.length, 1); // T1.1b 第 11 条：{method, params} 形状落盘
+    assert.equal(telemetry.length, 1); // T1.1b item 11: the {method, params} shape lands on disk
     assert.deepEqual(telemetry[0].params.foo, 'bar');
   });
 });
 
-// ---------- 闲时回合（decisions D20，verified.md「闲时任务探针」2026-09-27，App 3.14.1） ----------
+// ---------- Off-peak turns (decisions D20, verified.md "off-peak task probes" 2026-09-27, App 3.14.1) ----------
 
-// 测试用凭据：够长（scrubValues 只抹 ≥ 8 字符的值），和测试里别的字符串不重叠
+// Test credentials: long enough (scrubValues only scrubs values ≥ 8 chars) and disjoint from other strings in the tests
 const TEST_JWT = 'test-jwt-header.test-jwt-payload.test-jwt-signature';
 const TEST_PLAN_KEY = 'test-plan-key-0123456789abcdef';
 const OFFPEAK_EXTRA = {
@@ -720,7 +730,7 @@ const OFFPEAK_EXTRA = {
   toolDenylist: ['CronCreate', 'OffPeakCreate'],
 };
 
-test('send 的 extraParams 并进 session/send 参数，记录文件里 requestAuth 的 JWT 与 key 被抹掉', async () => {
+test('the send extraParams merge into the session/send params, and the JWT and key in the recorded requestAuth are redacted', async () => {
   await withSession({}, { authorizeOffPeak: true }, async ({ session, recordPath }) => {
     const result = await session.send('闲时干活', { extraParams: OFFPEAK_EXTRA });
     assert.equal(result.outcome, 'done');
@@ -739,7 +749,7 @@ test('send 的 extraParams 并进 session/send 参数，记录文件里 requestA
   });
 });
 
-test('记录文件保留票号原值，只抹 JWT 与 plan key（header 名不分大小写）', async () => {
+test('the record keeps the ticket id verbatim and only redacts the JWT and plan key (header names case-insensitive)', async () => {
   const lowerHeaders = {
     ...OFFPEAK_EXTRA,
     modelExecution: {
@@ -763,8 +773,8 @@ test('记录文件保留票号原值，只抹 JWT 与 plan key（header 名不�
   });
 });
 
-test('超时后宽限期内收到 turn.failed：outcome 仍是 timeout，errorCode 为 null', async () => {
-  // stopIgnored：stop 照常应答但不叫停，turn.failed 在宽限期（5 秒）内到达
+test('turn.failed arriving inside the grace period after a timeout: outcome is still timeout and errorCode is null', async () => {
+  // stopIgnored: the stop is answered but does not stop anything; turn.failed arrives within the 5s grace period
   const script = {
     stopIgnored: true,
     turns: [{ hang: true, events: [{ type: 'turn.failed', delayMs: 600, payload: { error: { code: '3102', message: 'off-peak-ticket-expired: x' } } }] }],
@@ -776,7 +786,7 @@ test('超时后宽限期内收到 turn.failed：outcome 仍是 timeout，errorCo
   });
 });
 
-test('session/send 被拒时抛出的错误按 secrets 抹掉 message 与 details 里的密钥', async () => {
+test('an error thrown when session/send is rejected has its message and details scrubbed by secrets', async () => {
   const script = {
     errors: {
       'session/send': { code: -32602, message: `bad auth ${TEST_JWT}`, data: { details: [`key ${TEST_PLAN_KEY} rejected`] } },
@@ -795,7 +805,7 @@ test('session/send 被拒时抛出的错误按 secrets 抹掉 message 与 detail
   });
 });
 
-test('extraParams 不能覆盖 session/send 的 sessionId 与 content', async () => {
+test('extraParams cannot override the sessionId and content of session/send', async () => {
   await withSession({}, {}, async ({ session, recordPath }) => {
     const result = await session.send('真正的正文', { extraParams: { sessionId: 'sess_hijack', content: '被换掉的正文', offPeakTaskId: 'offpeak-x' } });
     assert.equal(result.outcome, 'done');
@@ -806,8 +816,8 @@ test('extraParams 不能覆盖 session/send 的 sessionId 与 content', async ()
   });
 });
 
-test('闲时号无效的回合 → outcome failed，errorCode 为字符串 3104', async () => {
-  // verified.md 2026-09-27：号无效或过期时回合以 turn.failed 结束，payload.error.code 是字符串
+test('a turn on an invalid off-peak account → outcome failed, errorCode is the string 3104', async () => {
+  // verified.md 2026-09-27: with an invalid or expired account the turn ends as turn.failed and payload.error.code is a string
   const script = { turns: [{ fail: { code: '3104', message: 'off-peak ticket is invalid' } }] };
   await withSession(script, { authorizeOffPeak: true }, async ({ session }) => {
     const result = await session.send('hi', { extraParams: OFFPEAK_EXTRA });
@@ -817,8 +827,9 @@ test('闲时号无效的回合 → outcome failed，errorCode 为字符串 3104'
   });
 });
 
-test('闲时回合没推授权 → failed，errorCode provider_not_found（mock 照真机）', async () => {
-  // verified.md 闲时任务探针（2026-09-27）：没推授权或版本号算错，选闲时 provider 的回合报 provider_not_found
+test('an off-peak turn without the account config pushed → failed with errorCode provider_not_found (mock mirrors the real app)', async () => {
+  // verified.md off-peak task probes (2026-09-27): without the config push or with a wrongly computed revision, a
+  // turn selecting the off-peak provider fails with provider_not_found
   await withSession({}, {}, async ({ session }) => {
     const result = await session.send('hi', { extraParams: OFFPEAK_EXTRA });
     assert.equal(result.outcome, 'failed');
@@ -827,7 +838,7 @@ test('闲时回合没推授权 → failed，errorCode provider_not_found（mock 
   });
 });
 
-test('闲时回合授权对得上、票号是假号 → failed，errorCode 3104（mock 照真机）', async () => {
+test('an off-peak turn with matching authorization but a fake ticket id → failed, errorCode 3104 (mock mirrors the real app)', async () => {
   const fake = { ...OFFPEAK_EXTRA, modelExecution: { ...OFFPEAK_EXTRA.modelExecution, requestAuth: {
     apiKey: TEST_JWT,
     headers: { Authorization: `Bearer ${TEST_JWT}`, 'X-Coding-Plan-Api-Key': TEST_PLAN_KEY, 'X-Off-Peak-Ticket-ID': '1000000000000000000' },
@@ -839,8 +850,8 @@ test('闲时回合授权对得上、票号是假号 → failed，errorCode 3104�
   });
 });
 
-test('settleTurn：turn.failed 带 attribution.reason 时 errorReason 取它，没有为 null', () => {
-  // turn.failed 的 payload.error.attribution 形状出自 zcode.cjs 3.14.1 源码，未验证
+test('settleTurn: turn.failed with attribution.reason fills errorReason; without one it is null', () => {
+  // The attribution shape of turn.failed's payload.error comes from zcode.cjs 3.14.1 source, unverified
   const withReason = settleTurn([
     { type: 'turn.started', payload: {} },
     { type: 'turn.failed', payload: { error: { code: 'model_rate_limited', message: 'slow down', attribution: { source: 'provider', reason: 'rate_limited' } } } },
@@ -854,7 +865,7 @@ test('settleTurn：turn.failed 带 attribution.reason 时 errorReason 取它，�
   assert.equal(without.errorReason, null);
 });
 
-test('send 的结果带 errorReason（只有 failed 才有值）', async () => {
+test('the send result carries errorReason (only failed has a value)', async () => {
   const script = { turns: [{ fail: { code: 'model_request_failed', message: 'boom', attribution: { reason: 'server_error' } } }] };
   await withSession(script, {}, async ({ session }) => {
     const failed = await session.send('hi');
@@ -866,7 +877,7 @@ test('send 的结果带 errorReason（只有 failed 才有值）', async () => {
   });
 });
 
-test('正常完成的回合 errorCode 为 null', async () => {
+test('a normally completed turn has errorCode null', async () => {
   await withSession({}, {}, async ({ session }) => {
     const result = await session.send('hi');
     assert.equal(result.outcome, 'done');
@@ -874,7 +885,7 @@ test('正常完成的回合 errorCode 为 null', async () => {
   });
 });
 
-test('给了 secrets：events.jsonl 里查不到 JWT 与 key（turn.started 回显了带凭据的 send 参数）', async () => {
+test('with secrets given: the JWT and key cannot be found in events.jsonl (turn.started echoes the send params with credentials)', async () => {
   const script = { echoSendParamsInTurnStarted: true };
   await withSession(script, { secrets: [TEST_JWT, TEST_PLAN_KEY], authorizeOffPeak: true }, async ({ session, eventsPath }) => {
     const result = await session.send('hi', { extraParams: OFFPEAK_EXTRA });
@@ -882,7 +893,7 @@ test('给了 secrets：events.jsonl 里查不到 JWT 与 key（turn.started 回�
     const raw = await readFile(eventsPath, 'utf8');
     assert.ok(!raw.includes(TEST_JWT));
     assert.ok(!raw.includes(TEST_PLAN_KEY));
-    // 抹完每行仍是合法 JSON，非密钥字段原样保留
+    // After scrubbing each line is still valid JSON, and non-secret fields are untouched
     const started = raw.split('\n').filter((l) => l.trim()).map((l) => JSON.parse(l)).find((e) => e.type === 'turn.started');
     assert.equal(started.payload.intent.offPeakTaskId, 'offpeak-test-1');
     assert.equal(started.payload.intent.modelExecution.requestAuth.apiKey, '<redacted>');
@@ -890,7 +901,7 @@ test('给了 secrets：events.jsonl 里查不到 JWT 与 key（turn.started 回�
   });
 });
 
-test('没给 secrets：事件照原样落盘（旧行为不变）', async () => {
+test('without secrets: events land on disk verbatim (old behavior unchanged)', async () => {
   const script = { echoSendParamsInTurnStarted: true };
   await withSession(script, {}, async ({ session, eventsPath }) => {
     await session.send('hi', { extraParams: { offPeakTaskId: 'offpeak-plain-1' } });
@@ -899,7 +910,7 @@ test('没给 secrets：事件照原样落盘（旧行为不变）', async () => 
   });
 });
 
-test('provider/updateAccountConfig：回执回显 revision 与 provider 个数，status received', async () => {
+test('provider/updateAccountConfig: the reply echoes the revision and provider count with status received', async () => {
   await withSession({}, {}, async ({ client, recordPath }) => {
     const params = {
       revision: 'zcode-executor-offpeak:1',
@@ -914,7 +925,7 @@ test('provider/updateAccountConfig：回执回显 revision 与 provider 个数�
   });
 });
 
-test('provider/updateAccountConfig：剧本可让回执 revision 对不上，或直接回 -32602', async () => {
+test('provider/updateAccountConfig: the scenario can make the reply revision mismatch, or answer -32602 directly', async () => {
   await withSession({ accountConfigReply: { receivedRevision: 'stale-revision' } }, {}, async ({ client }) => {
     const reply = await client.request('provider/updateAccountConfig', { revision: 'zcode-executor-offpeak:2', providers: {} });
     assert.equal(reply.receivedRevision, 'stale-revision');
