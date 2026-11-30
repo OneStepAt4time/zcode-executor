@@ -1,7 +1,10 @@
-// 闲时投递的显示与等待（SPEC-offpeak A.5、B.1、E，任务 OP6）：status / follow 的闲时行与 --json.offpeak、
-// send --wait 的排号时间不计入 --timeout、--stream 的排位行、macOS 上等号期间挂 caffeinate。
-// 全部对 test/mock-appserver.mjs 与 test/mock-offpeak.mjs 跑，夹具见 test/offpeak-fixture.mjs；不碰真网络、不读真实 ~/.zcode。
-// 每条都做泄密检查：runs 目录全部文件（含 runner.log）、命令输出、mock 记录里查不到 JWT 与 key。
+// Displaying and waiting for off-peak deliveries (SPEC-offpeak A.5, B.1, E, task OP6): the off-peak lines of status / follow
+// and --json.offpeak, send --wait not counting queuing time against --timeout, --stream's queuing lines, and on macOS a
+// caffeinate held up while waiting for the ticket.
+// Everything runs against test/mock-appserver.mjs and test/mock-offpeak.mjs, fixtures in test/offpeak-fixture.mjs;
+// no real network, no real ~/.zcode reads.
+// Every case runs a leak check: the JWT and keys cannot be found in any file under the runs dir (runner.log included),
+// any command output, or the mock record.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -20,7 +23,7 @@ const LONG_TURN = { turns: [{ events: [
   { type: 'model.streaming', payload: { kind: 'text_delta', delta: 'b' }, delayMs: 3000 },
 ] }] };
 
-/** 起一次闲时投递并等它开始排号（号 60 秒后才就绪）；返回 send 的输出。 */
+/** Starts an off-peak delivery and waits for it to begin queuing (the ticket only turns ready after 60 seconds); returns send's output. */
 async function queuedOffPeak(s) {
   const r = await runBin(s.env, ['send', s.entry.id, '闲时的活', '--offpeak']);
   assert.equal(r.status, 0, r.stderr);
@@ -29,7 +32,7 @@ async function queuedOffPeak(s) {
   return r;
 }
 
-/** 收尾：cancel 掉还在排号的闲时投递，等 runner 退出。 */
+/** Wrap-up: cancel the still-queuing off-peak delivery and wait for the runner to exit. */
 async function cancelAndWait(s) {
   const cancel = await runBin(s.env, ['cancel', s.entry.id]);
   assert.equal(cancel.status, 0, cancel.stderr);
@@ -37,7 +40,7 @@ async function cancelAndWait(s) {
   return cancel;
 }
 
-test('status 排号中：多一行「闲时：排第 N 位（号 …，第 k/3 个号）」；--json 带 offpeak 对象（offpeak.json 的内容）', async (t) => {
+test('status while queuing: one extra line "off-peak: queued in position N (ticket …, ticket k/3)"; --json carries an offpeak object (the contents of offpeak.json)', async (t) => {
   const s = await setup(t, { offpeak: { readyDelayMs: 60000 } });
   const r = await queuedOffPeak(s);
   const human = await runBin(s.env, ['status', s.entry.id]);
@@ -53,7 +56,7 @@ test('status 排号中：多一行「闲时：排第 N 位（号 …，第 k/3 �
   await assertNoSecrets(s, [r.stdout, r.stderr, human.stdout, human.stderr, json.stdout, json.stderr, cancel.stdout, cancel.stderr]);
 });
 
-test('status --json：没有闲时投递时 offpeak 为 null，其余字段照旧', async (t) => {
+test('status --json: with no off-peak delivery, offpeak is null and the other fields are unchanged', async (t) => {
   const s = await setup(t);
   const json = await runBin(s.env, ['status', s.entry.id, '--json']);
   assert.equal(json.status, 0, json.stderr);
@@ -64,7 +67,7 @@ test('status --json：没有闲时投递时 offpeak 为 null，其余字段照�
   assert.doesNotMatch(human.stdout, /闲时/);
 });
 
-test('status 运行中：多一行「闲时：运行中（号 …，最晚 <本地时间> 截止）」', async (t) => {
+test('status while running: one extra line "off-peak: running (ticket …, deadline <local time>)"', async (t) => {
   const s = await setup(t, { script: LONG_TURN });
   const r = await runBin(s.env, ['send', s.entry.id, '闲时的活', '--offpeak']);
   assert.equal(r.status, 0, r.stderr);
@@ -72,7 +75,7 @@ test('status 运行中：多一行「闲时：运行中（号 …，最晚 <本�
   trackPids(s.runsDir);
   const human = await runBin(s.env, ['status', s.entry.id]);
   assert.equal(human.status, 0, human.stderr);
-  // 本地时间，中文 24 小时制到分钟（如 2026/9/29 00:00）
+  // local time, the zh-CN 24-hour format down to minutes (e.g. 2026/9/29 00:00)
   const deadline = new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
     .format(new Date(offpeakJson(s).activeDeadline));
   assert.ok(human.stdout.includes(`  off-peak: running (ticket mock-ticket-1, deadline ${deadline})`), human.stdout);
@@ -80,7 +83,7 @@ test('status 运行中：多一行「闲时：运行中（号 …，最晚 <本�
   await assertNoSecrets(s, [r.stdout, r.stderr, human.stdout, human.stderr, cancel.stdout, cancel.stderr]);
 });
 
-test('status：号没结算成时多一行「闲时：号 … 未结算」', async (t) => {
+test('status when the ticket could not be settled: one extra line "off-peak: ticket(s) … not settled"', async (t) => {
   const s = await setup(t, { offpeak: { failRoute: { settle: { status: 500 } } } });
   const r = await runBin(s.env, ['send', s.entry.id, '闲时的活', '--offpeak', '--wait', '--json']);
   trackPids(s.runsDir);
@@ -89,11 +92,11 @@ test('status：号没结算成时多一行「闲时：号 … 未结算」', asy
   assert.equal(settleRequests(s).length, 4);
   const human = await runBin(s.env, ['status', s.entry.id]);
   assert.match(human.stdout, /^ {2}off-peak: ticket\(s\) mock-ticket-1 not settled$/m);
-  assert.doesNotMatch(human.stdout, /queued in position|running/, '投递收尾了就不再显示排位或运行');
+  assert.doesNotMatch(human.stdout, /queued in position|running/, 'once the delivery wrapped up, neither the position nor running is shown any more');
   await assertNoSecrets(s, [r.stdout, r.stderr, human.stdout, human.stderr]);
 });
 
-test('status：runner 已死而闲时投递没收尾时提示用 --offpeak --resume 恢复或 cancel', async (t) => {
+test('status: when the runner is dead and the off-peak delivery was left unclosed, it suggests resuming with --offpeak --resume or cancelling', async (t) => {
   const s = await setup(t, { script: { exitAfter: 'session/send' } });
   const r = await runBin(s.env, ['send', s.entry.id, '闲时的活', '--offpeak', '--wait']);
   trackPids(s.runsDir);
@@ -105,7 +108,7 @@ test('status：runner 已死而闲时投递没收尾时提示用 --offpeak --res
   await assertNoSecrets(s, [r.stdout, r.stderr, human.stdout, human.stderr]);
 });
 
-test('follow 排号中：stderr 打闲时排位行；--json 带 offpeak 对象', async (t) => {
+test('follow while queuing: the off-peak position line goes to stderr; --json carries an offpeak object', async (t) => {
   const s = await setup(t, { offpeak: { readyDelayMs: 60000 } });
   const r = await queuedOffPeak(s);
   const human = await runBin(s.env, ['follow', s.entry.id, '--timeout', '1']);
@@ -121,7 +124,7 @@ test('follow 排号中：stderr 打闲时排位行；--json 带 offpeak 对象',
   await assertNoSecrets(s, [r.stdout, r.stderr, human.stdout, human.stderr, json.stdout, json.stderr, cancel.stdout, cancel.stderr]);
 });
 
-test('send --offpeak --wait：排号时间不计入 --timeout，排号比 --timeout 长也等到 done（退出码 0）', async (t) => {
+test('send --offpeak --wait: queuing time does not count against --timeout; even with queuing longer than --timeout it waits until done (exit code 0)', async (t) => {
   const s = await setup(t, { offpeak: { readyDelayMs: 2500 } });
   const r = await runBin(s.env, ['send', s.entry.id, '闲时的活', '--offpeak', '--wait', '--timeout', '1', '--json']);
   trackPids(s.runsDir);
@@ -131,7 +134,7 @@ test('send --offpeak --wait：排号时间不计入 --timeout，排号比 --time
   await assertNoSecrets(s, [r.stdout, r.stderr]);
 });
 
-test('send --offpeak --wait --stream：排号期间每次轮询在 stderr 打一行排位', async (t) => {
+test('send --offpeak --wait --stream: while queuing, every poll prints one position line to stderr', async (t) => {
   const s = await setup(t, { offpeak: { readyDelayMs: 1500 } });
   const r = await runBin(s.env, ['send', s.entry.id, '闲时的活', '--offpeak', '--wait', '--stream']);
   trackPids(s.runsDir);
@@ -142,7 +145,7 @@ test('send --offpeak --wait --stream：排号期间每次轮询在 stderr 打一
   await assertNoSecrets(s, [r.stdout, r.stderr]);
 });
 
-test('macOS：等号期间挂着 caffeinate -i -w <runner pid>，runner 被杀后它也跟着退出（不留孤儿进程）', { skip: process.platform !== 'darwin' && '只在 macOS 上跑' }, async (t) => {
+test('macOS: while waiting for the ticket a caffeinate -i -w <runner pid> is held up, and killing the runner makes it exit too (no orphan process left)', { skip: process.platform !== 'darwin' && 'runs only on macOS' }, async (t) => {
   const s = await setup(t, { offpeak: { readyDelayMs: 60000 }, envExtra: { ZCODE_EXECUTOR_NO_CAFFEINATE: '' } });
   const found = [];
   t.after(() => killAll(found));
@@ -152,29 +155,29 @@ test('macOS：等号期间挂着 caffeinate -i -w <runner pid>，runner 被杀�
     try {
       return execFileSync('pgrep', ['-f', `caffeinate -i -w ${runnerPid}$`], { encoding: 'utf8' }).trim().split('\n').filter(Boolean).map(Number);
     } catch {
-      return []; // pgrep 找不到时退 1
+      return []; // pgrep exits 1 when it finds nothing
     }
   };
   const pids = await waitFor(() => (caffeinated().length > 0 ? caffeinated() : null));
   found.push(...pids);
-  process.kill(runnerPid, 'SIGKILL'); // 不给 runner 收尾的机会：只靠 -w 让 caffeinate 退出
+  process.kill(runnerPid, 'SIGKILL'); // deny the runner any wrap-up: only -w can make caffeinate exit
   await waitFor(() => pids.every((pid) => !isAlive(pid)));
-  const cancel = await runBin(s.env, ['cancel', s.entry.id]); // runner 不在了，由 CLI 结算号
+  const cancel = await runBin(s.env, ['cancel', s.entry.id]); // the runner is gone, so the CLI settles the ticket
   assert.equal(cancel.status, 0, cancel.stderr);
   await assertNoSecrets(s, [r.stdout, r.stderr, cancel.stdout, cancel.stderr]);
 });
 
-test('macOS：ZCODE_EXECUTOR_NO_CAFFEINATE=1 时等号期间不起 caffeinate', { skip: process.platform !== 'darwin' && '只在 macOS 上跑' }, async (t) => {
-  const s = await setup(t, { offpeak: { readyDelayMs: 60000 } }); // 夹具默认就设了 ZCODE_EXECUTOR_NO_CAFFEINATE=1
+test('macOS: with ZCODE_EXECUTOR_NO_CAFFEINATE=1 no caffeinate is started while waiting for the ticket', { skip: process.platform !== 'darwin' && 'runs only on macOS' }, async (t) => {
+  const s = await setup(t, { offpeak: { readyDelayMs: 60000 } }); // the fixture sets ZCODE_EXECUTOR_NO_CAFFEINATE=1 by default
   assert.equal(s.env.ZCODE_EXECUTOR_NO_CAFFEINATE, '1');
   const r = await queuedOffPeak(s);
   const { runnerPid } = trackPids(s.runsDir);
-  await waitFor(() => statusPolls(s) >= 3); // 多等几轮轮询，给 caffeinate 足够的机会冒出来
+  await waitFor(() => statusPolls(s) >= 3); // wait a few extra polls to give caffeinate plenty of chances to show up
   let found = '';
   try {
     found = execFileSync('pgrep', ['-f', `caffeinate -i -w ${runnerPid}$`], { encoding: 'utf8' });
   } catch {
-    // pgrep 找不到时退 1：正是期望的结果
+    // pgrep exits 1 when it finds nothing: exactly the expected outcome
   }
   assert.equal(found.trim(), '');
   const cancel = await cancelAndWait(s);
