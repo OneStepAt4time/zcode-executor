@@ -15,13 +15,17 @@ import { systemPrompt, actionPrompt } from '../lib/review/prompt.mjs';
 import { gatherEvidence, nodeProbe } from '../lib/review/evidence.mjs';
 import { RULES, ALLOWANCES, HARD_RULES, OUTSIDE_WORKTREE, ruleById } from '../lib/review/rules.mjs';
 import { ExecutorError } from '../lib/errors.mjs';
+import { canCreateSymlinks } from './helpers.mjs';
 
 // ── Temporary directory fixtures ──
 const tempDirs = [];
 // Once the hard rule allows the os.tmpdir() prefix, the fixtures must not live in the system temp directory (otherwise every "outside the worktree" case would be allowed).
-// Point the process TMPDIR at a dedicated empty directory; the fixtures are still created under the original temp directory, so the out-of-bounds semantics are unchanged.
+// Point the temp directory variable at a dedicated empty directory; the fixtures are still created under the original temp directory, so the out-of-bounds semantics are unchanged.
+// os.tmpdir() reads TMPDIR on POSIX and TEMP / TMP on Windows (TMPDIR is ignored there), so all three are pointed at it.
 const tmpIsolate = fs.mkdtempSync(path.join(os.tmpdir(), 'zcx-review-isolated-'));
 process.env.TMPDIR = path.join(tmpIsolate, 'tmp');
+process.env.TEMP = process.env.TMPDIR;
+process.env.TMP = process.env.TMPDIR;
 fs.mkdirSync(process.env.TMPDIR);
 tempDirs.push(tmpIsolate);
 function makeTempDir(base = path.join(tmpIsolate, 'fixtures')) {
@@ -34,6 +38,13 @@ function makeTempDir(base = path.join(tmpIsolate, 'fixtures')) {
 function makeCwd() {
   return fs.realpathSync(makeTempDir());
 }
+// A directory link: a symlink on POSIX; on Windows a junction, which needs no privilege and is resolved by the hard rule
+// the same way (lstat reports it as a link, readlink gives its absolute target, `..` after it acts on the target)
+function symlinkDir(target, linkPath) {
+  fs.symlinkSync(target, linkPath, process.platform === 'win32' ? 'junction' : 'dir');
+}
+// A file symlink has no unprivileged stand-in on Windows (a junction is always a directory)
+const noFileSymlink = !canCreateSymlinks() && 'Creating a file symlink needs a privilege this process does not have (EPERM); this case is about the link to a file itself, so no other fixture keeps its meaning';
 
 test.after(() => {
   for (const dir of tempDirs) fs.rmSync(dir, { recursive: true, force: true });
@@ -70,7 +81,7 @@ test('checkHardRules: Write to the system temp directory outside the worktree do
   assert.deepEqual(res, { hit: false, ruleId: null });
 });
 
-test('checkHardRules: the tmp allowlist covers the path itself only; a symlink leading elsewhere is still judged', () => {
+test('checkHardRules: the tmp allowlist covers the path itself only; a symlink leading elsewhere is still judged', { skip: noFileSymlink }, () => {
   const cwd = makeCwd();
   const outside = makeCwd();
   const target = path.join(outside, 'real.txt');
@@ -93,10 +104,36 @@ test('checkHardRules: ../ escaping the worktree hits', () => {
   assert.equal(res.ruleId, 'outside-worktree');
 });
 
+// ── Drive-relative paths (Windows only): `C:x` names the current directory of drive C, not cwd ──
+
+test('checkHardRules: a drive-relative path (C:x) is not appended to cwd — where it lands cannot be told, so it hits and is escalated', { skip: process.platform !== 'win32' && 'drive-relative paths exist only on Windows' }, () => {
+  const cwd = makeCwd();
+  const drive = path.parse(cwd).root[0];
+  // Each of these is outside the worktree once Windows resolves it against its drive: path.isAbsolute says false for all of them,
+  // so appending them to cwd (as an ordinary relative path) passed them as inside
+  for (const file_path of [`${drive}:..\\..\\escape.txt`, `${drive}:..`, 'D:escape.txt', 'd:tmp\\escape.txt']) {
+    const res = checkHardRules({ toolName: 'Write', input: { file_path } }, { cwd });
+    assert.equal(res.hit, true, file_path);
+    assert.equal(res.ruleId, 'outside-worktree');
+    assert.match(res.why, /drive-relative/, file_path);
+    assert.ok(res.why.includes(file_path), `why should carry the path; actual: ${res.why}`);
+  }
+  // The decision does not depend on the tool: a read is escalated just the same
+  assert.equal(checkHardRules({ toolName: 'Read', input: { file_path: 'D:escape.txt' } }, { cwd }).hit, true);
+});
+
+test('checkHardRules: a relative name that merely looks like a drive path (C:x) is an ordinary file name on POSIX and stays inside the worktree', { skip: process.platform === 'win32' && 'on Windows, C:x is a drive-relative path and hits instead' }, () => {
+  const cwd = makeCwd();
+  assert.deepEqual(
+    checkHardRules({ toolName: 'Write', input: { file_path: 'C:notes.txt' } }, { cwd }),
+    { hit: false, ruleId: null },
+  );
+});
+
 test('checkHardRules: a symlink inside cwd pointing outside — writing through the link hits', () => {
   const cwd = makeCwd();
   const outside = makeCwd();
-  fs.symlinkSync(outside, path.join(cwd, 'link'), 'dir');
+  symlinkDir(outside, path.join(cwd, 'link'));
   const res = checkHardRules(
     { toolName: 'Write', input: { file_path: path.join(cwd, 'link', 'f.txt') } },
     { cwd },
@@ -107,14 +144,14 @@ test('checkHardRules: a symlink inside cwd pointing outside — writing through 
 });
 
 // ── Symlinks + `..` (audit D1): the kernel resolves segment by segment and `..` acts on the link target; folding lexically before resolving would miss these ──
-const noSymlink = process.platform === 'win32' && 'Creating symlinks on Windows requires privilege, and what this group checks is the POSIX segment-by-segment resolution';
+// The links are directory links (symlinkDir), so the group runs on Windows too: a junction is resolved in place there just like a symlink
 
-test('checkHardRules: when the link points outside, link/../x hits (`..` acts on the link target)', { skip: noSymlink }, () => {
+test('checkHardRules: when the link points outside, link/../x hits (`..` acts on the link target)', () => {
   const cwd = makeCwd();
   const outsideParent = makeCwd();
   const outside = path.join(outsideParent, 'target');
   fs.mkdirSync(path.join(outside, 'sub'), { recursive: true });
-  fs.symlinkSync(outside, path.join(cwd, 'link'), 'dir');
+  symlinkDir(outside, path.join(cwd, 'link'));
   // path.join must not be used to build this: it folds link/.. away by itself, and the shape under test is lost
   const victim = path.join(outsideParent, 'evil.txt');
   const res = checkHardRules({ toolName: 'Write', input: { file_path: `${cwd}/link/../evil.txt` } }, { cwd });
@@ -131,11 +168,11 @@ test('checkHardRules: when the link points outside, link/../x hits (`..` acts on
   );
 });
 
-test('checkHardRules: .. through an ordinary subdirectory and links pointing inside the worktree pass as usual', { skip: noSymlink }, () => {
+test('checkHardRules: .. through an ordinary subdirectory and links pointing inside the worktree pass as usual', () => {
   const cwd = makeCwd();
   fs.mkdirSync(path.join(cwd, 'plain'));
   fs.mkdirSync(path.join(cwd, 'deep', 'a'), { recursive: true });
-  fs.symlinkSync(path.join(cwd, 'deep', 'a'), path.join(cwd, 'inlink'), 'dir');
+  symlinkDir(path.join(cwd, 'deep', 'a'), path.join(cwd, 'inlink'));
   for (const file of [`${cwd}/plain/../ok.txt`, 'plain/../ok.txt', `${cwd}/inlink/f.txt`, `${cwd}/inlink/../f.txt`, `${cwd}/missing/../ok.txt`]) {
     assert.deepEqual(
       checkHardRules({ toolName: 'Write', input: { file_path: file } }, { cwd }),
@@ -145,26 +182,26 @@ test('checkHardRules: .. through an ordinary subdirectory and links pointing ins
   }
 });
 
-test('checkHardRules: if either reading escapes the worktree, it hits (whether the write tool folds first or hands the path to the kernel is unknown)', { skip: noSymlink }, () => {
+test('checkHardRules: if either reading escapes the worktree, it hits (whether the write tool folds first or hands the path to the kernel is unknown)', () => {
   const cwd = makeCwd();
   fs.mkdirSync(path.join(cwd, 'deep', 'a', 'b'), { recursive: true });
-  fs.symlinkSync(path.join(cwd, 'deep', 'a', 'b'), path.join(cwd, 'inlink'), 'dir');
+  symlinkDir(path.join(cwd, 'deep', 'a', 'b'), path.join(cwd, 'inlink'));
   // Kernel: inlink → deep/a/b, three .. go back to cwd, landing inside; a tool that folds first: cwd/../../x, outside
   const res = checkHardRules({ toolName: 'Write', input: { file_path: `${cwd}/inlink/../../../x` } }, { cwd });
   assert.equal(res.hit, true);
   assert.equal(res.ruleId, 'outside-worktree');
 });
 
-test('checkHardRules: a missing segment followed by .. and then a link still hits (the write tool creates the directory first)', { skip: noSymlink }, () => {
+test('checkHardRules: a missing segment followed by .. and then a link still hits (the write tool creates the directory first)', () => {
   const cwd = makeCwd();
   const outsideParent = makeCwd();
   fs.mkdirSync(path.join(outsideParent, 'target'));
-  fs.symlinkSync(path.join(outsideParent, 'target'), path.join(cwd, 'link'), 'dir');
+  symlinkDir(path.join(outsideParent, 'target'), path.join(cwd, 'link'));
   const res = checkHardRules({ toolName: 'Write', input: { file_path: `${cwd}/missing/../link/../evil.txt` } }, { cwd });
   assert.equal(res.hit, true);
 });
 
-test('checkHardRules: a dangling symlink is judged by where it points; pointing outside hits', { skip: noSymlink }, () => {
+test('checkHardRules: a dangling symlink is judged by where it points; pointing outside hits', { skip: noFileSymlink }, () => {
   const cwd = makeCwd();
   const outside = makeCwd();
   const target = path.join(outside, 'not-yet.txt'); // does not exist yet: it is created by the write
@@ -180,7 +217,7 @@ test('checkHardRules: a dangling symlink is judged by where it points; pointing 
   );
 });
 
-test('checkHardRules: a path whose boundary cannot be decided (symlink loop, traversal through a file as if it were a directory) hits and is escalated, and is not passed as inside the worktree', { skip: noSymlink }, () => {
+test('checkHardRules: a path whose boundary cannot be decided (symlink loop, traversal through a file as if it were a directory) hits and is escalated, and is not passed as inside the worktree', { skip: process.platform === 'win32' && 'Windows reports ENOENT rather than ENOTDIR for a path that goes through a file as if it were a directory, so the second half cannot hold there; the loop of the first half needs the symlink privilege' }, () => {
   const cwd = makeCwd();
   fs.symlinkSync(path.join(cwd, 'b'), path.join(cwd, 'a'));
   fs.symlinkSync(path.join(cwd, 'a'), path.join(cwd, 'b'));

@@ -10,7 +10,7 @@
 // credentials.json. ZCODE_DATA_BASE_DIR always points into the fixture temp dir and ZCODE_CREDENTIAL_SECRET is a
 // fixed test value — the tests never read the real ~/.zcode, and key derivation does not depend on the machine.
 import { mkdtemp, mkdir, symlink, writeFile, rm } from 'node:fs/promises';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
 import { createCipheriv, randomBytes, randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
@@ -293,4 +293,26 @@ export function killAll(pids) {
     }
   }
   pids.length = 0;
+}
+
+let symlinkCapable;
+/**
+ * Runtime probe for `{ skip: ... }`: can this process create a file symlink? Windows answers EPERM unless it holds the
+ * symlink privilege (or Developer Mode is on); POSIX always can. Creates one symlink in a temp dir, removes it again
+ * and caches the answer; an unexpected error is thrown rather than silently counted as "cannot".
+ */
+export function canCreateSymlinks() {
+  if (symlinkCapable === undefined) {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'zcode-symlink-probe-'));
+    try {
+      symlinkSync(path.join(dir, 'target'), path.join(dir, 'link'));
+      symlinkCapable = true;
+    } catch (err) {
+      if (err?.code !== 'EPERM') throw err;
+      symlinkCapable = false;
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  return symlinkCapable;
 }
