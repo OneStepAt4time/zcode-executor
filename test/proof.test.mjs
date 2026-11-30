@@ -193,10 +193,10 @@ test('resumeHintFor：改动或断点有其一才给命令，带上任务单路�
   assert.equal(resumeHintFor({ sessionId: 'x_a', task: null, checkpointPath: null, hasChanges: false }), null); // 啥都没有不值得续
   const withCheckpoint = resumeHintFor({ sessionId: 'x_a', task: '/wt/tasks/T-1.md', checkpointPath: '/home/runs/x_a/checkpoint.md', hasChanges: false });
   assert.match(withCheckpoint, /^zcode-executor send x_a '/);
-  assert.match(withCheckpoint, /先读 \/home\/runs\/x_a\/checkpoint\.md/);
+  assert.match(withCheckpoint, /read \/home\/runs\/x_a\/checkpoint\.md first/);
   assert.match(withCheckpoint, /--task '\/wt\/tasks\/T-1\.md'$/);
   const noCheckpoint = resumeHintFor({ sessionId: 'x_a', task: null, checkpointPath: null, hasChanges: true });
-  assert.match(noCheckpoint, /先查 git status/);
+  assert.match(noCheckpoint, /check git status first/);
   assert.equal(noCheckpoint.includes('--task'), false); // 没有任务单不带
   const spaced = resumeHintFor({ sessionId: 'x_a', task: '/wt/my tasks/T-1.md', checkpointPath: null, hasChanges: true });
   assert.match(spaced, /--task '\/wt\/my tasks\/T-1\.md'/); // 空格路径被引号包住，整行可复制

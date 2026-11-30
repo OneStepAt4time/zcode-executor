@@ -1002,9 +1002,9 @@ test('ZCE-9：超时回合 + 工作区断点 → last.json/status 给可复制�
   assert.equal(last.outcome, 'timeout');
   const checkpointPath = path.join(env.runsDir, 'checkpoint.md');
   assert.equal(readFileSync(checkpointPath, 'utf8'), '已完成：A、B\n未完成：C\n阻塞：D 报错'); // 归档
-  assert.match(last.resumeHint, /^zcode-executor send \S+ '先读 /);
+  assert.match(last.resumeHint, /^zcode-executor send \S+ 'read /);
   assert.ok(last.resumeHint.includes(checkpointPath)); // 引用的是 runs 里的归档，不是工作区那份
-  assert.match(last.resumeHint, /从断点继续完成剩余工作/);
+  assert.match(last.resumeHint, /finish the remaining work from the checkpoint/);
   // 命令必须可原样复制进 shell 执行：单引号包裹、无换行
   assert.equal(last.resumeHint.includes('\n'), false);
   // status --json 同源给出（验收点：status 直接可读）
