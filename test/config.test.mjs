@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { ExecutorError } from '../lib/errors.mjs';
 import { resolveHome, loadConfig, writeJsonAtomic } from '../lib/config.mjs';
+import { canCreateSymlinks, skipWithoutPosixModes, skipWithoutSymlinks } from './helpers.mjs';
 
 const tmp = async (prefix) => {
   const dir = await mkdtemp(path.join(os.tmpdir(), prefix));
@@ -180,7 +181,20 @@ test('loadConfig: review.slowMaxTokens validation — a positive number is accep
   }
 });
 
-test('loadConfig: review.jev.apiKey in a 0600 config enables Jev, and the key value is not trimmed', async () => {
+// Every fixture below holds a Jev API key, so loadConfig re-reads the config through readSecretConfig, whose
+// permission check no file can satisfy where there are no POSIX modes (see skipWithoutPosixModes)
+const jevKeyConfig = { skip: skipWithoutPosixModes() };
+
+// The refusal comes from opening the config with O_NOFOLLOW (ELOOP). Windows ignores that flag for links — an
+// O_NOFOLLOW open of a junction succeeds (measured on Node 24.22, 2026-11-30) — so even where the link can be
+// created the read goes on to the permission check and stops there, with another message
+const configSymlinkSkip = () => {
+  if (!canCreateSymlinks()) return skipWithoutSymlinks();
+  if (process.platform === 'win32') return 'Windows ignores O_NOFOLLOW (the open follows the link), so the read stops at the permission check with another message instead of refusing the link';
+  return false;
+};
+
+test('loadConfig: review.jev.apiKey in a 0600 config enables Jev, and the key value is not trimmed', jevKeyConfig, async () => {
   const home = await tmp('zcode-config-jev-');
   const configPath = path.join(home, 'config.json');
   await writeFile(configPath, JSON.stringify({ review: { jev: { apiKey: '  jev_test_secret  ' } } }), { mode: 0o600 });
@@ -217,7 +231,7 @@ test('loadConfig: a config holding a Jev key with permissions wider than 0600 is
   });
 });
 
-test('loadConfig: a config holding a Jev key that is a symbolic link is rejected without leaking the key', async () => {
+test('loadConfig: a config holding a Jev key that is a symbolic link is rejected without leaking the key', { skip: configSymlinkSkip() }, async () => {
   const home = await tmp('zcode-config-jev-');
   const target = path.join(home, 'real-config.json');
   const configPath = path.join(home, 'config.json');
@@ -234,7 +248,7 @@ test('loadConfig: a config holding a Jev key that is a symbolic link is rejected
   });
 });
 
-test('loadConfig: an unknown review.jev field gives a warning without leaking the key', async () => {
+test('loadConfig: an unknown review.jev field gives a warning without leaking the key', jevKeyConfig, async () => {
   const home = await tmp('zcode-config-jev-');
   const configPath = path.join(home, 'config.json');
   const secret = 'jev_warning_secret';
@@ -263,7 +277,7 @@ test('loadConfig: a wrong type for review.jev or apiKey is rejected and the erro
   });
 });
 
-test('loadConfig: review.jev.proxy accepts http(s) addresses and normalizes them; a proxy without a key warns that it will not take effect', async () => {
+test('loadConfig: review.jev.proxy accepts http(s) addresses and normalizes them; a proxy without a key warns that it will not take effect', jevKeyConfig, async () => {
   const home = await tmp('zcode-config-jev-');
   const configPath = path.join(home, 'config.json');
   await writeFile(configPath, JSON.stringify({
@@ -283,7 +297,7 @@ test('loadConfig: review.jev.proxy accepts http(s) addresses and normalizes them
     warning.includes('review.jev.proxy') && warning.includes('apiKey')));
 });
 
-test('loadConfig: an invalid review.jev.proxy is rejected and the original value, which may carry credentials, is not echoed', async () => {
+test('loadConfig: an invalid review.jev.proxy is rejected and the original value, which may carry credentials, is not echoed', jevKeyConfig, async () => {
   const home = await tmp('zcode-config-jev-');
   const configPath = path.join(home, 'config.json');
   for (const bad of [123, '   ', 'socks5://user:secret@127.0.0.1:1080']) {
@@ -298,7 +312,7 @@ test('loadConfig: an invalid review.jev.proxy is rejected and the original value
   }
 });
 
-test('loadConfig: review.jev.model accepts a non-empty string and trims it; whitespace and objects are rejected (D25)', async () => {
+test('loadConfig: review.jev.model accepts a non-empty string and trims it; whitespace and objects are rejected (D25)', jevKeyConfig, async () => {
   const home = await tmp('zcode-config-jev-');
   const configPath = path.join(home, 'config.json');
   await writeFile(configPath, JSON.stringify({ review: { jev: { apiKey: 'k', model: ' jev-1.14.0 ' } } }), { mode: 0o600 });

@@ -10,7 +10,7 @@
 // credentials.json. ZCODE_DATA_BASE_DIR always points into the fixture temp dir and ZCODE_CREDENTIAL_SECRET is a
 // fixed test value — the tests never read the real ~/.zcode, and key derivation does not depend on the machine.
 import { mkdtemp, mkdir, symlink, writeFile, rm } from 'node:fs/promises';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createCipheriv, randomBytes, randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
@@ -293,4 +293,65 @@ export function killAll(pids) {
     }
   }
   pids.length = 0;
+}
+
+// ---------- platform probes ----------
+// Each is computed once per process by trying the real thing in a temp dir, not by reading process.platform: whether
+// a Windows process may create symlinks depends on its privilege or Developer Mode, and a test skips only when the
+// behavior is really impossible where it runs. The skip values follow node:test: false to run, a string to skip with
+// that reason.
+
+let symlinkProbe;
+/** True when this process can create a symbolic link (a directory link is created in a temp dir and removed again). */
+export function canCreateSymlinks() {
+  if (symlinkProbe === undefined) {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'zcode-probe-symlink-'));
+    try {
+      symlinkSync(dir, path.join(dir, 'link'), 'dir');
+      symlinkProbe = true;
+    } catch (err) {
+      // EPERM / EACCES: Windows without the symlink privilege or Developer Mode; anything else is a broken probe
+      if (err?.code !== 'EPERM' && err?.code !== 'EACCES') throw err;
+      symlinkProbe = false;
+    } finally {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10 });
+    }
+  }
+  return symlinkProbe;
+}
+
+let posixModesProbe;
+/**
+ * True when files carry POSIX permission bits, so one can be readable by its owner alone: a temp file written with
+ * mode 0600 reads back without any group/other bit. Node reports every Windows file as 0666 (0444 when read-only),
+ * whatever chmod was given, so there this is false.
+ */
+export function hasPosixFileModes() {
+  if (posixModesProbe === undefined) {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'zcode-probe-mode-'));
+    const file = path.join(dir, 'probe');
+    try {
+      writeFileSync(file, '', { mode: 0o600 });
+      posixModesProbe = (statSync(file).mode & 0o077) === 0;
+    } finally {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10 });
+    }
+  }
+  return posixModesProbe;
+}
+
+/** Skip value of a test that needs to create a symbolic link itself. */
+export function skipWithoutSymlinks() {
+  return canCreateSymlinks() ? false : 'this process cannot create symbolic links (Windows without the symlink privilege or Developer Mode)';
+}
+
+/**
+ * Skip value of a test whose fixture is a config file holding a Jev API key. loadConfig re-reads such a file through
+ * the same fd it validated (lib/config.mjs readSecretConfig) and refuses it unless it has no group/other permission
+ * bit — the key permission check, which stays as it is. Where files have no POSIX modes no fixture can satisfy it.
+ */
+export function skipWithoutPosixModes() {
+  return hasPosixFileModes()
+    ? false
+    : 'this platform has no POSIX permission bits (Windows: every file is 0666 or 0444), so no config can be 0600 and the Jev key permission check refuses every config holding a key';
 }
