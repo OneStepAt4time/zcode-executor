@@ -280,13 +280,13 @@ Send a prompt.
 
 Sending another `session/send` while a turn is already running is rejected with
 JSON-RPC error code `-32010`, message `A prompt is already running for this
-session`（2026-09-21 对照 ZCode 源码核实：3.12.2 起直接拒绝，3.11 的排队插话已删除）.
+session` (verified 2026-09-21 against the ZCode source: since 3.12.2 it is refused outright; 3.11's queued-steer behavior was removed).
 
 ### `session/stop`
 
 Stop the current turn. This is a **request**: it must carry an `id` —
-app-server ignores any message without an `id`（2026-09-21 对照 ZCode 源码核实：
-3.14.0 与本机 3.12.2 的 zcode.cjs）.
+app-server ignores any message without an `id` (verified 2026-09-21 against the ZCode source:
+the zcode.cjs of 3.14.0 and of local 3.12.2).
 
 **Request:**
 
@@ -300,55 +300,55 @@ app-server ignores any message without an `id`（2026-09-21 对照 ZCode 源码�
 }
 ```
 
-**Response:** `{}`（result 形状可能另有字段，忽略）。叫停生效后，回合以
-`turn.completed`（`payload.resultType: "cancelled"`，见下）结束，而不是
-`turn.failed`。
+**Response:** `{}` (the result shape may carry other fields; ignore them). Once the stop takes effect, the turn ends with
+`turn.completed` (`payload.resultType: "cancelled"`, see below) rather than
+`turn.failed`.
 
-### `v4/command`（最小用法）
+### `v4/command` (minimal usage)
 
-2026-09-21 对照 ZCode 源码（3.14.0）并在本机 App 3.12.2 零 token 探针验过。v4 与旧
-`session/*` 方法走**同一条 NDJSON 流**，方法名 `v4/command`，请求 params 就是命令信封：
+Verified 2026-09-21 against the ZCode source (3.14.0) and by a zero-token probe on the local App 3.12.2. v4 shares the
+**same NDJSON stream** as the old `session/*` methods; the method name is `v4/command`, and the request params are the command envelope itself:
 
 ```json
 {
   "id": 9,
   "method": "v4/command",
   "params": {
-    "commandId": "<任意唯一字符串，客户端用 crypto.randomUUID()>",
+    "commandId": "<any unique string; the client uses crypto.randomUUID()>",
     "clientId": "zcode-executor",
     "sessionId": "sess_abc123",
     "type": "sendText",
     "issuedAt": 1758412800000,
-    "payload": { "text": "方向改一下，先只改 A", "requestedDelivery": "guide" }
+    "payload": { "text": "adjust the direction; change only A for now", "requestedDelivery": "guide" }
   }
 }
 ```
 
-响应 result 是 ACK：`{commandId, status, revisionAtDecision, reasonCode?, message?,
-result?}`，`status ∈ accepted | rejected | stale | duplicate | noop | failed`。
-`accepted | noop | duplicate` 视为成功，其余按失败处理。
+The response result is an ACK: `{commandId, status, revisionAtDecision, reasonCode?, message?,
+result?}`, with `status ∈ accepted | rejected | stale | duplicate | noop | failed`.
+`accepted | noop | duplicate` count as success; everything else is treated as failure.
 
-**`sendText` 的 `requestedDelivery`**：`"guide"` 表示回合忙时在下一个工具批次之后、
-下一次模型请求之前注入；没有工具边界或带附件时 CLI 自己退回排队
-（`fallbackReasonCode`），回合结束后作为下一条输入执行——两种 delivery 都算插话成功。
-被接受时 `result` 为 `{type: "inputAccepted", delivery: "startNow" | "queue", inputId}`
-（源码读出，未真机抓到实例）。**空闲会话上 `sendText` 会直接起新回合**
-（`delivery: "startNow"`），所以插话只在回合进行中发，空闲时的投递走 `session/send`。
-插话被接受后旧事件流照推 `turn.steerQueued` / `turn.steerDrained`（普通回合事件）。
+**`sendText`'s `requestedDelivery`**: `"guide"` means that on a busy turn it is injected after the next tool batch and
+before the next model request; with no tool boundary or with attachments, the CLI itself falls back to queueing
+(`fallbackReasonCode`), executing as the next input after the turn ends — both deliveries count as a successful steer.
+When accepted, `result` is `{type: "inputAccepted", delivery: "startNow" | "queue", inputId}`
+(read from source; never captured on a real device). **On an idle session, `sendText` starts a new turn directly**
+(`delivery: "startNow"`), so steers are only sent mid-turn; dispatching to an idle session goes through `session/send`.
+After a steer is accepted, the old event stream still pushes `turn.steerQueued` / `turn.steerDrained` (normal turn events).
 
-**`stop`**：`payload: {}`，空闲会话上也回 `{status: "accepted"}`（本机实测）。
+**`stop`**: `payload: {}`; on an idle session it also replies `{status: "accepted"}` (measured locally).
 
-**不需要先订阅 v4 主题、不需要握手**：v4 网关只查会话是否存在，旧 `session/create`
-建的会话同样可用（不必走 v4 `createSession`——它没有 `toolDenylist`）。
+**No need to subscribe to v4 topics first, no handshake needed**: the v4 gateway only checks the session exists; sessions created by the old `session/create`
+work the same (no need for v4 `createSession` — it has no `toolDenylist`).
 
-本机实测四条（App 3.12.2，2026-09-21）：
+Four locally measured cases (App 3.12.2, 2026-09-21):
 
-| 命令 | ACK |
+| Command | ACK |
 | --- | --- |
-| `sendText` 指向不存在的 sessionId | `{status: "rejected", reasonCode: "proto.sessionNotFound"}` |
-| `sendText` 空正文 | `{status: "failed", reasonCode: "proto.invalidPayload", message: "input must not be empty"}` |
-| `type: "stop"`、`payload: {}` 指向空闲会话 | `{status: "accepted"}` |
-| 旧 `session/create` 建的会话直接 `sendText` | 可用（不订阅、不握手） |
+| `sendText` targeting a nonexistent sessionId | `{status: "rejected", reasonCode: "proto.sessionNotFound"}` |
+| `sendText` with an empty body | `{status: "failed", reasonCode: "proto.invalidPayload", message: "input must not be empty"}` |
+| `type: "stop"`, `payload: {}` targeting an idle session | `{status: "accepted"}` |
+| `sendText` directly on a session created by the old `session/create` | Works (no subscription, no handshake) |
 
 ### `session/read`
 
@@ -536,17 +536,17 @@ The turn completed.
 }
 ```
 
-`payload.resultType` can be（2026-09-21 对照 ZCode 源码核实；非 success 也走
-`turn.completed`，不走 `turn.failed`）:
+`payload.resultType` can be (verified 2026-09-21 against the ZCode source; non-success also arrives as
+`turn.completed`, not `turn.failed`):
 
-| `resultType` | 含义 |
+| `resultType` | Meaning |
 | --- | --- |
-| `success` | 正常结束 |
-| `cancelled` | 回合被叫停（`session/stop`） |
-| `error_max_turns` | 达到回合数上限 |
-| `error_max_budget` | 达到预算上限 |
-| `error_during_execution` | 回合执行中出错 |
-| `error_max_tool_calls` | 达到工具调用次数上限 |
+| `success` | finished normally |
+| `cancelled` | the turn was cancelled (`session/stop`) |
+| `error_max_turns` | the turn-count cap was reached |
+| `error_max_budget` | the budget cap was reached |
+| `error_during_execution` | an error occurred while the turn was executing |
+| `error_max_tool_calls` | the tool-call-count cap was reached |
 
 ### `turn.failed`
 
