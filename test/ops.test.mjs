@@ -295,8 +295,8 @@ test('status：--tools 取最近工具调用，上下文占用来自 turn.comple
   assert.equal(typeof out.totalTokens, 'number');
   const human = runBin(env.env, ['status', env.entry.id]);
   // 人读的最近工具按调用列出（SPEC-watch-pane B）；这两行没有 toolCallId 也没有参数，只写工具名
-  assert.match(human.stdout, /最近工具: Write、Bash/); // 不传 --tools 默认 5 次
-  assert.match(human.stdout, /上下文: \d+ tokens/);
+  assert.match(human.stdout, /recent tools: Write, Bash/); // 不传 --tools 默认 5 次
+  assert.match(human.stdout, /context: \d+ tokens/);
 });
 
 // ---------- cancel ----------
@@ -856,7 +856,7 @@ test('status 最近工具：batch/result 跳过、toolCallId 反查、路径显�
   ]);
   const human = runBin(env.env, ['status', env.entry.id]);
   // 人读的最近工具按调用去重（SPEC-watch-pane B）：Write 三行是同一次调用，摘要给相对路径
-  assert.match(human.stdout, /最近工具: Write\(docs\/deep\/x\.md\)、Bash\(ls\)/);
+  assert.match(human.stdout, /recent tools: Write\(docs\/deep\/x\.md\), Bash\(ls\)/);
 });
 
 test('status 最近工具：3.12+ 形状参数在 model.streaming 的 tool_call 里，file 与 summary 有值', async (t) => {
@@ -895,7 +895,7 @@ test('status 最近工具：3.12+ 形状参数在 model.streaming 的 tool_call 
     { toolName: 'Write', kind: 'result', file: 'x.md', summary: 'docs/deep/x.md' },
   ]);
   const human = runBin(env.env, ['status', env.entry.id]);
-  assert.match(human.stdout, /最近工具: Write\(docs\/deep\/x\.md\)/);
+  assert.match(human.stdout, /recent tools: Write\(docs\/deep\/x\.md\)/);
 });
 
 test('list：pending 行末尾带「挂起: 工具名」（T2.8 第 3 条）', async (t) => {

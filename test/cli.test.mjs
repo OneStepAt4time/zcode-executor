@@ -830,7 +830,7 @@ test('status --json 带 steerUnavailable 字段（字符串或 null），文本�
     env: marked.spawnEnv,
     timeout: 60_000,
   });
-  assert.match(textRun.stdout, /插话: 不可用（.*already running/);
+  assert.match(textRun.stdout, /steer: unavailable \(.*already running/);
 
   const clean = await setupSessionWithState(t, { phase: 'idle' });
   const cleanRun = spawnSync(process.execPath, [BIN, 'status', clean.entry.id, '--json'], {

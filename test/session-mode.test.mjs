@@ -298,7 +298,7 @@ test('a plan proposal suspends as a plan approval that prints the plan; approve 
   assert.equal(status.mode, 'plan');
   assert.deepEqual(status.pending, { kind: 'plan', plan: PLAN });
   const human = runBin(env.env, ['status', env.entry.id]).stdout;
-  assert.match(human, new RegExp(`挂起: plan approval —— approve ${env.entry.id} to let zcode build it`));
+  assert.match(human, new RegExp(`pending: plan approval — approve ${env.entry.id} to let zcode build it`));
   assert.ok(human.includes('    1. Add a queue helper in lib/queue-helper.mjs\n    2. Use it from send.mjs'), human);
   // follow leaves with 5 and prints the plan; list names the approval at the end of its line
   const follow = runBin(env.env, ['follow', env.entry.id]);
