@@ -32,7 +32,7 @@ This records how things were at the time. Before relying on a file, version, or 
 - Zero token: all four `doctor` steps pass (account-type personal plan selected); `scripts/probe.mjs` and the v4 probe match 3.12.2 exactly step for step (old-method handshake, `v4/command` ACK shape, an id-less stop being ignored). The v4 `stop` ACK gained one `memoryEnabled:false` field; ignoring it is fine.
 - Full plugin chain: `new` (provider auto-selected `account:bigmodel-individual-coding-plan`) → `send` (background runner) → mid-turn `send --steer` → `follow`. The steer ACK was `delivery:"queue"`, events `turn.steerQueued` → `steerDrained`, c.txt written per the steer text; three Writes allowed by fast screen; `state.steerUnavailable` null.
 - cancel: `cancel` while the second turn was at its first Write — within one second `turn.completed resultType:"cancelled"`, `last.outcome` cancelled, exit code 4, none of the six files written, the runner exited and the lock removed; no `enc:v1` in events or runner.log, no leftovers in the temp provider directory, no orphan app-server.
-- Found and fixed a display bug: the "changes" (改动) summary line omitted a.txt — Read also omits input but has no approval event, and the fallback logic let it borrow the first Write's approval input. Changed to borrow only from the same-named tool (`lib/cli/common.mjs`).
+- Found and fixed a display bug: the `changes:` summary line omitted a.txt — Read also omits input but has no approval event, and the fallback logic let it borrow the first Write's approval input. Changed to borrow only from the same-named tool (`lib/cli/common.mjs`).
 
 ## Checkpoint 6c: account-type Coding Plan on a real device (2026-09-21, App 3.12.2, one short quota-spending turn)
 
@@ -48,7 +48,7 @@ This records how things were at the time. Before relying on a file, version, or 
 | What was checked | Result |
 | --- | --- |
 | Mid-turn `v4/command sendText` (`requestedDelivery:"guide"`) | ACK `{status:"accepted", result:{delivery:"queue"}}` — **the ACK never says guide** (consistent with the source); the event stream then has `turn.steerQueued` (payload `delivery:"guide"`, `pendingInputId:"queue_<commandId>"`) → `turn.steerDrained` (`injectedMessageIds`, `drainedInputs[].delivery:"guide"`); injection happened after b.txt was written and before c.txt (a tool boundary); c.txt ended up written as `hello-steer` per the steer request, turn `resultType:"success"` |
-| Mid-turn `session/stop` (a request with id) | Replies `{}`; `turn.completed` arrives the same second with `payload.resultType:"cancelled"`; `Session.send()` settles outcome `cancelled`, reason 「回合被叫停（resultType=cancelled）」 (turn was cancelled, resultType=cancelled); both turns took about 6 seconds from send to the cancel taking effect, and no more files were written |
+| Mid-turn `session/stop` (a request with id) | Replies `{}`; `turn.completed` arrives the same second with `payload.resultType:"cancelled"`; `Session.send()` settles outcome `cancelled`, reason `the turn was stopped (resultType=cancelled)`; both turns took about 6 seconds from send to the cancel taking effect, and no more files were written |
 | Event kinds | Each of the two turns has only `turn.started` and `turn.completed` (plus steerQueued/steerDrained on the steer one); no `turn.failed`, no `turn.terminal` |
 
 ## Local environment
