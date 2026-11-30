@@ -29,7 +29,7 @@ const allIn = (state) => (req) => ({ code: 0, msg: 'success', data: { next_poll_
 
 test('cancel while queuing: the runner stops polling and settles the current ticket, the delivery ends cancelled, offpeak.json wraps up as done', async (t) => {
   const s = await setup(t, { offpeak: { readyDelayMs: 60000 } });
-  const r = await runBin(s.env, ['send', s.entry.id, '闲时的活', '--offpeak']);
+  const r = await runBin(s.env, ['send', s.entry.id, 'an off-peak job', '--offpeak']);
   assert.equal(r.status, 0, r.stderr);
   await waitFor(() => statusPolls(s) >= 1);
   trackPids(s.runsDir);
@@ -39,7 +39,7 @@ test('cancel while queuing: the runner stops polling and settles the current tic
   const last = lastJson(s);
   assert.equal(last.outcome, 'cancelled');
   assert.equal(last.reason, 'stopped by cancel');
-  assert.equal(last.text, '闲时的活');
+  assert.equal(last.text, 'an off-peak job');
   assert.deepEqual(resultsOf(s), ['cancelled']);
   assert.deepEqual(settledTickets(s), ['mock-ticket-1']);
   const op = offpeakJson(s);
@@ -57,7 +57,7 @@ test('cancel while running: the turn is stopped and the ticket settled, the deli
       { type: 'model.streaming', payload: { kind: 'text_delta', delta: 'b' }, delayMs: 3000 },
     ] }] },
   });
-  const r = await runBin(s.env, ['send', s.entry.id, '闲时的活', '--offpeak']);
+  const r = await runBin(s.env, ['send', s.entry.id, 'an off-peak job', '--offpeak']);
   assert.equal(r.status, 0, r.stderr);
   await waitFor(() => offpeakJson(s).phase === 'running', { timeoutMs: 30000 });
   trackPids(s.runsDir);
@@ -74,7 +74,7 @@ test('cancel while running: the turn is stopped and the ticket settled, the deli
 
 test('cancel with the runner already dead (the turn exited): the CLI settles the ticket directly, writes a cancelled last.json, offpeak.json wraps up as done', async (t) => {
   const s = await setup(t, { script: { exitAfter: 'session/send' } });
-  const r = await runBin(s.env, ['send', s.entry.id, '闲时的活', '--offpeak', '--wait', '--json']);
+  const r = await runBin(s.env, ['send', s.entry.id, 'an off-peak job', '--offpeak', '--wait', '--json']);
   trackPids(s.runsDir);
   assert.equal(r.status, 4, r.stderr);
   await waitRunnerGone(s.runsDir);
@@ -88,7 +88,7 @@ test('cancel with the runner already dead (the turn exited): the CLI settles the
   assert.deepEqual(settledTickets(s), ['mock-ticket-1']);
   const last = lastJson(s);
   assert.equal(last.outcome, 'cancelled');
-  assert.equal(last.text, '闲时的活');
+  assert.equal(last.text, 'an off-peak job');
   assert.deepEqual(resultsOf(s), ['exited', 'cancelled']);
   const op = offpeakJson(s);
   assert.equal(op.phase, 'done');
@@ -100,7 +100,7 @@ test('cancel with the runner already dead (the turn exited): the CLI settles the
 
 test('cancel with the runner dead and the settle failing: exactly one request, the ticket lands in unsettledTickets, one stderr line, offpeak.json still wraps up as done', async (t) => {
   const s = await setup(t, { script: { exitAfter: 'session/send' }, offpeak: { failRoute: { settle: { status: 500 } } } });
-  const r = await runBin(s.env, ['send', s.entry.id, '闲时的活', '--offpeak', '--wait', '--json']);
+  const r = await runBin(s.env, ['send', s.entry.id, 'an off-peak job', '--offpeak', '--wait', '--json']);
   trackPids(s.runsDir);
   assert.equal(r.status, 4, r.stderr);
   await waitRunnerGone(s.runsDir);
@@ -119,7 +119,7 @@ test('cancel with the runner dead and the settle failing: exactly one request, t
 
 test('a retake before readiness followed by cancel: both the old (expired) and the new ticket are settled, the delivery ends cancelled', async (t) => {
   const s = await setup(t, { offpeak: { readyDelayMs: 60000, failRoute: { status: { status: 200, times: 1, body: allIn('expired') } } } });
-  const r = await runBin(s.env, ['send', s.entry.id, '闲时的活', '--offpeak']);
+  const r = await runBin(s.env, ['send', s.entry.id, 'an off-peak job', '--offpeak']);
   assert.equal(r.status, 0, r.stderr);
   await waitFor(() => readEvents(s.runsDir).some((e) => e.type === 'executor.offpeak.retaken'));
   await waitFor(() => statusPolls(s) >= 2); // the new ticket is now queuing
@@ -142,7 +142,7 @@ test('orphaned ticket: the previous off-peak delivery never wrapped up (no runne
   const oldId = 'offpeak-00000000-0000-4000-8000-0000000000c1';
   const ticket = await takeTicket(s, oldId);
   await lay(s, { offpeak: offPeakJson(oldId, ticket.ticket_id, { phase: 'running' }), queue: [] });
-  const r = await runBin(s.env, ['send', s.entry.id, '新的活', '--offpeak', '--wait', '--json']);
+  const r = await runBin(s.env, ['send', s.entry.id, 'a new job', '--offpeak', '--wait', '--json']);
   trackPids(s.runsDir);
   assert.equal(r.status, 0, r.stderr);
   assert.equal(JSON.parse(r.stdout).outcome, 'done');
@@ -164,7 +164,7 @@ test('settling the orphaned ticket fails: one stderr line, and a new ticket is s
   const oldId = 'offpeak-00000000-0000-4000-8000-0000000000c2';
   const ticket = await takeTicket(s, oldId);
   await lay(s, { offpeak: offPeakJson(oldId, ticket.ticket_id), queue: [] });
-  const r = await runBin(s.env, ['send', s.entry.id, '新的活', '--offpeak', '--wait', '--json']);
+  const r = await runBin(s.env, ['send', s.entry.id, 'a new job', '--offpeak', '--wait', '--json']);
   trackPids(s.runsDir);
   assert.equal(r.status, 0, r.stderr);
   assert.equal([...r.stderr.matchAll(new RegExp(`^send: off-peak ticket ${ticket.ticket_id} settle failed`, 'gm'))].length, 1, r.stderr);
@@ -184,7 +184,7 @@ function cancelByFiles(s) {
 
 test('cancelled after the ticket is ready but before the turn starts: the delivery ends cancelled, the ticket settles exactly once, offpeak.json wraps up as done', async (t) => {
   const s = await setup(t, { offpeak: { readyDelayMs: 300 }, script: { turns: [{ events: [{ type: 'model.streaming', payload: { kind: 'text_delta', delta: 'a' }, delayMs: 3000 }] }] } });
-  const r = await runBin(s.env, ['send', s.entry.id, '闲时的活', '--offpeak']);
+  const r = await runBin(s.env, ['send', s.entry.id, 'an off-peak job', '--offpeak']);
   assert.equal(r.status, 0, r.stderr);
   await waitFor(() => existsSync(path.join(s.runsDir, 'offpeak.json')) && offpeakJson(s).phase === 'ready', { timeoutMs: 10000, intervalMs: 5 });
   trackPids(s.runsDir);
@@ -192,7 +192,7 @@ test('cancelled after the ticket is ready but before the turn starts: the delive
   await waitRunnerGone(s.runsDir);
   trackPids(s.runsDir);
   assert.equal(lastJson(s).outcome, 'cancelled');
-  assert.equal(lastJson(s).text, '闲时的活');
+  assert.equal(lastJson(s).text, 'an off-peak job');
   assert.deepEqual(settledTickets(s), ['mock-ticket-1']);
   assert.equal(offpeakJson(s).phase, 'done');
   await assertNoSecrets(s, [r.stdout, r.stderr]);
@@ -200,7 +200,7 @@ test('cancelled after the ticket is ready but before the turn starts: the delive
 
 test('the running ticket expires and cancel lands inside the retake window (files written directly): cancelled, old and new tickets each settle once, offpeak.json wraps up as done', async (t) => {
   const s = await setup(t, { script: { offPeakTurnErrors: [{ code: '3102', message: 'off-peak-ticket-expired: off-peak ticket has expired or exceeded max running time' }] } });
-  const r = await runBin(s.env, ['send', s.entry.id, '闲时的活', '--offpeak']);
+  const r = await runBin(s.env, ['send', s.entry.id, 'an off-peak job', '--offpeak']);
   assert.equal(r.status, 0, r.stderr);
   s.server.setFailRoute('take', { delayMs: 800, times: 1 }); // the server lags on the retake, so cancel lands inside the retake window
   await waitFor(() => takeRequests(s).length >= 2, { timeoutMs: 30000, intervalMs: 5 });
@@ -234,21 +234,21 @@ test('an ordinary delivery with an orphan offpeak.json (phase ready) around: the
   const offPeakId = 'offpeak-00000000-0000-4000-8000-0000000000e1';
   const ticket = await takeTicket(s, offPeakId);
   await lay(s, { offpeak: offPeakJson(offPeakId, ticket.ticket_id, { phase: 'ready' }), queue: [] });
-  const a = await runBin(s.env, ['send', s.entry.id, '普通一']);
+  const a = await runBin(s.env, ['send', s.entry.id, 'ordinary one']);
   assert.equal(a.status, 0, a.stderr);
   assert.deepEqual(settledTickets(s), [ticket.ticket_id], 'the orphan ticket is settled before enqueueing');
   assert.equal(offpeakJson(s).phase, 'done');
   await waitFor(() => readEvents(s.runsDir).some((e) => e.type === 'turn.started'), { timeoutMs: 20000 });
   trackPids(s.runsDir);
-  const b = await runBin(s.env, ['send', s.entry.id, '普通二']);
+  const b = await runBin(s.env, ['send', s.entry.id, 'ordinary two']);
   assert.equal(b.status, 0, b.stderr);
-  const steer = await runBin(s.env, ['send', s.entry.id, '插话', '--steer']);
+  const steer = await runBin(s.env, ['send', s.entry.id, 'a steer note', '--steer']);
   assert.equal(steer.status, 0, steer.stderr);
   await waitFor(() => resultsOf(s).length >= 2, { timeoutMs: 30000 });
   await waitRunnerGone(s.runsDir);
   trackPids(s.runsDir);
   assert.deepEqual(resultsOf(s), ['done', 'done']);
-  assert.ok(readEvents(s.runsDir).some((e) => e.type === 'executor.steer' && e.text === '插话'));
+  assert.ok(readEvents(s.runsDir).some((e) => e.type === 'executor.steer' && e.text === 'a steer note'));
   assert.equal(readEvents(s.runsDir).some((e) => e.type === 'executor.steer_failed'), false);
   assert.deepEqual(settledTickets(s), [ticket.ticket_id], 'the orphan ticket settles exactly once');
   await assertNoSecrets(s, [a.stdout, a.stderr, b.stdout, b.stderr, steer.stdout, steer.stderr]);
@@ -256,22 +256,22 @@ test('an ordinary delivery with an orphan offpeak.json (phase ready) around: the
 
 test('an orphan offpeak.json (phase running) appears mid ordinary turn: the second send and --steer are not blocked, the interjection carries no off-peak marker, and the runner settles the orphan ticket at wrap-up', async (t) => {
   const s = await setup(t, { script: { turns: [{ events: [{ type: 'model.streaming', payload: { kind: 'text_delta', delta: 'a' }, delayMs: 3000 }] }, {}] } });
-  const a = await runBin(s.env, ['send', s.entry.id, '普通一']);
+  const a = await runBin(s.env, ['send', s.entry.id, 'ordinary one']);
   assert.equal(a.status, 0, a.stderr);
   await waitFor(() => readEvents(s.runsDir).some((e) => e.type === 'turn.started'), { timeoutMs: 20000 });
   trackPids(s.runsDir);
   const offPeakId = 'offpeak-00000000-0000-4000-8000-0000000000e2';
   const ticket = await takeTicket(s, offPeakId);
   writeFileSync(path.join(s.runsDir, 'offpeak.json'), JSON.stringify(offPeakJson(offPeakId, ticket.ticket_id, { phase: 'running', runnerPid: 999999 })));
-  const b = await runBin(s.env, ['send', s.entry.id, '普通二']);
+  const b = await runBin(s.env, ['send', s.entry.id, 'ordinary two']);
   assert.equal(b.status, 0, b.stderr);
-  const steer = await runBin(s.env, ['send', s.entry.id, '插话', '--steer']);
+  const steer = await runBin(s.env, ['send', s.entry.id, 'a steer note', '--steer']);
   assert.equal(steer.status, 0, steer.stderr);
   await waitFor(() => resultsOf(s).length >= 2, { timeoutMs: 30000 });
   await waitRunnerGone(s.runsDir);
   trackPids(s.runsDir);
   assert.deepEqual(resultsOf(s), ['done', 'done']);
-  assert.ok(readEvents(s.runsDir).some((e) => e.type === 'executor.steer' && e.text === '插话'));
+  assert.ok(readEvents(s.runsDir).some((e) => e.type === 'executor.steer' && e.text === 'a steer note'));
   assert.equal(readEvents(s.runsDir).some((e) => e.type === 'executor.steer_failed'), false);
   assert.deepEqual(settledTickets(s), [ticket.ticket_id]);
   assert.equal(offpeakJson(s).phase, 'done');
@@ -280,7 +280,7 @@ test('an orphan offpeak.json (phase running) appears mid ordinary turn: the seco
 
 test('offpeak.json is swapped to another off-peak delivery while the CLI is settling: no write-back after settling, the new record is kept verbatim, and no cancelled last.json is written', async (t) => {
   const s = await setup(t, { script: { exitAfter: 'session/send' } });
-  const r = await runBin(s.env, ['send', s.entry.id, '闲时的活', '--offpeak', '--wait', '--json']);
+  const r = await runBin(s.env, ['send', s.entry.id, 'an off-peak job', '--offpeak', '--wait', '--json']);
   trackPids(s.runsDir);
   assert.equal(r.status, 4, r.stderr);
   await waitRunnerGone(s.runsDir);
