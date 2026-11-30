@@ -175,6 +175,7 @@ test('a line containing Chinese split mid-character at UTF-8 byte boundaries: mu
       ctx.send({ type: 'connection', link: 'live', message: null });
       ctx.send({ type: 'hello', repo: null });
       void (async () => {
+        // CJK data (C): the session id has to be multibyte so the split lands inside one of its characters
         const line = Buffer.from(
           `${JSON.stringify({ type: 'session', session: { id: '中文会话', phase: 'running' } })}\n`,
           'utf8',
@@ -190,6 +191,7 @@ test('a line containing Chinese split mid-character at UTF-8 byte boundaries: mu
   const store = createSnapshotStore({ baseUrl: stub.baseUrl, pollMs: POLL_MS, retryMs: RETRY_MS, safetyPollMs: 0 });
   try {
     store.start();
+    // CJK data (C): the half-split multibyte id must come back intact
     await waitFor(() => store.getState().synced && store.getState().table['中文会话'], 'the half-split Chinese line still parses into the table');
     assert.equal(store.getState().table['中文会话'].phase, 'running'); // not mojibake; enters the table as usual
     assert.ok(!JSON.stringify(store.getState()).includes('\uFFFD')); // no replacement character U+FFFD anywhere in the state
@@ -221,7 +223,7 @@ test('a connection line with an invalid link: zero side effects for the whole li
   const stub = await startStub({
     onStream: (ctx) => {
       ctx.send({ type: 'connection', link: 'live', message: null });
-      ctx.send({ type: 'connection', link: '未知态', message: '坏行想写的话' });
+      ctx.send({ type: 'connection', link: 'unknown-state', message: 'what a bad line wanted to write' });
     },
     snapshot: liveSnapshot({}),
   });
@@ -280,7 +282,7 @@ test('safety-net polling: the stream is connected but stops emitting lines (host
   // when the stream is healthy it matches the server and is effectively a no-op; when buffered it guarantees state arrives within the interval.
   const stub = await startStub({
     onStream: replay({ id: 'a', repo: '/r', phase: 'running', replyMarkdown: '' }),
-    snapshot: liveSnapshot({ a: { id: 'a', repo: '/r', phase: 'running', replyMarkdown: '中途输出第一段。' } }),
+    snapshot: liveSnapshot({ a: { id: 'a', repo: '/r', phase: 'running', replyMarkdown: 'First paragraph of the mid-stream output.' } }),
   });
   const store = createSnapshotStore({ baseUrl: stub.baseUrl, pollMs: POLL_MS, retryMs: RETRY_MS, safetyPollMs: POLL_MS });
   try {
@@ -288,7 +290,7 @@ test('safety-net polling: the stream is connected but stops emitting lines (host
     await waitFor(() => store.getState().synced, 'first sync round');
     assert.equal(store.getState().table.a?.replyMarkdown, '');
     // the stream stays connected but sends no lines (simulated buffering): the safety net brings the mid-stream reply from snapshot in
-    await waitFor(() => store.getState().table.a?.replyMarkdown === '中途输出第一段。', 'the safety-net poll brings the mid-stream reply in');
+    await waitFor(() => store.getState().table.a?.replyMarkdown === 'First paragraph of the mid-stream output.', 'the safety-net poll brings the mid-stream reply in');
     assert.equal(store.getState().link, 'live'); // the stream never dropped, so no down
     assert.ok(stub.hits.snapshot >= 1);
   } finally {
