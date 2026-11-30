@@ -228,8 +228,8 @@ test('investigateSteerHint：超阈值给可复制 steer 命令，类型不符/�
   assert.equal(hint.taskType, 'investigate');
   assert.equal(hint.elapsedSec, 1000);
   assert.match(hint.command, /^zcode-executor send x_inv0001 '.+' --steer$/);
-  assert.match(hint.command, /停止继续打补丁/);
-  assert.match(hint.command, /最小复现/);
+  assert.match(hint.command, /Stop patching/);
+  assert.match(hint.command, /minimal reproduction/);
 
   assert.equal(investigateSteerHint({ state: running('feature', started1000sAgo), sessionId: 'x_a', nowMs, thresholdSec: 900 }), null); // feature 无止损
   assert.equal(investigateSteerHint({ state: running('bugfix', started1000sAgo), sessionId: 'x_a', nowMs, thresholdSec: 900 }), null);
