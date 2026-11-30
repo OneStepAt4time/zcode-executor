@@ -216,7 +216,7 @@ test('new：--thought 显式不合法 → 退 2 并列出档位；合法则登�
   const bad = runNew(env, ['--cwd', env.cwd, '--tier', 'strong', '--thought', 'nope']);
   assert.equal(bad.status, 2, `stderr: ${bad.stderr}`);
   assert.match(bad.stderr, /nope/);
-  assert.match(bad.stderr, /low、high、max/); // 列出合法档位
+  assert.match(bad.stderr, /low, high, max/); // 列出合法档位
 });
 
 test('new：模型没有 high 时登记 thoughtLevel 为 null，runner 建会话时再按模型默认档回落（见 run.test）', async () => {
@@ -417,7 +417,7 @@ test('doctor：正常 → 退出码 0，--json 里有内置文件、apiKey 在�
   assert.equal(out.handshake.tiers.strong.modelId, 'GLM-5.3');
   // registry.warnings 并进来了：只有一条「credentials.json 不存在」的未登录提醒
   assert.equal(out.handshake.warnings.length, 1);
-  assert.match(out.handshake.warnings[0], /credentials\.json 不存在/);
+  assert.match(out.handshake.warnings[0], /credentials\.json does not exist/);
 });
 
 test('doctor：配置 review.jev.apiKey 时只报告已配置与新 runner 使用 Jev，不泄漏密钥', async () => {
@@ -513,7 +513,7 @@ test('doctor：选中的 provider 没有明文 apiKey → ② 先报「apiKey �
   assert.equal(out.config.ok, true); // 文件本身读得到
   assert.equal(out.config.apiKeyPresent, false);
   assert.equal(out.handshake.ok, false);
-  assert.match(run.stderr, /没有明文 apiKey/);
+  assert.match(run.stderr, /no plaintext apiKey/);
 });
 
 test('doctor：zcode config 读不到 → 退出码 1，stderr 报路径，第三步跳过', async () => {
