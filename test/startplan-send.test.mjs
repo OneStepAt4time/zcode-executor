@@ -19,14 +19,14 @@ test.after(cleanupAll);
 
 test('send --start-plan --steer: a usage error, exit code 1, nothing enqueued', async (t) => {
   const s = await setup(t, { tier: 'fast' });
-  const r = await runBin(s.env, ['send', s.entry.id, '活', '--start-plan', '--steer']);
+  const r = await runBin(s.env, ['send', s.entry.id, 'a job', '--start-plan', '--steer']);
   assert.equal(r.status, 1, r.stderr);
   assert.match(r.stderr, /--start-plan.*--steer|--steer.*--start-plan/);
 });
 
 test('send --offpeak --start-plan: a usage error, exit code 1 — one delivery takes exactly one channel', async (t) => {
   const s = await setup(t, { tier: 'fast' });
-  const r = await runBin(s.env, ['send', s.entry.id, '活', '--offpeak', '--start-plan']);
+  const r = await runBin(s.env, ['send', s.entry.id, 'a job', '--offpeak', '--start-plan']);
   assert.equal(r.status, 1, r.stderr);
   assert.match(r.stderr, /--offpeak.*--start-plan|--start-plan.*--offpeak/);
 });
@@ -36,7 +36,7 @@ test('send --offpeak --start-plan: a usage error, exit code 1 — one delivery t
 test('send --start-plan: the session model is not in the start plan model table → exit code 2, naming the model and the table', async (t) => {
   const s = await setup(t, { tier: 'strong' }); // GLM-5.3 is not in the start plan table
   assert.equal(s.entry.modelId, 'GLM-5.3');
-  const r = await runBin(s.env, ['send', s.entry.id, '活', '--start-plan']);
+  const r = await runBin(s.env, ['send', s.entry.id, 'a job', '--start-plan']);
   assert.equal(r.status, 2, r.stderr);
   assert.match(r.stderr, /GLM-5\.3 .*not in the start plan model table/);
   assert.match(r.stderr, /GLM-5\.3-Flash, GLM-5\.2, GLM-5-Turbo/);
@@ -44,7 +44,7 @@ test('send --start-plan: the session model is not in the start plan model table 
 
 test('send --start-plan: no JWT in the credentials → exit code 2 with the reason given verbatim', async (t) => {
   const s = await setup(t, { tier: 'fast', credentials: {} });
-  const r = await runBin(s.env, ['send', s.entry.id, '活', '--start-plan']);
+  const r = await runBin(s.env, ['send', s.entry.id, 'a job', '--start-plan']);
   assert.equal(r.status, 2, r.stderr);
   assert.match(r.stderr, /start plan dispatch is unavailable/);
   assert.match(r.stderr, /zcodejwttoken/);
@@ -59,7 +59,7 @@ test('send --start-plan: the builtin file has no start plan entry → exit code 
   builtin.config.providerConfigRules.providerRules = builtin.config.providerConfigRules.providerRules
     .filter((r) => !String(r.providerId).endsWith('-start-plan'));
   writeFileSync(stripped, JSON.stringify(builtin));
-  const r = await runBin(s.env, ['send', s.entry.id, '活', '--start-plan'], {
+  const r = await runBin(s.env, ['send', s.entry.id, 'a job', '--start-plan'], {
     ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: stripped,
   });
   assert.equal(r.status, 2, r.stderr);
@@ -68,7 +68,7 @@ test('send --start-plan: the builtin file has no start plan entry → exit code 
 
 test('send --start-plan: the builtin-file env var points at a missing file → the CLI reports the environment problem at startup (exit code 1), before any precondition check', async (t) => {
   const s = await setup(t, { tier: 'fast' });
-  const r = await runBin(s.env, ['send', s.entry.id, '活', '--start-plan'], {
+  const r = await runBin(s.env, ['send', s.entry.id, 'a job', '--start-plan'], {
     ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: path.join(os.tmpdir(), `zcode-startplan-missing-${Date.now()}.json`),
   });
   assert.equal(r.status, 1, r.stderr);
@@ -79,13 +79,13 @@ test('send --start-plan: the builtin-file env var points at a missing file → t
 
 test('send --start-plan: enqueueing starts the runner, pushes the authorization, answers the reverse request with the JWT, the turn runs on the start-plan-redirected model, done', async (t) => {
   const s = await setup(t, { tier: 'fast' }); // GLM-5.3-Flash is in the start plan table
-  const r = await runBin(s.env, ['send', s.entry.id, 'start plan 的活', '--start-plan', '--wait']);
+  const r = await runBin(s.env, ['send', s.entry.id, 'a start plan job', '--start-plan', '--wait']);
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /send: done/);
 
   const last = readJson(path.join(s.runsDir, 'last.json'));
   assert.equal(last.outcome, 'done', JSON.stringify(last));
-  assert.equal(last.text, 'start plan 的活');
+  assert.equal(last.text, 'a start plan job');
 
   const record = readRecord(s.recordPath);
   const methods = record.map((m) => m.method ?? m.recorded).filter(Boolean);
@@ -100,7 +100,7 @@ test('send --start-plan: enqueueing starts the runner, pushes the authorization,
   assert.deepEqual(push.states['account:bigmodel-start-plan'], { availability: 'available', entitled: true, current: true });
 
   const sent = record.find((m) => m.method === 'session/send').params;
-  assert.equal(sent.content, 'start plan 的活');
+  assert.equal(sent.content, 'a start plan job');
   assert.equal(sent.modelSelection.providerId, 'account:bigmodel-start-plan');
   assert.equal(sent.modelSelection.modelId, 'GLM-5.3-Flash');
   assert.match(sent.modelSelection.options.reasoningLevel, /^(low|high|max)$/);
@@ -133,7 +133,7 @@ test('send --start-plan: enqueueing starts the runner, pushes the authorization,
 
 test('send --start-plan --json: without --wait the output carries startPlan.providerId', async (t) => {
   const s = await setup(t, { tier: 'fast', script: { hangMethods: ['session/send'] } }); // hang the turn; the test wraps up itself
-  const r = await runBin(s.env, ['send', s.entry.id, 'start plan 的活', '--start-plan', '--json']);
+  const r = await runBin(s.env, ['send', s.entry.id, 'a start plan job', '--start-plan', '--json']);
   assert.equal(r.status, 0, r.stderr);
   const out = JSON.parse(r.stdout);
   for (const k of ['id', 'sessionId', 'queued', 'spawned', 'pid']) assert.ok(k in out, k);
@@ -153,8 +153,8 @@ test('send --start-plan --json: without --wait the output carries startPlan.prov
 });
 
 test('send --start-plan: the authorization receipt does not match → the delivery ends failed, exit code 4', async (t) => {
-  const s = await setup(t, { tier: 'fast', script: { accountConfigReply: { receivedRevision: '别的版本' } } });
-  const r = await runBin(s.env, ['send', s.entry.id, '活', '--start-plan', '--wait']);
+  const s = await setup(t, { tier: 'fast', script: { accountConfigReply: { receivedRevision: 'another revision' } } });
+  const r = await runBin(s.env, ['send', s.entry.id, 'a job', '--start-plan', '--wait']);
   assert.equal(r.status, 4, r.stderr);
   const last = readJson(path.join(s.runsDir, 'last.json'));
   assert.equal(last.outcome, 'failed');
@@ -167,7 +167,7 @@ test('send --start-plan: the authorization receipt does not match → the delive
 test('the credentials are gone when the runner takes over a start plan item → the delivery ends failed with the credentials problem (only reachable after send\'s precondition check passed)', async (t) => {
   const s = await setup(t, { tier: 'fast' });
   // enqueue a start plan item manually, delete the credentials file, then start the runner: the runner's peek cannot read the JWT
-  await lay(s, { queue: [{ text: '凭据没了的活', startPlan: { providerId: 'account:bigmodel-start-plan' } }] });
+  await lay(s, { queue: [{ text: 'a job whose credentials are gone', startPlan: { providerId: 'account:bigmodel-start-plan' } }] });
   await rm(path.join(s.env.ZCODE_DATA_BASE_DIR, '.zcode', 'v2', 'credentials.json'));
   await startRunner(s);
   await waitFor(() => existsSync(path.join(s.runsDir, 'last.json')));
@@ -182,9 +182,9 @@ test('the credentials are gone when the runner takes over a start plan item → 
 
 test('send: --start-plan right after an ordinary delivery (both channels mixed in one session; the ordinary delivery carries no modelSelection)', async (t) => {
   const s = await setup(t, { tier: 'fast' });
-  const first = await runBin(s.env, ['send', s.entry.id, '普通投递', '--wait']);
+  const first = await runBin(s.env, ['send', s.entry.id, 'an ordinary delivery', '--wait']);
   assert.equal(first.status, 0, first.stderr);
-  const second = await runBin(s.env, ['send', s.entry.id, 'start plan 投递', '--start-plan', '--wait']);
+  const second = await runBin(s.env, ['send', s.entry.id, 'a start plan delivery', '--start-plan', '--wait']);
   assert.equal(second.status, 0, second.stderr);
   const record = readRecord(s.recordPath);
   const sends = record.filter((m) => m.method === 'session/send');
