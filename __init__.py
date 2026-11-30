@@ -1,4 +1,4 @@
-"""Hermes 插件入口：把 skills/ 下的技能注册给 Hermes。"""
+"""Hermes plugin entry point: registers the skills under skills/ with Hermes."""
 
 from pathlib import Path
 

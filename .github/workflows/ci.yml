@@ -1,11 +1,16 @@
-# 推 main 或开 PR → 跑测试。运行时零依赖；typescript/@types/node 是 devDependencies（checkJs 护栏，
-# test:ci 末尾的 npm run verify 用），npm ci 装它们不碰运行时。Node 22 是 engines 的下限，24 是当前 LTS。
-# windows-latest 那一档探过路就关掉了：测试本身跑得通（297 过 6 跳过），但运行时还没适配
-# （SIGTERM 收不到、kill(-pid) 杀不了进程组、找不到 App 的位置），不支持的平台没必要天天跑。
-# 认领 Windows 时把下面那行注释打开，待办清单在 docs/verified.md 的「跨平台」一节。
-# test:ci 里的 glob 不能加引号：Windows 的 shell 不剥单引号，node 收到带引号的字面串，
-# 一个文件都匹配不到——而 node --test 匹配不到文件时退 0，于是整档假绿（实测 2026-09-08）。
-# test:ci 把测试文件串行跑：runner 和 mock 都是真子进程，4 核 runner 上并行会把时序挤乱。
+# Push to main or open a PR → run the tests. The runtime has zero dependencies; typescript/@types/node
+# are devDependencies (the checkJs guardrail, used by npm run verify at the end of test:ci) — npm ci
+# installs them without touching the runtime. Node 22 is the engines floor and 24 is the current LTS.
+# The windows-latest tier was explored once and then turned off: the tests themselves pass there
+# (297 passed, 6 skipped), but the runtime is not adapted yet
+# (SIGTERM never arrives, kill(-pid) cannot kill the process group, the app's location cannot be found) —
+# there is no point running an unsupported platform every day.
+# When claiming Windows, uncomment the line below; the checklist is in the "cross-platform" section of docs/verified.md.
+# The glob in test:ci must not be quoted: the Windows shell does not strip single quotes, so node receives the
+# quoted literal string and matches zero files — and node --test exits 0 when it matches no files,
+# making the whole tier falsely green (verified on 2026-09-08).
+# test:ci runs the test files serially: the runner and the mock are both real subprocesses, and running them
+# in parallel on a 4-core runner squeezes the timing apart.
 name: ci
 
 on:
@@ -26,9 +31,9 @@ jobs:
   test:
     runs-on: ${{ matrix.os }}
     strategy:
-      fail-fast: false # 一边红了另一边照跑完，才看得出是平台问题还是版本问题
+      fail-fast: false # one side going red must not stop the other, so you can tell a platform problem from a version problem
       matrix:
-        os: [ubuntu-latest] # , windows-latest —— 见文件头的说明
+        os: [ubuntu-latest] # , windows-latest — see the note at the top of this file
         node: [22, 24]
     steps:
       - uses: actions/checkout@v4

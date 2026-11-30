@@ -2,7 +2,7 @@
   "$schema": "https://catalog.msh.team/misc/kimi.plugin.schema.json",
   "name": "zcode-executor",
   "version": "0.4.4",
-  "description": "把想清楚的开发任务派给本机 ZCode（GLM）执行，隔离在 worktree 里跑，红线加模型审批把关，用 git diff 和测试验收",
+  "description": "Hand a well-scoped development task to the local ZCode (GLM) agent to run in an isolated worktree, gated by hard rules plus model review, and accepted via git diff and tests",
   "keywords": [
     "zcode",
     "glm",
@@ -14,8 +14,8 @@
   "license": "Apache-2.0",
   "interface": {
     "displayName": "ZCode Executor",
-    "shortDescription": "把开发任务派给本机 ZCode 执行：worktree 隔离、红线审批、git diff 验收",
-    "longDescription": "把一件已经想清楚的开发任务交给本机 ZCode（GLM）执行。zcode 在隔离的执行副本（git worktree）里改代码，红线变更加模型审批把关，用 git diff 和测试客观验收。也支持闲时投递、查看会话状态、给正在跑的回合插话、应答挂起的审批请求。",
+    "shortDescription": "Dispatch development tasks to local ZCode: worktree isolation, red-line review, git diff acceptance",
+    "longDescription": "Hand a well-specified development task to local ZCode (GLM). ZCode edits code in an isolated working copy (git worktree), model approval gates red-line changes, and git diff plus tests provide objective acceptance. Also supports deferred dispatch, session status checks, interrupting running turns, and answering pending approvals.",
     "developerName": "kyomio",
     "category": "DEVELOPER",
     "hostKind": "local",
@@ -27,14 +27,14 @@
     "defaultLocale": "zh-CN",
     "locales": "./locales/",
     "tryPrompts": [
-      "把修复登录页面崩溃的任务派给 zcode 去做",
-      "看看 zcode 现在的会话跑到哪了",
-      "应答 zcode 挂起的审批请求"
+      "Dispatch the login-page crash fix to zcode",
+      "Check where the zcode session is right now",
+      "Answer zcode's pending approval request"
     ],
     "skillOverrides": {
       "zcode-executor": {
-        "displayName": "ZCode 任务派发",
-        "description": "把开发任务派给本机 ZCode 执行，worktree 隔离、红线审批、git diff 验收"
+        "displayName": "ZCode Task Dispatch",
+        "description": "Dispatch development tasks to local ZCode: worktree isolation, red-line review, git diff acceptance"
       }
     }
   },

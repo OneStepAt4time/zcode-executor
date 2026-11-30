@@ -1,16 +1,16 @@
-// hooks/pane.mjs —— 观察面板的布局（decisions D22）：拿 view.mjs 算好的分段与文案，用引擎给的元素表画一棵树。
-// 不取数据、不和引擎打交道（hooks/register.mjs），不 import lib/。元素用全局 h(...) 构造（mod 不编译 JSX）。
-// 颜色只写主题键（warning/success/error/suggestion/inactive），浅色与深色主题由引擎各自取色；动态图标除外，见下。
+// hooks/pane.mjs — layout for the watch pane (decisions D22): takes the sections and labels computed by view.mjs and draws a tree from the element table the engine provides.
+// Fetches no data and never talks to the engine (hooks/register.mjs); does not import lib/. Elements are built with the global h(...) (the mod does not compile JSX).
+// Colors are written as theme keys only (warning/success/error/suggestion/inactive); light and dark themes each resolve the colors in the engine — except the dynamic icons, see below.
 import { cornerOf, headOf, outcomeOf, replyFold, repoName, scopeNote, sectionsOf } from './view.mjs';
 
-// 动态图标：SVG 内的 CSS 关键帧动画，按图片显示（不开 isInteractive），浏览器自己播放，不用重画。
-// verified.md 2026-10-02：isInteractive 的沙箱框会被宿主不定时刷新、明显闪烁；图片模式照播不闪。
-// 循环首尾帧一致，衔接处不跳。SVG 里取不到主题键，用深浅主题下都看得清的中间色。
+// Dynamic icons: CSS keyframe animations inside an SVG, rendered as images (isInteractive off); the browser plays them on its own, no redraws needed.
+// verified.md 2026-10-02: the sandbox frame around isInteractive content gets refreshed by the host at unpredictable intervals and flickers noticeably; image mode keeps playing without flicker.
+// The loop's first and last frames match, so the seam does not jump. Theme keys are unreachable inside SVG, so these use mid tones legible on both light and dark themes.
 const GREEN = '#2da44e';
 const BLUE = '#2f81f7';
 const svgDoc = (size, body) => `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 20 20">${body}</svg>`;
 
-// 执行中：实心点轻微呼吸，外圈从点的边缘扩散并在 75% 处淡尽
+// Running: a solid dot breathing gently, with a ring expanding from the dot's edge and fading out at 75%
 const pulseSvg = (size) => svgDoc(size, `<style>
 .dot{animation:breathe 1.6s ease-in-out infinite}
 .ring{animation:ring 1.6s ease-out infinite;transform-origin:10px 10px;opacity:.6}
@@ -20,7 +20,7 @@ const pulseSvg = (size) => svgDoc(size, `<style>
 <circle class="ring" cx="10" cy="10" r="4" fill="none" stroke="${GREEN}" stroke-width="1.5"/>
 <circle class="dot" cx="10" cy="10" r="4" fill="${GREEN}"/>`);
 
-// 闲时排队：浅色底圈上一段弧匀速转动
+// Off-peak queued: an arc spinning at constant speed over a pale base ring
 const waitSvg = (size) => svgDoc(size, `<style>
 .arc{animation:spin 1.4s linear infinite;transform-origin:10px 10px}
 @keyframes spin{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}
@@ -28,10 +28,10 @@ const waitSvg = (size) => svgDoc(size, `<style>
 <circle cx="10" cy="10" r="6.5" fill="none" stroke="${BLUE}" stroke-opacity=".25" stroke-width="2"/>
 <circle class="arc" cx="10" cy="10" r="6.5" fill="none" stroke="${BLUE}" stroke-width="2" stroke-linecap="round" stroke-dasharray="11 30"/>`);
 
-// 终端没有 Svg：执行中用转圈字符，由 register.mjs 定时换帧（frame 递增）
+// Terminals have no Svg: running uses spinner characters, with register.mjs swapping frames on a timer (frame increments)
 export const SPINNER = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏';
 
-// Code 与 Markdown 只许制表符与换行两种控制字符、至多 10000 字，否则整棵树被拒（类型声明 CodeProps、MarkdownProps）
+// Code and Markdown allow only tab and newline as control characters, and at most 10000 characters, otherwise the whole tree is rejected (see the CodeProps and MarkdownProps type declarations)
 const codeText = (text) => String(text).replace(/\r\n?/g, '\n').replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '').slice(0, 10000);
 
 const hhmm = (iso) => {
@@ -40,29 +40,29 @@ const hhmm = (iso) => {
 };
 
 /**
- * 画面板。model：
- *   sessions   已按所属仓库过滤好的快照数组
- *   repo       当前仓库（null 表示不在 git 仓库里，显示全部项目）
- *   updatedAt  最后收到快照的本地时间文字（HH:MM:SS），没有为 null
- *   link       'live' 实时 / 'down' 断开等重连 / 'failed' 起不来；message 是 down/failed 时的说明
- *   now        毫秒时间戳，算时长用
- *   frame      终端转圈字符的帧号
- *   expanded   展开了回复的会话 id → true
- *   onToggle   按「展开回复 / 收起」时调用，参数是会话 id
+ * Draws the pane. model:
+ *   sessions   snapshots already filtered by owning repo
+ *   repo       current repo (null means not in a git repository, show all projects)
+ *   updatedAt  local clock text (HH:MM:SS) of the last received snapshot, null if none
+ *   link       'live' streaming / 'down' disconnected, waiting to reconnect / 'failed' could not start; message is the explanation for down/failed
+ *   now        millisecond timestamp, used to compute durations
+ *   frame      frame index for the terminal spinner characters
+ *   expanded   session id → true for sessions with their reply expanded
+ *   onToggle   called with the session id when "Expand reply" / "Collapse" is pressed
  */
 export function drawPane(el, { sessions, repo, updatedAt, link = 'live', message = null, now, frame = 0, expanded = {}, onToggle }) {
   const { Box, Text, Code, Svg, Markdown, Button } = el;
   const T = (props, ...kids) => h(Text, { wrap: 'truncate-end', ...props }, ...kids);
-  const showRepo = repo === null || repo === undefined; // 显示全部项目时才标仓库名
+  const showRepo = repo === null || repo === undefined; // tag the repo name only when showing all projects
   const sections = sectionsOf(sessions, now);
 
   const icon = (kind, size) => {
-    if (kind === 'pulse') return Svg ? h(Svg, { source: pulseSvg(size), alt: '执行中', width: size, height: size }) : h(Text, { color: 'success' }, SPINNER[frame % SPINNER.length]);
-    return Svg ? h(Svg, { source: waitSvg(size), alt: '排队中', width: size, height: size }) : h(Text, { color: 'suggestion' }, '◷');
+    if (kind === 'pulse') return Svg ? h(Svg, { source: pulseSvg(size), alt: 'Running', width: size, height: size }) : h(Text, { color: 'success' }, SPINNER[frame % SPINNER.length]);
+    return Svg ? h(Svg, { source: waitSvg(size), alt: 'Queued', width: size, height: size }) : h(Text, { color: 'suggestion' }, '◷');
   };
   const meta = (s) => T({ dimColor: true }, [s.id, showRepo ? repoName(s) : null, s.task].filter(Boolean).join(' · '));
-  // 并排的一行：左边的记号与名字固定不缩（否则长命令会把 `✓ Bash` 挤成两行、错位），右边占剩下的宽度、超长截断。
-  // 右边要 minWidth 0：弹性项默认不缩到比内容还窄，长命令会把卡片边框撑破（v0.4.2 桌面版实测）；overflow 兜底裁掉
+  // Side-by-side row: the left marker and name never shrink (otherwise a long command wraps `✓ Bash` onto two lines and misaligns); the right side takes the remaining width and truncates when too long.
+  // The right side needs minWidth 0: flex items by default never shrink below their content size, so a long command would push past the card border (verified on desktop v0.4.2); overflow clips as a fallback
   const fixed = (node) => h(Box, { flexShrink: 0 }, node);
   const fill = (node) => h(Box, { flexShrink: 1, flexGrow: 1, minWidth: 0, overflow: 'hidden' }, node);
   const card = (color, ...kids) =>
@@ -74,9 +74,9 @@ export function drawPane(el, { sessions, repo, updatedAt, link = 'live', message
         fixed(h(Text, { color, bold: true }, label)),
         fill(T({ bold: true }, ` ${s.title || s.id}`))),
       corner && fixed(h(Text, { dimColor: true }, corner)));
-  // 回复：快照带 replyMarkdown（v0.4.1 起，最新一条消息的原文）时按 Markdown 画，像 Claude 自己的回复一样。
-  // 有内容的行不超过两行就整段显示、不出按钮；超过两行默认收起成前两行（第二行末尾接 …）加「展开回复」，
-  // 展开后显示全文与「收起」。旧版 watch 没有这个字段时退回逐行显示。
+  // Reply: when the snapshot carries replyMarkdown (since v0.4.1, the raw text of the latest message), render it as Markdown, like Claude's own replies.
+  // With at most two content lines, show the whole text with no button; past two lines, collapse by default to the first two lines (appending … to the end of the second) plus "Expand reply";
+  // expanded shows the full text plus "Collapse". Falls back to line-by-line display when older watch builds lack the field.
   const markdownBox = (s) => h(Box, { paddingLeft: 2 }, h(Markdown, { text: codeText(s.replyMarkdown) }));
   const toggle = (s, label) => h(Box, { paddingLeft: 2 },
     h(Button, { key: `reply-${s.id}`, label, plain: true, dimColor: true, onPress: () => onToggle(s.id) }));
@@ -85,12 +85,12 @@ export function drawPane(el, { sessions, repo, updatedAt, link = 'live', message
     const { fold, lines } = replyFold(s.replyMarkdown);
     const canToggle = Boolean(Button && onToggle);
     if (!fold || !canToggle) return h(Box, { flexDirection: 'column', marginTop: 1 }, markdownBox(s));
-    if (expanded[s.id]) return h(Box, { flexDirection: 'column', marginTop: 1 }, markdownBox(s), toggle(s, '收起'));
+    if (expanded[s.id]) return h(Box, { flexDirection: 'column', marginTop: 1 }, markdownBox(s), toggle(s, 'Collapse'));
     return h(Box, { flexDirection: 'column', marginTop: 1 },
       ...lines.map((line, i) => h(Box, { flexDirection: 'row' },
         h(Text, { color: 'success' }, '┃ '),
         fill(T({}, i === lines.length - 1 ? `${line} …` : line)))),
-      toggle(s, '展开回复'));
+      toggle(s, 'Expand reply'));
   };
   const replyBlock = (lines) => lines.length > 0 && h(Box, { flexDirection: 'column', marginTop: 1 },
     ...lines.map((line) => h(Box, { flexDirection: 'row' },
@@ -104,14 +104,14 @@ export function drawPane(el, { sessions, repo, updatedAt, link = 'live', message
     const lead = h(Text, { color: head.color, bold: true }, head.glyph);
     if (s.phase === 'stale') {
       return card('error', headRow(lead, head.label, head.color, s, cornerOf(s, now)), meta(s),
-        T({}, '回合没有正常收尾，需要 Claude 决定重新投递或取消。'));
+        T({}, 'The turn did not end cleanly; Claude needs to decide whether to re-dispatch it or cancel.'));
     }
     const p = s.pendingDetail ?? {};
     const body = p.kind === 'question' ? (p.questionTexts ?? []).map((q, i) => `${i + 1}. ${q}`).join('\n') : p.summary;
     return card('warning', headRow(lead, head.label, head.color, s, cornerOf(s, now)), meta(s),
       body && h(Box, { marginTop: 1 }, h(Code, { source: codeText(body), language: p.kind === 'question' ? 'text' : p.toolName === 'Bash' ? 'bash' : 'text' })),
-      p.reason && T({ dimColor: true }, `原因：${p.reason}`),
-      T({ dimColor: true }, '由 Claude 在对话中处理'));
+      p.reason && T({ dimColor: true }, `Reason: ${p.reason}`),
+      T({ dimColor: true }, 'Handled by Claude in the conversation'));
   };
 
   const doingCard = (s) => {
@@ -149,26 +149,26 @@ export function drawPane(el, { sessions, repo, updatedAt, link = 'live', message
 
   const { counts } = sections;
   const liveMark = link === 'live'
-    ? h(Box, { flexDirection: 'row', alignItems: 'center', gap: 1 }, icon('pulse', 12), h(Text, { dimColor: true }, `实时 · ${updatedAt ?? '等待数据'}`))
-    : h(Text, { color: 'error' }, `● ${link === 'down' ? '已断开' : '未连接'}`);
+    ? h(Box, { flexDirection: 'row', alignItems: 'center', gap: 1 }, icon('pulse', 12), h(Text, { dimColor: true }, `Live · ${updatedAt ?? 'waiting for data'}`))
+    : h(Text, { color: 'error' }, `● ${link === 'down' ? 'Disconnected' : 'Not connected'}`);
 
   return h(Box, { flexDirection: 'column', paddingX: 1 },
     h(Box, { flexDirection: 'row', justifyContent: 'space-between' },
       h(Box, { flexDirection: 'row' },
-        h(Text, { color: 'warning', bold: true }, `待处理 ${counts.todo}`),
+        h(Text, { color: 'warning', bold: true }, `Pending ${counts.todo}`),
         h(Text, { dimColor: true }, '  ·  '),
-        h(Text, { color: 'success', bold: true }, `执行中 ${counts.doing}`),
+        h(Text, { color: 'success', bold: true }, `Running ${counts.doing}`),
         h(Text, { dimColor: true }, '  ·  '),
-        h(Text, { dimColor: true }, `已结束 ${counts.done}`)),
+        h(Text, { dimColor: true }, `Ended ${counts.done}`)),
       liveMark),
     link !== 'live' && message && T({ color: 'error' }, message),
     scopeNote(repo) && T({ dimColor: true }, scopeNote(repo)),
-    counts.todo > 0 && section('待处理', counts.todo),
+    counts.todo > 0 && section('Pending', counts.todo),
     ...sections.todo.map(todoCard),
-    section('执行中', counts.doing),
-    counts.doing === 0 && T({ dimColor: true }, '没有执行中的回合'),
+    section('Running', counts.doing),
+    counts.doing === 0 && T({ dimColor: true }, 'No running turns'),
     ...sections.doing.map(doingCard),
-    counts.done > 0 && section('已结束', `最近 ${sections.recent.length + sections.rows.length} 条`),
+    counts.done > 0 && section('Ended', `last ${sections.recent.length + sections.rows.length}`),
     ...sections.recent.map(recentCard),
     ...sections.rows.map(doneRow),
   );

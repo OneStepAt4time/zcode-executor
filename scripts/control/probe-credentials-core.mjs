@@ -1,7 +1,7 @@
-// scripts/control/probe-credentials-core.mjs —— 凭据键只读探针核心（ZCE-4）。
-// 复用 lib/credentials.mjs（支持 enc:v2:os / enc:v2:env / enc:v1 / zai user_id），
-// 仅做只读 readFileSync 列键与加密形态分类（enc:v2 / enc:v1 / plaintext），
-// 永不打印或返回任何明文凭据值或解密后的 API key。
+// scripts/control/probe-credentials-core.mjs — the read-only credentials key probe core (ZCE-4).
+// Reuses lib/credentials.mjs (supports enc:v2:os / enc:v2:env / enc:v1 / zai user_id),
+// only doing readFileSync-based key listing and encryption-shape classification (enc:v2 / enc:v1 / plaintext).
+// Never prints or returns any plaintext credential values or decrypted API keys.
 import { readFileSync } from 'node:fs';
 import process from 'node:process';
 import { defaultCredentialsPath, readCodingPlanKeys } from '../../lib/credentials.mjs';
@@ -15,8 +15,8 @@ function classifyEncryptionTag(value) {
 }
 
 /**
- * 只读探测 credentials.json 与 coding-plan 4 键可读性。
- * 返回：{ path, keys, family, plans, checks, ok, error?, kind? }，绝不含任何密钥明文。
+ * Read-only probe of credentials.json and the coding-plan 4 keys' readability.
+ * Returns { path, keys, family, plans, checks, ok, error?, kind? }, never containing any key plaintext.
  */
 export function probeCredentials({ credentialsPath, env = process.env, osSecret, key, platform } = {}) {
   const credPath = credentialsPath ?? defaultCredentialsPath(env);
@@ -32,7 +32,7 @@ export function probeCredentials({ credentialsPath, env = process.env, osSecret,
       plans: [],
       checks: [],
       ok: false,
-      error: missing ? `credentials.json 不存在：${credPath}` : `读不到凭据文件：${err.message}`,
+      error: missing ? `credentials.json does not exist: ${credPath}` : `Cannot read the credentials file: ${err.message}`,
       kind: missing ? 'not-applicable' : 'unavailable',
     };
   }
@@ -48,7 +48,7 @@ export function probeCredentials({ credentialsPath, env = process.env, osSecret,
       plans: [],
       checks: [],
       ok: false,
-      error: `credentials.json 不是合法 JSON：${credPath}`,
+      error: `credentials.json is not valid JSON: ${credPath}`,
       kind: 'changed',
     };
   }
@@ -60,7 +60,7 @@ export function probeCredentials({ credentialsPath, env = process.env, osSecret,
       plans: [],
       checks: [],
       ok: false,
-      error: 'credentials.json 的形状不对：应是 { "<键>": "<值>" } 的平面对象',
+      error: 'credentials.json has the wrong shape: expected a flat object of { "<key>": "<value>" }',
       kind: 'changed',
     };
   }
@@ -79,7 +79,7 @@ export function probeCredentials({ credentialsPath, env = process.env, osSecret,
       plans: [],
       checks: [],
       ok: false,
-      error: `credentials.json 不存在：${credPath}`,
+      error: `credentials.json does not exist: ${credPath}`,
       kind: 'not-applicable',
     };
   }
@@ -96,7 +96,7 @@ export function probeCredentials({ credentialsPath, env = process.env, osSecret,
     };
   }
 
-  // plans 只保留档名（'individual' / 'team'），绝不放 key 值或长度以外的敏感内容
+  // plans keeps only plan names ('individual' / 'team'), never key values or anything sensitive beyond existence
   const plans = Object.keys(res.plans ?? {});
   const checks = [
     { label: 'active_provider', key: 'oauth:active_provider', present: true, ok: true, value: res.family },
@@ -116,20 +116,20 @@ export function probeCredentials({ credentialsPath, env = process.env, osSecret,
     plans,
     checks,
     ok,
-    ...(ok ? {} : { error: 'credentials.json 里未找到可用的 coding-plan api-key', kind: 'not-applicable' }),
+    ...(ok ? {} : { error: 'No usable coding-plan api-key found in credentials.json', kind: 'not-applicable' }),
   };
 }
 
 export function formatProbeCredentialsHuman(result) {
-  const lines = [`凭据文件：${result.path}`];
+  const lines = [`Credentials file: ${result.path}`];
   if (result.keys.length > 0) {
-    lines.push(`键名（${result.keys.length} 个，只列名字与加密标记）：`);
+    lines.push(`Key names (${result.keys.length} keys; listing names and encryption tags only):`);
     for (const k of result.keys) {
       lines.push(`  ${k.key}  [${k.tag}]`);
     }
   }
-  if (result.family) lines.push(`active_provider：${result.family}`);
-  if (result.plans.length > 0) lines.push(`coding-plan 档位：${result.plans.join('、')}`);
-  lines.push(result.ok ? '结论：本机凭据可解，账号型 coding-plan 可用。' : `结论：${result.error ?? '凭据不可用'}`);
+  if (result.family) lines.push(`active_provider: ${result.family}`);
+  if (result.plans.length > 0) lines.push(`coding-plan tiers: ${result.plans.join(', ')}`);
+  lines.push(result.ok ? 'Verdict: local credentials decrypt fine; the account-type coding plan is usable.' : `Verdict: ${result.error ?? 'credentials unusable'}`);
   return lines.join('\n');
 }

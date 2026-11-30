@@ -1,36 +1,36 @@
 #!/usr/bin/env node
-// scripts/control-executor.mjs —— zcode-executor 统一验证 CLI（ZCE-4）。
-// 收口 probe.mjs / probe-credentials.mjs / real-send.mjs / real-review.mjs 的验证能力为
-// 单一入口（旧脚本保留薄转发兼容）。零运行时依赖，只用 Node 内置。
+// scripts/control-executor.mjs — unified verification CLI for zcode-executor (ZCE-4).
+// Consolidates the verification capabilities of probe.mjs / probe-credentials.mjs / real-send.mjs / real-review.mjs
+// into a single entry point (the old scripts remain as thin forwarding shims). Zero runtime dependencies; Node built-ins only.
 //
-// 子命令（全部支持 --json 与指路式报错——报错里带下一步该做什么）：
-//   doctor         环境与版本阈值自检（零 token）
-//   zero-token     零额度协议路径：握手 + create(deferred) + list + close
-//   mock-matrix    六个 mock 剧本矩阵（正常回合/审批放行/审批挂起/steer/cancel/凭据解密）
-//   orphan-check   扫描残留进程与临时密钥目录（--cleanup 仅删可证无主的临时密钥目录、进程一律只报告，--dry-run 只报告）
-//   live-smoke     真机冒烟（强制 --confirm-spend，否则拒绝；--dry-run 只打印剧本）
-//   flake-swarm    并发重复压力子集（--runs N --concurrency C，默认 30/4）
+// Subcommands (all support --json and wayfinding errors — every error says what to do next):
+//   doctor         self-check of environment and version thresholds (zero token)
+//   zero-token     zero-credit protocol path: handshake + create(deferred) + list + close
+//   mock-matrix    matrix of six mock scenarios (normal turn / approval pass / approval hold / steer / cancel / credential decryption)
+//   orphan-check   scan for leftover processes and temp key directories (--cleanup deletes only provably orphaned temp key directories; processes are always report-only; --dry-run reports only)
+//   live-smoke     live smoke test (--confirm-spend required, otherwise refused; --dry-run only prints the scenario)
+//   flake-swarm    concurrent-repeat stress subset (--runs N --concurrency C, default 30/4)
 import process from 'node:process';
 import { parseArgs, emitResult, UsageError } from './control/lib.mjs';
 
 const SUBCOMMANDS = ['doctor', 'zero-token', 'mock-matrix', 'orphan-check', 'live-smoke', 'flake-swarm'];
 
-const USAGE = `用法：node scripts/control-executor.mjs <子命令> [旗标]
-子命令：${SUBCOMMANDS.join('、')}
-通用旗标：--json（结构化输出）
-各子命令旗标：
+const USAGE = `Usage: node scripts/control-executor.mjs <subcommand> [flags]
+Subcommands: ${SUBCOMMANDS.join(', ')}
+Common flags: --json (structured output)
+Per-subcommand flags:
   doctor        --json
   zero-token    --json
   mock-matrix   --json
   orphan-check  --json [--cleanup] [--dry-run]
-  live-smoke    --json --confirm-spend（必需，否则拒绝） [--dry-run] [--timeout 秒]
+  live-smoke    --json --confirm-spend (required, otherwise refused) [--dry-run] [--timeout seconds]
   flake-swarm   --json [--runs N] [--concurrency C]`;
 
 function parseSubcommandArgs(cmd, rest, spec) {
   const parsed = parseArgs(rest, spec);
   if (parsed.positionals.length > 0) {
     throw new UsageError(
-      `${cmd} 不接受位置参数：${parsed.positionals.join(' ')}。布尔开关直接写旗标名（不要传 true/false）`,
+      `${cmd} does not accept positional arguments: ${parsed.positionals.join(' ')}. For boolean switches, write the flag name directly (do not pass true/false)`,
     );
   }
   return parsed.flags;
@@ -44,7 +44,7 @@ async function main() {
     return;
   }
   if (!SUBCOMMANDS.includes(cmd)) {
-    console.error(`不认识子命令 ${cmd}。可用：${SUBCOMMANDS.join('、')}——对照上面用法重跑`);
+    console.error(`Unknown subcommand ${cmd}. Available: ${SUBCOMMANDS.join(', ')} — check the usage above and rerun`);
     process.exitCode = 1;
     return;
   }
@@ -100,7 +100,7 @@ async function main() {
       break;
     }
     default:
-      throw new UsageError(`子命令 ${cmd} 未实现`);
+      throw new UsageError(`Subcommand ${cmd} is not implemented`);
   }
   const exitCode = emitResult({ json, result });
   process.exitCode = exitCode;
@@ -113,7 +113,7 @@ try {
     console.error(err.message);
     process.exitCode = 2;
   } else {
-    console.error(`control-executor 内部错误：${err?.message ?? err}——先跑 doctor --json 定位环境；持续复现请带这段报错回报`);
+    console.error(`control-executor internal error: ${err?.message ?? err} — run doctor --json first to diagnose the environment; if it keeps reproducing, report it with this error message`);
     process.exitCode = 1;
   }
 }

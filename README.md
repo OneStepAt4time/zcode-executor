@@ -2,7 +2,7 @@
 
 <h1 align="center">zcode-executor</h1>
 
-<p align="center"><a href="./README.zh-CN.md">中文</a> · English</p>
+<p align="center"><a href="./README.zh-CN.md">Chinese</a> · English</p>
 
 <p align="center"><strong>Claude plans. ZCode codes. Git verifies.</strong></p>
 
@@ -95,7 +95,7 @@ The npm package **is** the DSH plugin: the root `package.json` carries the `dsh`
 
 ### Kimi Work
 
-The repo root ships a native `kimi.plugin.json` (skills only; the Claude Code mod above is Claude-only and not included). Register it into the personal market once, then install from the 个人 tab:
+The repo root ships a native `kimi.plugin.json` (skills only; the Claude Code mod above is Claude-only and not included). Register it into the personal market once, then install from the 个人 (“Personal”) tab:
 
 ```bash
 kimi-daimon kimi-plugin register-personal /path/to/zcode-executor

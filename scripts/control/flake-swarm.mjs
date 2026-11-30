@@ -1,10 +1,12 @@
-// scripts/control/flake-swarm.mjs —— flake-swarm 子命令实现（ZCE-4）。
-// 并发重复执行压力子集，验证队列锁、stdio 缓冲区与临时目录清理在高压下无竞态。
-// 压力子集（锁/队列/取消/回合编排所在的测试文件）固定为：
-//   run / cli / offpeak-cancel / pending / proof——全量 876 断言级别的全套件跑 N 轮成本太高，
-//   子集已经覆盖了所有并发敏感面。--runs N --concurrency C，默认 30/4。
-// 判定：全部轮次 pass>0 且 fail=0 且 exit 0；并发组内可重复失败 = flake 实锤，把失败轮次的
-// stderr/stdout 尾巴带回报告（指路式：下一步怎么单独复现）。
+// scripts/control/flake-swarm.mjs — the flake-swarm subcommand implementation (ZCE-4).
+// Concurrently repeats a stress subset to verify that the queue lock, stdio buffering, and temp directory cleanup
+// have no races under high pressure.
+// The stress subset (the test files owning locks/queues/cancellation/turn orchestration) is fixed to:
+//   run / cli / offpeak-cancel / pending / proof — running the full 876-assertion suite N times would be too
+//   costly, and this subset already covers every concurrency-sensitive surface. --runs N --concurrency C, default 30/4.
+// Verdict: every round must have pass>0, fail=0, and exit 0; a repeatable failure within a concurrent group is a
+// confirmed flake, and the stderr/stdout tails of failed rounds are carried back in the report (wayfinding: how to
+// reproduce each failure individually).
 import { runNodeTest, UsageError } from './lib.mjs';
 
 const STRESS_FILES = [
@@ -16,12 +18,12 @@ const STRESS_FILES = [
 ];
 
 export async function flakeSwarm({ runs = 30, concurrency = 4 }) {
-  // R1-7：两个参数必须是正整数——非数字/零/负数直接拒绝（此前 NaN 轮空跑也报绿）
+  // R1-7: both parameters must be positive integers — non-numeric/zero/negative is rejected outright (previously a NaN run could idle through and still report green)
   if (!Number.isInteger(runs) || runs < 1) {
-    throw new UsageError(`--runs 必须是正整数，收到：${runs}。用法示例：--runs 20`);
+    throw new UsageError(`--runs must be a positive integer, got: ${runs}. Example usage: --runs 20`);
   }
   if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 32) {
-    throw new UsageError(`--concurrency 必须是 1..32 的整数，收到：${concurrency}。用法示例：--concurrency 4`);
+    throw new UsageError(`--concurrency must be an integer in 1..32, got: ${concurrency}. Example usage: --concurrency 4`);
   }
   const results = [];
   const lanes = Array.from({ length: concurrency }, () => []);
@@ -44,14 +46,14 @@ export async function flakeSwarm({ runs = 30, concurrency = 4 }) {
   }));
   const durationMs = Date.now() - startedAt;
   const failures = results.filter((r) => r && (r.code !== 0 || (r.fail ?? 1) !== 0 || r.timedOut));
-  // R1-7：零用例的轮次不算成功（跑空了不是绿了）；完成轮数必须等于请求轮数
+  // R1-7: a round with zero cases does not count as success (ran empty is not green); completed rounds must equal requested rounds
   const emptyRuns = results.filter((r) => r && !failures.includes(r) && (r.pass ?? 0) === 0);
   const ok = results.every(Boolean) && results.length === runs && failures.length === 0 && emptyRuns.length === 0;
   const totalPass = results.reduce((a, r) => a + (r?.pass ?? 0), 0);
   const human = [
-    `flake-swarm ${ok ? '通过' : '发现不稳定'}：${runs} 轮 × 并发 ${concurrency}，共 ${totalPass} 断言通过，${failures.length} 轮失败${emptyRuns.length > 0 ? `，${emptyRuns.length} 轮空跑` : ''}，耗时 ${Math.round(durationMs / 1000)}s`,
-    ...failures.slice(0, 5).map((f) => `  ✗ 第 ${f.iter} 轮：code=${f.code} fail=${f.fail}${f.timedOut ? '（超时强杀）' : ''}`),
-    ...emptyRuns.slice(0, 5).map((e) => `  ✗ 第 ${e.iter} 轮：0 用例通过（空跑）`),
+    `flake-swarm ${ok ? 'passed' : 'instability found'}: ${runs} rounds × concurrency ${concurrency}, ${totalPass} assertions passed in total, ${failures.length} rounds failed${emptyRuns.length > 0 ? `, ${emptyRuns.length} rounds ran empty` : ''}, took ${Math.round(durationMs / 1000)}s`,
+    ...failures.slice(0, 5).map((f) => `  ✗ round ${f.iter}: code=${f.code} fail=${f.fail}${f.timedOut ? ' (killed after timeout)' : ''}`),
+    ...emptyRuns.slice(0, 5).map((e) => `  ✗ round ${e.iter}: 0 cases passed (ran empty)`),
   ].join('\n');
   return {
     ok,
@@ -63,7 +65,7 @@ export async function flakeSwarm({ runs = 30, concurrency = 4 }) {
     failedRuns: failures.map((f) => ({ iter: f.iter, code: f.code, fail: f.fail, timedOut: f.timedOut, stderrTail: f.stderrTail, stdoutTail: f.stdoutTail })),
     emptyRuns: emptyRuns.map((e) => ({ iter: e.iter, code: e.code, pass: e.pass, tests: e.tests })),
     next: ok
-      ? '高压下无竞态——队列锁/缓冲区/清理行为稳定'
-      : `单独复现失败轮次：node --test ${STRESS_FILES.join(' ')}；连续两轮同点失败大概率是真 bug 不是 flake，按 pstack 排查止损规范先写最小复现`,
+      ? 'No races under high pressure — queue lock/buffer/cleanup behavior is stable'
+      : `Reproduce the failed rounds individually: node --test ${STRESS_FILES.join(' ')}; the same spot failing two rounds in a row is most likely a real bug rather than a flake — follow the pstack loss-cutting guideline and write a minimal repro first`,
   };
 }

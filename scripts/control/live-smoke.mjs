@@ -1,20 +1,24 @@
-// scripts/control/live-smoke.mjs —— live-smoke 子命令实现（ZCE-4，R1-2 重写）。
-// 真机冒烟（会花真实 token）：按「依次建 3 个文件制造工具边界」剧本自动测试 steer 与 cancel。
-// 编排的是 bin/zcode-executor 公共 CLI（黑盒验证产品本身，不经内部门路）。
+// scripts/control/live-smoke.mjs — the live-smoke subcommand implementation (ZCE-4, rewritten in R1-2).
+// Live smoke test against the real app (spends real tokens): automatically exercises steer and cancel with the
+// "create 3 files in a row to create tool boundaries" playbook.
+// It drives the public bin/zcode-executor CLI (black-box verification of the product itself, no internal entry points).
 //
-// 硬红线（派单逐字）：默认禁止自动触发消耗真实 token 的 session/send——
-// 必须显式带 --confirm-spend 才允许执行；没有该旗标时在 spawn 任何东西之前退出码 2。
-// Proof/验收流程不真跑本子命令（只验证守门与 dry-run 形状）。
+// Hard red line (verbatim from the task order): automatically triggering session/send that spends real tokens is
+// forbidden by default — it may run only with an explicit --confirm-spend; without that flag it exits with code 2
+// before spawning anything. The proof/acceptance flow never actually runs this subcommand (it only verifies the gate
+// and the dry-run shape).
 //
-// R1-2 修复点（御史判决逐字）：
-//  ① new 必须显式传 --cwd（缺它退出 1，此前第一步就起不来）——临时工作目录建在
-//    白名单根（~/.zcode-executor/worktrees/）下，否则 new 本身就会被拒；
-//  ② 事件形状按生产实际：tool.updated 事件的 payload.kind 为 started/scheduled 且
-//    payload.toolName 为 Write 才算工具边界（旧代码找 type:'tool' 根本不存在的事件）；
-//  ③ 通过条件钉死：必须看到 executor.steer_accepted 且 last.outcome=cancelled 才报通过——
-//    steer_failed 后回合自己跑完不算成功（此前 done 也被算过）；
-//  ④ runs 目录按配置的数据目录解析（resolveHome 同一逻辑：ZCODE_EXECUTOR_HOME 优先），
-//    不再硬编码 ~/.zcode-executor。
+// R1-2 fixes (verbatim from the reviewer's ruling):
+//  ① new must be given --cwd explicitly (exits 1 without it; the first step previously could not even start) — the
+//    temp working directory is created under the whitelist root (~/.zcode-executor/worktrees/), otherwise new itself
+//    would be rejected;
+//  ② event shape follows production: a tool.updated event counts as a tool boundary only when payload.kind is
+//    started/scheduled and payload.toolName is Write (the old code looked for a type:'tool' event that never exists);
+//  ③ pass condition pinned down: pass is reported only when executor.steer_accepted is seen and
+//    last.outcome=cancelled — a turn that finishes on its own after steer_failed does not count as success
+//    (done previously counted too);
+//  ④ the runs directory resolves via the configured data directory (same logic as resolveHome: ZCODE_EXECUTOR_HOME
+//    takes priority), no longer hardcoded to ~/.zcode-executor.
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { mkdtemp, rm, mkdir } from 'node:fs/promises';
@@ -30,23 +34,24 @@ const STEER_TEXT = '计划变更：跳过 2.txt，直接建 3.txt 后收尾。';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-/** 与 lib/config.mjs resolveHome 同一逻辑（scripts/control 不 import 根 lib/——它是验证端外壳）。 */
+/** Same logic as lib/config.mjs resolveHome (scripts/control does not import the root lib/ — it is a verification-side shell). */
 function executorHome() {
   const raw = process.env.ZCODE_EXECUTOR_HOME || '~/.zcode-executor';
   return path.resolve(raw.startsWith('~/') ? path.join(os.homedir(), raw.slice(2)) : raw);
 }
 
 /**
- * 选冒烟工作根（R2-3）：读生效配置（与 bin 同一份 config.json 的读取语义——
- * 文件不存在/坏 JSON 按空配置走），allowedRoots 缺省或为空时给默认 home/worktrees；
- * 按序选第一个存在且可写的根。都不行的返回 null（调用方报指路式错误）。
+ * Picks the smoke-test work root (R2-3): reads the effective config (the same config.json reading semantics as bin —
+ * a missing/corrupt file counts as an empty config); when allowedRoots is absent or empty, defaults to home/worktrees;
+ * picks the first root that exists and is writable, in order. Returns null when none works (the caller reports a
+ * wayfinding error).
  */
 async function pickWorkRoot(home) {
   let roots = [];
   try {
     const cfg = JSON.parse(readFileSync(path.join(home, 'config.json'), 'utf8'));
     if (Array.isArray(cfg.allowedRoots)) roots = cfg.allowedRoots.filter((r) => typeof r === 'string');
-  } catch { /* 无配置/坏配置：空 roots 走默认 */ }
+  } catch { /* no config or corrupt config: empty roots falls back to the default */ }
   const usingDefault = roots.length === 0;
   if (usingDefault) roots = [path.join(home, 'worktrees')];
   const { access } = await import('node:fs/promises');
@@ -54,12 +59,12 @@ async function pickWorkRoot(home) {
   for (const root of roots) {
     const expanded = root.startsWith('~/') ? path.join(os.homedir(), root.slice(2)) : root;
     try {
-      // 默认根可以建（那是执行器自己的目录）；用户配置的根不主动创建——
-      // new 的 resolveWhitelist 同样跳过不存在的根，两边语义一致
+      // The default root may be created (it is the executor's own directory); user-configured roots are not created
+      // proactively — new's resolveWhitelist also skips nonexistent roots, keeping both sides semantically consistent
       if (usingDefault) await mkdir(expanded, { recursive: true });
       await access(expanded, constants.W_OK);
       return expanded;
-    } catch { /* 不存在/不可写：试下一个 */ }
+    } catch { /* nonexistent or unwritable: try the next one */ }
   }
   return null;
 }
@@ -67,26 +72,26 @@ async function pickWorkRoot(home) {
 export async function liveSmoke({ confirmSpend = false, dryRun = false, timeoutSec = 600 }) {
   if (!confirmSpend) {
     throw new UsageError(
-      'live-smoke 会消耗真实 token，必须显式确认。下一步：确认要跑就加 --confirm-spend；' +
-      '只想核协议链路就跑零额度的 zero-token --json，只想核行为就跑 mock-matrix --json'
+      'live-smoke spends real tokens and requires explicit confirmation. Next step: add --confirm-spend to run it; ' +
+      'run the zero-credit zero-token --json to verify the protocol path, or mock-matrix --json to verify behavior'
     );
   }
   if (!Number.isInteger(timeoutSec) || timeoutSec < 1) {
-    throw new UsageError(`--timeout 必须是 >= 1 的整数秒，收到：${timeoutSec}。用法示例：--timeout 600`);
+    throw new UsageError(`--timeout must be an integer number of seconds >= 1, got: ${timeoutSec}. Example usage: --timeout 600`);
   }
   const plan = [
-    '① 在白名单根下建临时工作目录 → zcode-executor new --cwd 显式登记',
-    '② send 正文（依次建 3 个文件），后台回合',
-    '③ 轮询 events.jsonl：tool.updated（payload.kind=started/scheduled、toolName=Write）出现 → send --steer',
-    '④ 必须见到 executor.steer_accepted → cancel；必须 last.outcome=cancelled 才算通过',
+    '① Create a temp working directory under the whitelist root → register it explicitly with zcode-executor new --cwd',
+    '② send body (create 3 files in a row), background turn',
+    '③ Poll events.jsonl: on tool.updated (payload.kind=started/scheduled, toolName=Write) → send --steer',
+    '④ executor.steer_accepted must be seen → cancel; pass only when last.outcome=cancelled',
   ];
   if (dryRun) {
     return {
       ok: true,
-      human: `live-smoke dry-run（不会真跑）：\n${plan.map((p) => `  ${p}`).join('\n')}`,
+      human: `live-smoke dry-run (nothing actually runs):\n${plan.map((p) => `  ${p}`).join('\n')}`,
       dryRun: true,
       plan,
-      next: '确认后去掉 --dry-run 实跑（保留 --confirm-spend）',
+      next: 'When confirmed, drop --dry-run to run for real (keep --confirm-spend)',
     };
   }
 
@@ -95,18 +100,19 @@ export async function liveSmoke({ confirmSpend = false, dryRun = false, timeoutS
   const home = executorHome();
   const finish = (ok, next) => {
     const human = [
-      `live-smoke ${ok ? '通过' : '未通过'}`,
-      ...steps.map((s) => `  ${s.ok === true ? '✓' : s.ok === false ? '✗' : '·'} ${s.step}${s.note ? ` —— ${s.note}` : ''}`),
+      `live-smoke ${ok ? 'passed' : 'failed'}`,
+      ...steps.map((s) => `  ${s.ok === true ? '✓' : s.ok === false ? '✗' : '·'} ${s.step}${s.note ? ` -- ${s.note}` : ''}`),
     ].join('\n');
     return { ok, human, steps, next };
   };
   try {
-    // ① 工作目录必须在白名单根下（new 的硬校验）。R2-3：根从实际生效的配置选——
-    // 用户自定义 allowedRoots 时 home/worktrees 不在白名单里，建单必被拒。
-    // 按序取第一个存在的可写根；配置缺失/为空时回落默认根（home/worktrees，不存在则建）
+    // ① The working directory must be under a whitelist root (new enforces this). R2-3: pick the root from the
+    // actually effective config — with user-defined allowedRoots, home/worktrees is not whitelisted, so new would
+    // always be rejected. Take the first existing writable root in order; fall back to the default root
+    // (home/worktrees, created if missing) when the config is missing or empty
     const wtRoot = await pickWorkRoot(home);
     if (wtRoot === null) {
-      return finish(false, '配置的 allowedRoots 里没有一个存在且可写的根——在 config.json 里配一个可写目录，或删掉 allowedRoots 用默认（~/.zcode-executor/worktrees）');
+      return finish(false, 'None of the configured allowedRoots exists and is writable — configure a writable directory in config.json, or drop allowedRoots to use the default (~/.zcode-executor/worktrees)');
     }
     workdir = await mkdtemp(path.join(wtRoot, 'live-smoke-'));
     const nw = await runProcess(process.execPath, [bin, 'new', '--cwd', workdir, '--title', 'live-smoke', '--json'], { cwd: workdir, timeoutMs: 30_000 });
@@ -115,18 +121,18 @@ export async function liveSmoke({ confirmSpend = false, dryRun = false, timeoutS
       try {
         const parsed = JSON.parse(line);
         if (parsed.id) { id = parsed.id; break; }
-      } catch { /* 非 JSON 行跳过 */ }
+      } catch { /* skip non-JSON lines */ }
     }
     steps.push({ step: 'new', ok: nw.code === 0 && id !== null, note: id ? `id=${id}` : (nw.stderr.slice(-150) || nw.stdout.slice(-150)) });
-    if (id === null) return finish(false, 'new 没拿到任务 id——先跑 doctor --json 与 zero-token --json 修环境再重试');
+    if (id === null) return finish(false, 'new produced no task id — run doctor --json and zero-token --json to fix the environment, then retry');
 
-    // ② 后台 send
+    // ② Background send
     const send = await runProcess(process.execPath, [bin, 'send', id, PLAYBOOK, '--json'], { cwd: workdir, timeoutMs: 30_000 });
     steps.push({ step: 'send', ok: send.code === 0, note: send.code === 0 ? '' : send.stderr.slice(-150) });
-    if (send.code !== 0) return finish(false, 'send 失败——看 status --json 与 stderr');
+    if (send.code !== 0) return finish(false, 'send failed — check status --json and stderr');
 
-    // ③ 轮询 events.jsonl（按生产事件形状）：tool.updated 且 payload.kind 为 started/scheduled、
-    //    toolName 为 Write 才是工具边界；见到即 steer
+    // ③ Poll events.jsonl (production event shape): only tool.updated with payload.kind started/scheduled and
+    //    toolName Write is a tool boundary; steer as soon as one is seen
     const runDir = path.join(home, 'runs', id);
     const eventsPath = path.join(runDir, 'events.jsonl');
     const lastPath = path.join(runDir, 'last.json');
@@ -154,12 +160,12 @@ export async function liveSmoke({ confirmSpend = false, dryRun = false, timeoutS
       if (writeBoundary && !steered) {
         steered = true;
         const st = await runProcess(process.execPath, [bin, 'send', id, STEER_TEXT, '--steer', '--json'], { cwd: workdir, timeoutMs: 30_000 });
-        steps.push({ step: 'steer-inject', ok: st.code === 0, note: st.code === 0 ? '首个 Write 边界后注入' : st.stderr.slice(-150) });
+        steps.push({ step: 'steer-inject', ok: st.code === 0, note: st.code === 0 ? 'injected after the first Write boundary' : st.stderr.slice(-150) });
       }
       if (!steerAccepted && events.some((e) => e.type === 'executor.steer_accepted')) {
         steerAccepted = true;
       }
-      // steer 落地才 cancel——验证的是「插话生效后再叫停」的完整链路
+      // cancel only after the steer lands — what is being verified is the full "interrupt takes effect, then stop" chain
       if (steerAccepted && !cancelled) {
         cancelled = true;
         const cc = await runProcess(process.execPath, [bin, 'cancel', id], { cwd: workdir, timeoutMs: 30_000 });
@@ -169,30 +175,30 @@ export async function liveSmoke({ confirmSpend = false, dryRun = false, timeoutS
       if (lastOutcome) break;
       await sleep(1500);
     }
-    steps.push({ step: 'steer-observed', ok: steered && steerAccepted, note: steered ? (steerAccepted ? 'executor.steer_accepted 已见到' : 'steer 被拒或未生效——不满足通过条件') : '超时内未等到 Write 工具边界' });
+    steps.push({ step: 'steer-observed', ok: steered && steerAccepted, note: steered ? (steerAccepted ? 'executor.steer_accepted was seen' : 'steer was rejected or never took effect — pass condition not met') : 'no Write tool boundary arrived within the timeout' });
     if (!cancelled) {
-      // 兜底：别留活口（无论 steer 成没成，回合不能留着烧额度）
+      // Safety net: leave nothing alive (whether or not the steer worked, the turn must not keep burning credit)
       await runProcess(process.execPath, [bin, 'cancel', id], { cwd: workdir, timeoutMs: 30_000 });
     }
-    // 等结算（最多再 90 秒）
+    // Wait for settlement (up to 90 more seconds)
     const settleDeadline = Date.now() + 90_000;
     while (!lastOutcome && Date.now() < settleDeadline) {
       lastOutcome = readOutcome();
       if (!lastOutcome) await sleep(1500);
     }
-    // R1-2③：通过条件钉死——cancel 场景必须 cancelled 结算；done 说明 cancel 没生效或发太晚
-    steps.push({ step: 'settled', ok: lastOutcome === 'cancelled', note: `outcome=${lastOutcome ?? '超时未结算'}${lastOutcome === 'done' ? '（cancel 未生效，不算通过）' : ''}` });
-    // 等 detached runner 完成 session.close() + providerFile.dispose() + 删 lock 再查密钥目录残留
+    // R1-2③: pass condition pinned down — the cancel scenario must settle as cancelled; done means cancel did not take effect or was sent too late
+    steps.push({ step: 'settled', ok: lastOutcome === 'cancelled', note: `outcome=${lastOutcome ?? 'timed out without settling'}${lastOutcome === 'done' ? ' (cancel did not take effect; does not count as a pass)' : ''}` });
+    // Wait for the detached runner to finish session.close() + providerFile.dispose() + deleting the lock before checking for key-directory leftovers
     const lockPath = path.join(runDir, 'lock');
     const lockDeadline = Date.now() + 15_000;
     while (existsSync(lockPath) && Date.now() < lockDeadline) {
       await sleep(200);
     }
-    // 临时密钥目录清零（RULES §6）
+    // Temp key directories must be at zero (RULES §6)
     const leftovers = readdirSync(os.tmpdir()).filter((n) => n.startsWith('zcode-executor-provider-'));
-    steps.push({ step: 'no-key-residue', ok: leftovers.length === 0, note: leftovers.length ? `残留 ${leftovers.join(',')}` : '' });
+    steps.push({ step: 'no-key-residue', ok: leftovers.length === 0, note: leftovers.length ? `leftovers: ${leftovers.join(',')}` : '' });
     const ok = steps.every((s) => s.ok !== false);
-    return finish(ok, ok ? '真机冒烟通过（steer 生效 + cancel 结算链路符合预期）' : '按失败步骤排查；orphan-check --cleanup 收场（注意存疑条目需人工确认）');
+    return finish(ok, ok ? 'Live smoke passed (steer took effect and the cancel settlement chain behaved as expected)' : 'Investigate from the failed step; finish with orphan-check --cleanup (note that uncertain entries need manual confirmation)');
   } finally {
     if (workdir) await rm(workdir, { recursive: true, force: true }).catch(() => {});
   }

@@ -1,46 +1,48 @@
-// scripts/control/mock-matrix.mjs —— mock-matrix 子命令实现（ZCE-4）。
-// 跑全量 mock 剧本矩阵：正常回合 / 审批放行 / 审批挂起 / steer 插话 / cancel 秒停 / 凭据解密。
-// 实现策略：剧本事实源在 test/（mock-appserver.mjs + 各测试文件），这里按
-// 「场景 → 文件 + 测试名正则」的固定映射驱动 node --test --test-name-pattern，
-// 逐场景收集 pass/fail。映射写死并校验「每个场景至少跑到 1 个测试」——
-// 名字漂移导致匹配为空时算失败而不是静默通过。
+// scripts/control/mock-matrix.mjs — the mock-matrix subcommand implementation (ZCE-4).
+// Runs the full mock playbook matrix: normal round / approval release / approval hold / steer injection / cancel
+// fast-stop / credential decryption.
+// Implementation strategy: the source of truth for the playbooks lives in test/ (mock-appserver.mjs plus the test
+// files); this drives node --test --test-name-pattern with a fixed "scenario → files + test-name regex" mapping and
+// collects pass/fail per scenario. The mapping is hard-coded and validated with "every scenario must run at least
+// 1 test" — an empty match caused by name drift counts as a failure instead of passing silently.
 import { runNodeTest } from './lib.mjs';
 
-// 场景映射：正则锚定到具体测试名关键字，避免误中过多无关用例（但也别精确到整句——措辞小改不该炸）
+// Scenario mapping: the regexes anchor on concrete test-name keywords (kept in Chinese — they match the test/
+// suite's names) to avoid accidentally hitting too many unrelated cases (but not so precise that a small rewording breaks them)
 export const MATRIX = [
   {
     scenario: 'normal-round',
-    label: '正常回合',
+    label: 'normal round',
     files: ['test/run.test.mjs'],
     pattern: 'completed 全链路',
   },
   {
     scenario: 'approve-release',
-    label: '审批放行',
+    label: 'approval release',
     files: ['test/run.test.mjs'],
     pattern: '审批挂起.*answer.*继续到 done',
   },
   {
     scenario: 'approve-blocked',
-    label: '审批挂起',
+    label: 'approval hold',
     files: ['test/run.test.mjs'],
     pattern: '已挂起的会话',
   },
   {
     scenario: 'steer-injection',
-    label: 'steer 插话',
+    label: 'steer injection',
     files: ['test/run.test.mjs'],
     pattern: '回合中 steer 成功',
   },
   {
     scenario: 'cancel-fast',
-    label: 'cancel 秒停',
+    label: 'cancel fast-stop',
     files: ['test/run.test.mjs'],
     pattern: 'cancel 收场后个人 provider 文件目录已删',
   },
   {
     scenario: 'credential-decrypt',
-    label: '凭据解密',
+    label: 'credential decryption',
     files: ['test/credentials.test.mjs'],
     pattern: 'roundtrip',
   },
@@ -50,7 +52,7 @@ export async function mockMatrix({ json }) {
   const results = [];
   for (const item of MATRIX) {
     const r = await runNodeTest(item.files, { namePattern: item.pattern, timeoutMs: 300_000 });
-    // R1-7：必须真有命名用例跑过——文件级 ✔（零匹配时 Node 照样计 pass）不算数
+    // R1-7: named cases must really have run — a file-level ✔ (Node still counts a pass on zero matches) does not count
     const ran = (r.namedPasses ?? []).length > 0;
     const ok = ran && r.code === 0 && (r.fail ?? 1) === 0;
     results.push({
@@ -64,20 +66,20 @@ export async function mockMatrix({ json }) {
       durationMs: undefined,
       ...(ok ? {} : {
         next: ran
-          ? `场景「${item.label}」有失败用例——单独复现：node --test --test-name-pattern="${item.pattern}" ${item.files.join(' ')}`
-          : `场景「${item.label}」一个测试都没跑到——测试名可能漂移了，先更新 scripts/control/mock-matrix.mjs 的 MATRIX 映射（pattern: "${item.pattern}"）`,
+          ? `Scenario "${item.label}" has failing cases — reproduce alone with: node --test --test-name-pattern="${item.pattern}" ${item.files.join(' ')}`
+          : `Scenario "${item.label}" matched no test at all — the test names may have drifted; update the MATRIX mapping in scripts/control/mock-matrix.mjs first (pattern: "${item.pattern}")`,
       }),
     });
   }
   const ok = results.every((r) => r.ok);
   const human = [
-    `mock-matrix ${ok ? '通过' : '未通过'}（${results.filter((r) => r.ok).length}/${results.length} 场景）`,
-    ...results.map((r) => `  ${r.ok ? '✓' : '✗'} ${r.scenario}（${r.label}）pass=${r.pass ?? '?'} fail=${r.fail ?? '?'}`),
+    `mock-matrix ${ok ? 'passed' : 'failed'} (${results.filter((r) => r.ok).length}/${results.length} scenarios)`,
+    ...results.map((r) => `  ${r.ok ? '✓' : '✗'} ${r.scenario} (${r.label}) pass=${r.pass ?? '?'} fail=${r.fail ?? '?'}`),
   ].join('\n');
   return {
     ok,
     human,
     results,
-    next: ok ? '六个 mock 剧本全绿——行为层无回归' : '按失败场景的 next 指引单独复现；矩阵全绿前不要派真机单',
+    next: ok ? 'All six mock playbooks green — no regression at the behavior layer' : 'Reproduce individually per the failing scenario\'s next guidance; do not dispatch live-device tasks before the whole matrix is green',
   };
 }

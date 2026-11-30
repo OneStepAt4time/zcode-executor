@@ -1,5 +1,5 @@
-// 观察面板 mod 的 $.state 契约（decisions D22）：hooks/register.mjs 用到的每个状态键都在这里声明，
-// claude plugin validate 按它核对。快照形状同 watch --json（PRD 第 4 节）。
+// The watch pane mod's $.state contract (decisions D22): every state key used by hooks/register.mjs is declared here,
+// and claude plugin validate checks against it. The snapshot shape matches watch --json (PRD section 4).
 export type ZcodeExecutorTool = { toolName: string; summary: string | null; ok?: boolean | null };
 
 export type ZcodeExecutorSnapshot = {

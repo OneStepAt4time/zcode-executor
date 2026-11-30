@@ -1,70 +1,77 @@
-# T-XXX 任务标题
+# T-XXX task title
 
-> 这份文件是 Claude（规划）交给 zcode（执行）的契约。zcode 按这里写的做，
-> Claude 按这里的验收标准检查。写不清楚的部分，zcode 会自己发挥——那是返工的根源。
+> This document is the contract handed from Claude (planning) to zcode (execution). zcode does what it says here,
+> and Claude checks against the acceptance criteria here. Anything written unclearly, zcode will improvise on —
+> that is the root cause of rework.
 >
-> 投递时必带这个文件的路径：
-> `zcode-executor send <id> "执行 tasks/T-XXX.md" --task "$WT/tasks/T-XXX.md" --wait`（`--task` 用绝对路径：它按 Claude 的当前目录解析，任务单在执行副本 `$WT` 里）
-> 模型审批把这份文件当授权依据：验收标准里没写的操作，不会自动放行。
+> Always include this file's path when dispatching:
+> `zcode-executor send <id> "run tasks/T-XXX.md" --task "$WT/tasks/T-XXX.md" --wait` (`--task` takes an absolute
+> path: it is resolved against Claude's current directory, while the task file lives inside the execution copy `$WT`)
+> Model approval treats this document as the authorization basis: operations not written in the acceptance
+> criteria will not be auto-approved.
 
-## 要做什么
+## What to do
 
-一句话说清目标。不是「优化一下 X」，而是「把 X 从 A 状态改成 B 状态」。
+State the goal in one sentence. Not "optimize X a bit", but "change X from state A to state B".
 
-## 背景（Claude 已经查清的，别重新探索）
+## Background (what Claude has already found out — do not re-explore)
 
-- 相关文件：`path/to/a.mjs:120`（这里负责……）、`path/to/b.mjs`（……）
-- 已知约束：……
-- 已经排除的方案：……（写清楚为什么不走那条路，省得它再试一遍）
+- Relevant files: `path/to/a.mjs:120` (this handles ...), `path/to/b.mjs` (...)
+- Known constraints: ...
+- Approaches already ruled out: ... (write clearly why that path is a non-starter, so it doesn't try again)
 
-## 改哪些文件
+## Which files to change
 
-- [ ] `path/to/a.mjs` — 改什么
-- [ ] `path/to/a.test.mjs` — 补什么测试
+- [ ] `path/to/a.mjs` — what to change
+- [ ] `path/to/a.test.mjs` — what tests to add
 
-## 验收标准（必须能被机器检查）
+## Acceptance criteria (must be machine-checkable)
 
-- [ ] `<测试命令>` 全绿（例如 `npm test`）
-- [ ] 新增测试覆盖 ……（具体到用例名）
-- [ ] `<构建或检查命令>` 无报错（例如 `node --check`）
-- [ ] `git diff` 只动了上面列出的文件
+- [ ] `<test command>` fully green (e.g. `npm test`)
+- [ ] New tests cover ... (down to the test-case name)
+- [ ] `<build or check command>` runs without errors (e.g. `node --check`)
+- [ ] `git diff` touches only the files listed above
 
-## 禁区
+## Off-limits
 
-- 不要改 `……`（原因）
-- 不要引入新依赖
-- 不要跑 git 命令：不 commit、不 rebase、不 amend。改动留在工作区，提交由 Claude 验收后做
+- Do not change `...` (reason)
+- Do not introduce new dependencies
+- Do not run git commands: no commit, no rebase, no amend. Leave the changes in the working tree; the commit is made after Claude's acceptance
 
-## 做完之后
+## When done
 
-改动留在工作区不提交，简单说一句改了哪些文件、有没有偏离本文件。不用写长报告，
-Claude 会自己看 diff 和测试来验收。
+Leave the changes uncommitted in the working tree and briefly say which files changed and whether you deviated
+from this document. No long report needed — Claude will review the diff and tests itself.
 
-## 证据块（Proof Manifest，收尾必填）
+## Proof block (Proof Manifest, required at wrap-up)
 
-收尾前在工作区根写 `.executor-proof.json`（不进 git 提交），如实填：
+Before wrapping up, write `.executor-proof.json` at the working-tree root (not committed to git) and fill it
+in honestly:
 
 ```json
 {
   "commands": [{ "cmd": "npm test", "exitCode": 0, "summary": "847 passed, 0 failed" }],
-  "artifacts": ["产物/截图/日志的路径，相对于工作区"],
-  "unverified": ["诚实列出没验证到的项，比如「未在真机模拟器验证」"],
+  "artifacts": ["paths to artifacts/screenshots/logs, relative to the working tree"],
+  "unverified": ["honestly list what was not verified, e.g. \"not verified on a real device emulator\""],
   "prematureStop": false
 }
 ```
 
-- `exitCode` 必须是真实跑出来的退出码，不许只写「测试通过」四个字；
-- 做不完提前收手时 `prematureStop` 写 `true` 并说清停在哪——瞒报比做不完严重得多；
-- 写不了文件时，把同一份 JSON 放进最终回复的 ```` ```executor-proof ```` 围栏块里也能算数；
-- 没证据的回合会被打回，证据是验收的入场券不是附加分。
+- `exitCode` must be a real exit code from an actual run; writing just the words "tests pass" is not allowed;
+- If you have to stop early, set `prematureStop` to `true` and say clearly where you stopped — hiding it is far
+  worse than not finishing;
+- If you cannot write the file, putting the same JSON inside a ```` ```executor-proof ```` fenced block in your
+  final reply also counts;
+- Turns without evidence get bounced back; evidence is the ticket to acceptance, not bonus points.
 
-## 断点（长任务，派单带 --checkpoint 时适用）
+## Checkpoints (long tasks, applies when dispatched with --checkpoint)
 
-每完成一个子阶段，把进展写进工作区根的 `.executor-checkpoint.md`：
-已完成项、已跑通的命令、未完成项、当前阻塞点。回合超时或被取消时，
-这份断点决定续跑从哪接，写细一点就是给自己省一遍重跑。
+After finishing each sub-stage, write progress into `.executor-checkpoint.md` at the working-tree root:
+completed items, commands that ran successfully, incomplete items, current blockers. If a turn times out or is
+cancelled, this checkpoint determines where the resume picks up — writing it in detail saves you a full rerun.
 
-## 排查止损（investigate 类任务）
+## Cut your losses (investigate-type tasks)
 
-同一个根因假设连续验证 2 次不成立，立即停止继续打补丁：改写最小复现/证伪脚本，
-汇报当前假设与已排除项。单方向死磕到超时是最差结局。
+If the same root-cause hypothesis fails validation twice in a row, stop patching immediately: rewrite the
+minimal repro/falsification script and report the current hypothesis and what has been ruled out. Grinding a
+single direction until timeout is the worst outcome.

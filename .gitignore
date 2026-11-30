@@ -3,7 +3,7 @@ runs/
 *.log
 .DS_Store
 
-# 本地开发过程记录，不进 GitHub：任务单、交接、主计划、旧探针
+# Local development notes that stay out of GitHub: task tickets, handoffs, master plan, old probes
 docs/tasks/
 docs/handoff/
 docs/PLAN*.md
@@ -14,5 +14,5 @@ docs/research/
 docs/SPEC-watch-pane.md
 docs/SPEC-dsh-adapter.md
 
-# Claude Code 按目录加载本插件（--plugin-dir / CLAUDE_CODE_PLUGIN_DIRS）时引擎写的类型配置
+# Type config written by the engine when Claude Code loads this plugin from a directory (--plugin-dir / CLAUDE_CODE_PLUGIN_DIRS)
 /tsconfig.json
