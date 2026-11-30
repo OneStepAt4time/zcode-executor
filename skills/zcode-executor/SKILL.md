@@ -15,7 +15,7 @@ In a terminal, run `command -v zcode-executor` first to confirm it is available;
 - **Headless sessions need a Z.ai Coding Plan API key**, because the ZCode desktop app signs in with OAuth. Put the key in a private copy of ZCode's `config.json` (provider `builtin:zai-coding-plan`, `options.apiKey`) kept outside any repository, and point `ZCODE_CONFIG_PATH` at that copy. Never commit keys. The coding-plan endpoint is `https://api.z.ai/api/anthropic` (Anthropic protocol).
 - **`~/.zcode-executor/config.json` keys**: `tiers` (`{"strong": "GLM-5.4", "fast": "GLM-5.3-Flash"}`), `extraModels` (model ids the ZCode app serves for the account but the local provider file does not list, for example `["GLM-5.4"]`; the app-server still decides whether it accepts the model) and `allowedRoots` (worktree roots).
 - **Model choice**: `--tier strong` (GLM-5.4) for complex work, `--tier fast` (GLM-5.3-Flash) for mechanical or high-volume work.
-- **Plan mode**: `new --mode plan` creates a session that only inspects the code and proposes a plan. The plan arrives as a pending item of kind `plan`, shown by `status` / `send --wait` / `follow`. `approve <id>` accepts it — the session continues in build mode, under the same approval gate. To ask for changes, send the feedback to the session: ZCode answers with a revised plan (`answer <id> -- <text>` declines the plan with that text, which is what drives the revision). No full-access mode is offered.
+- **Plan mode**: `new --mode plan` creates a session that only inspects the code and proposes a plan. The plan arrives as a pending item of kind `plan`, shown by `status` / `send --wait` / `follow`. `approve <id>` accepts it — the session continues in build mode, under the same approval gate. To ask for changes, decline the plan with `answer <id> -- <feedback>`: that rejects the plan and ends the turn (outcome `done`). Then send the same feedback, or a request to revise, as the next turn with `send <id> "<text>"`; the runner puts the session back into plan mode before every turn of a plan session (`session/setMode`), so the revised plan arrives as a new pending item of kind `plan`. If the switch back to plan mode fails, the turn fails instead of running without plan mode. No full-access mode is offered.
 - **Windows**: the self-protection rule no longer flags commands that mention a path under the default worktrees root written with backslashes.
 
 ## Working mode: the main agent orchestrates, the original session closes the loop
@@ -91,8 +91,9 @@ zcode-executor status <id>        # human: "pending: plan approval" followed by 
 # 4a. Approve it: zcode switches to build mode and continues in the same turn
 zcode-executor approve <id>
 
-# 4b. Or send feedback: zcode stays in plan mode, revises the plan and asks again
+# 4b. Or decline it with feedback: this ends the turn. The next send is a plan turn again and asks for a revised plan
 zcode-executor answer <id> -- "Step 2 should reuse the existing queue helper; drop step 3."
+zcode-executor send <id> "Revise the plan as described in the feedback above and present it for approval."
 ```
 
 - Read the whole plan against the task file before approving. `deny <id>` rejects it without feedback; `answer <id>` with no text does not approve it (exit code 2).
