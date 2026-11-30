@@ -172,7 +172,7 @@ test('runner 接手 start plan 项时凭据没了 → 投递按 failed 结束，
   const last = readJson(path.join(s.runsDir, 'last.json'));
   assert.equal(last.outcome, 'failed');
   assert.match(last.reason, /start plan 凭据读不了/);
-  assert.match(last.reason, /登录/);
+  assert.match(last.reason, /logged in/);
   trackPids(s.runsDir);
   await waitRunnerGone(s.runsDir);
   await assertNoSecrets(s, []);
