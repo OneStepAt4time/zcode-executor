@@ -13,7 +13,7 @@ permission.requested → hard-rule red lines (local, zero cost)
 ## Invariants (violating one is a bug)
 
 1. **The adjudicator only produces `allow` or `ask`, never a silent `deny`** — a refusal can only be triggered by a human `deny` command. A model `deny` is always downgraded to `ask`.
-2. **Any parse error/timeout degrades safely to `ask`** (writes `pending.json`). The parser tolerates Markdown bold (`**允许**` — "allowed"), surrounding blank lines and common Chinese synonymous verdict lines; "both Y and N appear" counts as N — it defaults to the more cautious side.
+2. **Any parse error/timeout degrades safely to `ask`** (writes `pending.json`). The parser tolerates Markdown bold (<!-- CJK data (A): a conclusion word the parser recognises -->`**允许**` — "allowed"), surrounding blank lines and common Chinese synonymous verdict lines; "both Y and N appear" counts as N — it defaults to the more cautious side.
 3. **The two mechanical red lines** run before any model call: ① `outside-worktree` covers all read/write tools with path arguments and write tools lacking a valid path argument (`ApplyPatch` etc.), parsing segment by segment with kernel semantics (`../` and symlink traversal are judged the same), with `os.tmpdir()` itself (on macOS `/var/folders/...`, not `/tmp`; symlink escapes are still blocked) inside the whitelist; ② `self-modify-approval` intercepts operations that touch the data directory or invoke the `zcode-executor` CLI.
 4. **When tool-summary fills in `inputOmitted` arguments it matches strictly by the same tool name** — it never borrows across tools (a real bug in 3.14.1: `Read` stole `Write`'s arguments).
 
