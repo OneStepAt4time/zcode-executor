@@ -15,6 +15,24 @@ import path from 'node:path';
 
 import { ensureSkillLink } from '../src/skill-link.ts';
 
+// Probe once whether symlinks are allowed here: without the OS privilege fs.symlink throws EPERM (Windows), so the five symlink tests below are skipped in that case.
+async function symlinksAllowed() {
+  const tmpDir = await mkdtemp(path.join(tmpdir(), 'skill-link-probe-'));
+  try {
+    const target = path.join(tmpDir, 'sub');
+    await mkdir(target);
+    await symlink(target, path.join(tmpDir, 'l'), 'dir');
+    return true;
+  } catch (err) {
+    if (err.code === 'EPERM') return false;
+    throw err;
+  } finally {
+    await rm(tmpDir, { recursive: true, force: true });
+  }
+}
+
+const canSymlink = await symlinksAllowed();
+
 test('dispatch teaching and announcement: original-session closed loop, non-blocking dispatch, authorization triage and safety boundaries', async () => {
   const skill = await readFile(new URL('../skills/zcode-executor/SKILL.md', import.meta.url), 'utf8');
   const host = await readFile(new URL('../src/index.ts', import.meta.url), 'utf8');
@@ -62,6 +80,7 @@ function packageSkillTarget() {
 const linkPathIn = (home) => path.join(home, 'skills', 'zcode-executor');
 
 test('link creation under a temp HOME: ~/.dsh/skills/zcode-executor is a symlink to the in-package skill directory', async (t) => {
+  if (!canSymlink) return t.skip('symlinks need privilege on this OS (EPERM)');
   const home = await tempHome(t);
   const handle = await ensureSkillLink(fakeCtx(), home);
   const linkPath = linkPathIn(home);
@@ -73,6 +92,7 @@ test('link creation under a temp HOME: ~/.dsh/skills/zcode-executor is a symlink
 });
 
 test('repeated calls are idempotent: the second call leaves the existing link alone and reports outcome existing', async (t) => {
+  if (!canSymlink) return t.skip('symlinks need privilege on this OS (EPERM)');
   const home = await tempHome(t);
   const ctx = fakeCtx();
   await ensureSkillLink(ctx, home);
@@ -84,6 +104,7 @@ test('repeated calls are idempotent: the second call leaves the existing link al
 });
 
 test('when the name points elsewhere: no overwrite, no throw, console.warn explains it, outcome reports foreign', async (t) => {
+  if (!canSymlink) return t.skip('symlinks need privilege on this OS (EPERM)');
   const home = await tempHome(t);
   const other = await mkdtemp(path.join(tmpdir(), 'zexec-skill-foreign-'));
   t.after(() => rm(other, { recursive: true, force: true }));
@@ -104,6 +125,7 @@ test('when the name points elsewhere: no overwrite, no throw, console.warn expla
 });
 
 test('dispose removes it: a link still pointing at this package is gone after the disposer', async (t) => {
+  if (!canSymlink) return t.skip('symlinks need privilege on this OS (EPERM)');
   const home = await tempHome(t);
   const ctx = fakeCtx();
   await ensureSkillLink(ctx, home);
@@ -116,6 +138,7 @@ test('dispose removes it: a link still pointing at this package is gone after th
 });
 
 test('dispose leaves foreign links alone: a foreign link survives the disposer as-is', async (t) => {
+  if (!canSymlink) return t.skip('symlinks need privilege on this OS (EPERM)');
   const home = await tempHome(t);
   const other = await mkdtemp(path.join(tmpdir(), 'zexec-skill-foreign-'));
   t.after(() => rm(other, { recursive: true, force: true }));
