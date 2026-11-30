@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { AppServerClient } from '../lib/appserver.mjs';
 import { attachSession } from '../lib/session.mjs';
-import { createPendingGate, readPending, permissionResponse, questionResponse, optionClass, PENDING_ABORTED } from '../lib/pending.mjs';
+import { createPendingGate, readPending, permissionResponse, questionResponse, planResponse, optionClass, PENDING_ABORTED } from '../lib/pending.mjs';
 import { createGate } from '../lib/gate.mjs';
 import { startMock, waitFor, readRecord, killAll } from './helpers.mjs';
 
@@ -122,6 +122,62 @@ test('questionResponse：序号、option.value、自由文字三种匹配', () =
   assert.throws(() => questionResponse(pending, ['快速', 'A 模块']), (e) => e?.name === 'ExecutorError');
   assert.throws(() => questionResponse(pending, [['快速', '稳妥'], 'A 模块', '无']), (e) => e?.name === 'ExecutorError');
   assert.throws(() => questionResponse(pending, ['不存在', 'A 模块', '无']), (e) => e?.name === 'ExecutorError');
+});
+
+// A plan proposal (zcode's ExitPlanMode): requestUserInput with schema.interaction "plan_approval" and the plan
+// in input.plan, no questions (docs/reference/zcode-app-server-protocol.md「interaction/requestUserInput」)
+const PLAN_SCRIPT = {
+  turns: [{ questions: [{ schema: { interaction: 'plan_approval' }, input: { plan: '1. Implement login\n2. Implement signup' } }] }],
+};
+// What zcode.cjs reads as an approval: `approve` under the one key it compares by exact value (docs/verified.md)
+const PLAN_APPROVAL_ACCEPT = { action: 'accept', content: { answers: { 'Review this implementation plan.': 'approve' } } };
+
+test('planResponse: approve is the fixed plan_approval accept shape, decline keeps its reason, feedback is the decline reason, anything else throws', () => {
+  assert.deepEqual(planResponse({ decision: 'allow' }), PLAN_APPROVAL_ACCEPT);
+  assert.deepEqual(planResponse({ action: 'decline', reason: '任务已取消' }), { action: 'decline', reason: '任务已取消' });
+  assert.deepEqual(planResponse({ action: 'decline' }), { action: 'decline', reason: '已取消' });
+  assert.deepEqual(planResponse({ values: ['第二步改用现有的队列助手'] }), { action: 'decline', reason: '第二步改用现有的队列助手' });
+  // A tool-style deny, an empty answer, several or blank feedback values: none of them is an answer to a plan
+  for (const bad of [{}, { decision: 'deny' }, { values: [] }, { values: ['a', 'b'] }, { values: ['  '] }, { values: [42] }, undefined, null]) {
+    assert.throws(() => planResponse(bad), (e) => e?.name === 'ExecutorError', JSON.stringify(bad));
+  }
+});
+
+test('plan approval: pending kind plan with the plan text; answer(allow) is the plan_approval accept shape', async () => {
+  await withGateSession(PLAN_SCRIPT, {}, async ({ gate, session, pendingPath, recordPath }) => {
+    const sendPromise = session.send('hi');
+    const pending = await waitFor(() => gate.current());
+    assert.equal(pending.kind, 'plan');
+    assert.equal(pending.plan, '1. Implement login\n2. Implement signup');
+    assert.equal(pending.stage, 'pending');
+    assert.equal('questions' in pending, false); // it is not an AskUserQuestion with zero questions
+    assert.equal(readPending(pendingPath).plan, pending.plan); // the file carries what the gate holds
+    gate.answer({ decision: 'allow' });
+    const result = await sendPromise;
+    assert.equal(result.outcome, 'done');
+    assert.equal(gate.current(), null);
+    const answers = readRecord(recordPath).filter((m) => m.id !== undefined && m.method === undefined && m.result?.headersApplied === undefined);
+    assert.deepEqual(answers[0].result, PLAN_APPROVAL_ACCEPT);
+    // The mock applies the zcode.cjs rule and counts it as an approval (the session was never created here,
+    // so its mode is unknown to the mock; an approval still ends in build)
+    const settled = readRecord(recordPath).find((m) => m.recorded === 'planApproval');
+    assert.deepEqual({ approved: settled.approved, modeBefore: settled.modeBefore, modeAfter: settled.modeAfter }, { approved: true, modeBefore: 'unknown', modeAfter: 'build' });
+  });
+});
+
+test('plan approval with feedback: answer(values) declines with the feedback as the reason; a wrong answer throws and keeps it pending', async () => {
+  await withGateSession(PLAN_SCRIPT, {}, async ({ gate, session, recordPath }) => {
+    const sendPromise = session.send('hi');
+    await waitFor(() => gate.current());
+    assert.throws(() => gate.answer({ decision: 'deny' }), (e) => e?.name === 'ExecutorError'); // a plan is not denied like a tool
+    assert.equal(gate.current().kind, 'plan'); // still pending, it can be answered again
+    gate.answer({ values: ['第二步要先说明兼容性'] });
+    const result = await sendPromise;
+    assert.equal(result.outcome, 'done');
+    const answers = readRecord(recordPath).filter((m) => m.id !== undefined && m.method === undefined && m.result?.headersApplied === undefined);
+    assert.deepEqual(answers[0].result, { action: 'decline', reason: '第二步要先说明兼容性' });
+    assert.equal(readRecord(recordPath).find((m) => m.recorded === 'planApproval').approved, false);
+  });
 });
 
 test('permission 挂起全链路：pending 形状、answer(allow)、回合 done、pending 删除', async () => {

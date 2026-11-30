@@ -319,6 +319,27 @@ test('snapshotOf：挂起提问的 questionTexts 取每项的 question 字段（
   assert.equal(snap.since, T(4));
 });
 
+test('snapshotOf: a pending plan approval is projected as a question whose text is the plan (the panes only know permission and question)', async () => {
+  const home = await makeHome();
+  await makeSession(home, 'x_00000005', {
+    lock: { pid: process.pid },
+    state: { sessionId: 'sess_5', pid: process.pid, phase: 'running', startedAt: T(0), updatedAt: T(0), current: null },
+    pending: { kind: 'plan', requestId: 'req_5', at: T(5), stage: 'pending', why: '等人', plan: '1. Add the helper\n2. Use it from send.mjs' },
+  });
+  const snap = snapshotOf({ home, entry: mkEntry('x_00000005', home), repo: null, turnEvents: null });
+  assert.equal(snap.phase, 'pending');
+  assert.equal(snap.since, T(5));
+  assert.deepEqual(snap.pendingDetail, { kind: 'question', questionTexts: ['1. Add the helper\n2. Use it from send.mjs'] });
+
+  // No plan text from zcode: still a question, with nothing to show for it, never an approval of an unknown tool
+  await makeSession(home, 'x_00000006', {
+    lock: { pid: process.pid },
+    state: { sessionId: 'sess_6', pid: process.pid, phase: 'running', startedAt: T(0), updatedAt: T(0), current: null },
+    pending: { kind: 'plan', requestId: 'req_6', at: T(6), stage: 'pending', why: '等人', plan: null },
+  });
+  assert.deepEqual(snapshotOf({ home, entry: mkEntry('x_00000006', home), repo: null, turnEvents: null }).pendingDetail, { kind: 'question', questionTexts: [null] });
+});
+
 test('snapshotOf：state 写 running 但 pid 已死 → stale，since 取 state.updatedAt', async (t) => {
   const home = await makeHome();
   await makeSession(home, 'x_00000004', {
