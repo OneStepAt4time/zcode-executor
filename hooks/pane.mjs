@@ -49,8 +49,9 @@ const hhmm = (iso) => {
  *   frame      frame index for the terminal spinner characters
  *   expanded   session id → true for sessions with their reply expanded
  *   onToggle   called with the session id when "Expand reply" / "Collapse" is pressed
+ *   onOpen     called with the session id when "Open chat" / "Chat" is pressed; buttons only appear when this is set
  */
-export function drawPane(el, { sessions, repo, updatedAt, link = 'live', message = null, now, frame = 0, expanded = {}, onToggle }) {
+export function drawPane(el, { sessions, repo, updatedAt, link = 'live', message = null, now, frame = 0, expanded = {}, onToggle, onOpen }) {
   const { Box, Text, Code, Svg, Markdown, Button } = el;
   const T = (props, ...kids) => h(Text, { wrap: 'truncate-end', ...props }, ...kids);
   const showRepo = repo === null || repo === undefined; // tag the repo name only when showing all projects
@@ -80,6 +81,9 @@ export function drawPane(el, { sessions, repo, updatedAt, link = 'live', message
   const markdownBox = (s) => h(Box, { paddingLeft: 2 }, h(Markdown, { text: codeText(s.replyMarkdown) }));
   const toggle = (s, label) => h(Box, { paddingLeft: 2 },
     h(Button, { key: `reply-${s.id}`, label, plain: true, dimColor: true, onPress: () => onToggle(s.id) }));
+  // "Open chat" row: asks the host to open this session's chat; only drawn when the element table has Button and a handler is wired
+  const chatRow = (s, label) => Button && onOpen && h(Box, { paddingLeft: 2 },
+    h(Button, { key: `chat-${s.id}`, label, plain: true, dimColor: true, onPress: () => onOpen(s.id) }));
   const replyOf = (s, lastLines) => {
     if (!(s.replyMarkdown && Markdown)) return replyBlock(lastLines ? (s.reply ?? []).slice(-lastLines) : (s.reply ?? []));
     const { fold, lines } = replyFold(s.replyMarkdown);
@@ -104,14 +108,16 @@ export function drawPane(el, { sessions, repo, updatedAt, link = 'live', message
     const lead = h(Text, { color: head.color, bold: true }, head.glyph);
     if (s.phase === 'stale') {
       return card('error', headRow(lead, head.label, head.color, s, cornerOf(s, now)), meta(s),
-        T({}, 'The turn did not end cleanly; Claude needs to decide whether to re-dispatch it or cancel.'));
+        T({}, 'The turn did not end cleanly; Claude needs to decide whether to re-dispatch it or cancel.'),
+        chatRow(s, 'Open chat'));
     }
     const p = s.pendingDetail ?? {};
     const body = p.kind === 'question' ? (p.questionTexts ?? []).map((q, i) => `${i + 1}. ${q}`).join('\n') : p.summary;
     return card('warning', headRow(lead, head.label, head.color, s, cornerOf(s, now)), meta(s),
       body && h(Box, { marginTop: 1 }, h(Code, { source: codeText(body), language: p.kind === 'question' ? 'text' : p.toolName === 'Bash' ? 'bash' : 'text' })),
       p.reason && T({ dimColor: true }, `Reason: ${p.reason}`),
-      T({ dimColor: true }, 'Handled by Claude in the conversation'));
+      T({ dimColor: true }, 'Handled by Claude in the conversation'),
+      chatRow(s, 'Open chat'));
   };
 
   const doingCard = (s) => {
@@ -126,15 +132,18 @@ export function drawPane(el, { sessions, repo, updatedAt, link = 'live', message
         fill(T({}, s.activeTool.summary ?? ''))),
       ...(s.recentTools ?? []).map((t) => h(Box, { flexDirection: 'row' },
         fixed(h(Text, { color: t.ok === false ? 'error' : 'inactive' }, `${t.ok === false ? '✕' : '✓'} ${t.toolName}  `)),
-        fill(T({ dimColor: true }, t.summary ?? '')))));
+        fill(T({ dimColor: true }, t.summary ?? '')))),
+      chatRow(s, 'Open chat'));
   };
 
   const recentCard = (s) => {
+
     const o = outcomeOf(s);
     return card(o.color,
       headRow(h(Text, { color: o.color, bold: true }, o.glyph), o.label, o.color, s, s.since ? hhmm(s.since) : null),
       meta(s),
-      replyOf(s, 4));
+      replyOf(s, 4),
+      chatRow(s, 'Open chat'));
   };
 
   const doneRow = (s) => {
@@ -144,7 +153,8 @@ export function drawPane(el, { sessions, repo, updatedAt, link = 'live', message
         fixed(h(Text, { color: o.color }, `${o.glyph} ${o.label}`.padEnd(6, '　'))),
         fill(T({}, `  ${s.title || s.id}`)),
         fixed(T({ dimColor: true }, `  ${repoName(s)}`))),
-      s.since && fixed(h(Text, { dimColor: true }, hhmm(s.since))));
+      s.since && fixed(h(Text, { dimColor: true }, hhmm(s.since))),
+      Button && onOpen && fixed(h(Button, { key: `chat-${s.id}`, label: 'Chat', plain: true, dimColor: true, onPress: () => onOpen(s.id) })));
   };
 
   const { counts } = sections;
@@ -171,5 +181,58 @@ export function drawPane(el, { sessions, repo, updatedAt, link = 'live', message
     counts.done > 0 && section('Ended', `last ${sections.recent.length + sections.rows.length}`),
     ...sections.recent.map(recentCard),
     ...sections.rows.map(doneRow),
+  );
+}
+
+/**
+ * Draws the chat view for one session. messages are blocks in chronological order, each of one kind:
+ *   { kind: 'user', at, text, steer }           a user turn (steer marks an interrupting steer)
+ *   { kind: 'assistant', text }                 an assistant reply
+ *   { kind: 'tool', toolName, summary, state, ok }  a tool call (ok: true success / false failure / undefined running)
+ *   { kind: 'approval', toolName, decision, at }    an approval request and its decision
+ *   { kind: 'result', outcome, reason, at }         the turn's final outcome
+ * onBack, set together with a Button in the element table, draws a "← Back" button that returns to the pane.
+ * Data fetching and state live in the host (register.mjs); this only draws and calls the callbacks.
+ */
+export function drawChat(el, { id, title, messages = [], omitted = 0, loading = false, error = null, onBack }) {
+  const { Box, Text, Markdown, Button } = el;
+  const T = (props, ...kids) => h(Text, { wrap: 'truncate-end', ...props }, ...kids);
+  const fixed = (node) => h(Box, { flexShrink: 0 }, node);
+  const fill = (node) => h(Box, { flexShrink: 1, flexGrow: 1, minWidth: 0, overflow: 'hidden' }, node);
+  // User/assistant text: Markdown when the element table has it, otherwise a wrapped plain Text
+  const body = (text) => (Markdown ? h(Markdown, { text: codeText(text) }) : h(Text, { wrap: 'wrap' }, codeText(text)));
+  const messageBlock = (m) => {
+    let content;
+    if (m.kind === 'user') {
+      const time = hhmm(m.at);
+      content = [T({ bold: true, color: 'suggestion' }, `You${m.steer ? ' (steer)' : ''}${time ? `  ${time}` : ''}`), body(m.text)];
+    } else if (m.kind === 'assistant') {
+      content = [T({ bold: true, color: 'success' }, 'Assistant'), body(m.text)];
+    } else if (m.kind === 'tool') {
+      const glyph = m.ok === false ? '✕' : m.ok === true ? '✓' : '▸';
+      const color = m.ok === false ? 'error' : m.ok === true ? 'inactive' : 'success'; // same colors as the running card: done is quiet, in flight is green
+      content = [h(Box, { flexDirection: 'row' },
+        fixed(h(Text, { color, bold: true }, `${glyph} ${m.toolName}  `)),
+        fill(T({ dimColor: true }, m.summary ?? '')))];
+    } else if (m.kind === 'approval') {
+      content = [T({ dimColor: true }, `Approval: ${m.toolName ?? 'tool'} → ${m.decision}`)];
+    } else if (m.kind === 'result') {
+      content = [T({ bold: true, color: m.outcome === 'done' ? 'success' : 'error' }, `Result: ${m.outcome}${m.reason ? ` — ${m.reason}` : ''}`)];
+    } else return null;
+    return h(Box, { flexDirection: 'column', marginBottom: 1 }, ...content);
+  };
+
+  const headerKids = [];
+  if (Button && onBack) headerKids.push(h(Button, { key: 'chat-back', label: '← Back', plain: true, onPress: onBack }));
+  headerKids.push(h(Text, { bold: true }, title || id));
+  const header = h(Box, { flexDirection: 'row', alignItems: 'center', gap: 1 }, ...headerKids);
+
+  return h(Box, { flexDirection: 'column', paddingX: 1 },
+    header,
+    error && h(Text, { color: 'error' }, String(error)),
+    !error && loading && messages.length === 0 && T({ dimColor: true }, 'Loading chat…'),
+    !error && !loading && messages.length === 0 && T({ dimColor: true }, 'No messages yet'),
+    omitted > 0 && T({ dimColor: true }, `${omitted} earlier messages not shown`),
+    ...messages.map(messageBlock),
   );
 }
