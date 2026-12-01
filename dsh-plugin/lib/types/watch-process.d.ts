@@ -1,7 +1,7 @@
 /**
  * dsh-zcode-executor, server-side watch child-process management.
  *
- * Spawns `zcode-executor watch --json` (argv derived from execPath, falls back to PATH lookup),
+ * Spawns `zcode-executor watch --json` (argv derived from execPath, falls back to PATH lookup; Windows script launchers are resolved by watch-launch.ts),
  * with cwd set to the user home directory (hello.repo is null → the stream carries all sessions;
  * per-repo filtering belongs to the client). Each line is JSON.parse'd into the snapshot table with
  * the same semantics as the client reducer (src/client/reducer.ts): hello resets to unsynced, lines
@@ -46,7 +46,7 @@ export interface WatchSource {
     removeStreamClient(): void;
 }
 export interface WatchProcessOptions {
-    /** Executable path for the watch CLI; argv becomes [execPath, 'watch', '--json']. */
+    /** Executable path for the watch CLI. On Windows a .mjs/.cjs/.js is run through node and a .cmd/.bat through cmd.exe (see watch-launch.ts); argv is always watch --json. */
     execPath: string;
     /** Child-process cwd: the user home directory (hello.repo is null, so the stream carries all sessions). */
     cwd: string;
