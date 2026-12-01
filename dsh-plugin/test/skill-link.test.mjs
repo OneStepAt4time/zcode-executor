@@ -33,8 +33,18 @@ async function symlinksAllowed() {
 
 const canSymlink = await symlinksAllowed();
 
+// shortcut: a git symlink checked out as a plain file holds only the relative target path; follow it by hand.
+async function readThroughMaterializedSymlink(url) {
+  const text = await readFile(url, 'utf8');
+  const target = text.trim();
+  if (!target.includes('\n') && target.length < 200 && /^\.\.?\/.+\.md$/.test(target)) {
+    return readFile(new URL(target, url), 'utf8');
+  }
+  return text;
+}
+
 test('dispatch teaching and announcement: original-session closed loop, non-blocking dispatch, authorization triage and safety boundaries', async () => {
-  const skill = await readFile(new URL('../skills/zcode-executor/SKILL.md', import.meta.url), 'utf8');
+  const skill = await readThroughMaterializedSymlink(new URL('../skills/zcode-executor/SKILL.md', import.meta.url));
   const host = await readFile(new URL('../src/index.ts', import.meta.url), 'utf8');
   for (const text of [skill, host]) {
     assert.match(text, /original execution session/);
