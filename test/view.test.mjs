@@ -326,3 +326,95 @@ test('layout: the glyph and tool name on the left of a tool row never shrink; lo
   }
   delete globalThis.h;
 });
+
+// Element table the engine accepts (the prop names it recognises); an unrecognised prop rejects the whole tree.
+// Shared by the onOpen / drawChat tests below so a stray prop fails loudly instead of being silently ignored.
+const VALID_ALLOWED = {
+  Box: new Set(['key', 'flexDirection', 'flexGrow', 'flexShrink', 'alignItems', 'justifyContent', 'gap', 'width', 'height',
+    'minWidth', 'margin', 'marginX', 'marginY', 'marginTop', 'marginBottom', 'marginLeft', 'marginRight', 'padding', 'paddingX', 'paddingY',
+    'paddingTop', 'paddingBottom', 'paddingLeft', 'paddingRight', 'borderStyle', 'borderColor', 'borderDimColor', 'backgroundColor', 'overflow', 'display']),
+  Text: new Set(['color', 'backgroundColor', 'dimColor', 'bold', 'italic', 'underline', 'strikethrough', 'inverse', 'wrap']),
+  Svg: new Set(['source', 'alt', 'width', 'height', 'isInteractive']),
+  Code: new Set(['source', 'language', 'path', 'startLine', 'format']),
+  Markdown: new Set(['key', 'text', 'dimColor']),
+  Button: new Set(['key', 'label', 'hotkey', 'action', 'plain', 'dimColor', 'variant', 'role', 'autoFocus', 'onPress']),
+};
+const validatingH = (type, props, ...kids) => {
+  for (const [k, v] of Object.entries(props ?? {})) {
+    assert.ok(VALID_ALLOWED[type]?.has(k), `${type} does not recognize property ${k}`);
+    if (k === 'onPress') assert.equal(typeof v, 'function');
+    else assert.ok(['string', 'number', 'boolean'].includes(typeof v), `${type}.${k} is not a primitive value`);
+  }
+  if (type === 'Markdown') assert.ok(!/[\x00-\x08\x0b-\x1f\x7f-\x9f]/.test(props.text) && props.text.length <= 10000, 'Markdown content has forbidden control characters or is too long');
+  if (type === 'Code') assert.ok(!/[\x00-\x08\x0b-\x1f\x7f-\x9f]/.test(props.source) && props.source.length <= 10000, 'Code content has forbidden control characters or is too long');
+  assert.equal(props?.isInteractive, undefined, 'Svg must not enable interaction (it flickers on desktop)');
+  return { type, props: props ?? {}, kids: kids.flat() };
+};
+const findNode = (node, type) => (node && typeof node === 'object' ? (node.type === type ? [node] : []).concat(node.kids.flatMap((k) => findNode(k, type))) : []);
+const nodeTexts = (node) => {
+  if (node === null || node === undefined || node === false) return [];
+  if (typeof node === 'string' || typeof node === 'number') return [String(node)];
+  const own = node.props?.source && node.type === 'Code' ? [node.props.source] : [];
+  return [...own, ...node.kids.flatMap(nodeTexts)];
+};
+
+test('onOpen: each card and the done row grow an "Open chat" / "Chat" button that calls onOpen with the session id; without onOpen none appear', async () => {
+  globalThis.h = validatingH;
+  const { drawPane } = await import('../hooks/pane.mjs');
+  const el = { Box: 'Box', Text: 'Text', Code: 'Code', Svg: 'Svg', Markdown: 'Markdown', Button: 'Button' };
+  const sessions = [
+    snap({ id: 'run', title: 'T4', phase: 'running', since: ago(5) }),
+    snap({ id: 'pend', title: 'T5', phase: 'pending', since: ago(3), pendingDetail: { kind: 'permission', toolName: 'Bash', summary: 'ls' } }),
+    snap({ id: 'end', title: 'T1', phase: 'exited', lastOutcome: 'cancelled', since: ago(30) }),
+  ];
+  const calls = [];
+  const onOpen = (id) => calls.push(id);
+  const tree = drawPane(el, { sessions, repo: '/repo/app', updatedAt: null, now: NOW, onOpen });
+  const chat = findNode(tree, 'Button').filter((b) => b.props.label === 'Open chat' || b.props.label === 'Chat');
+  assert.equal(chat.length, 3); // two cards (running, pending) plus the one done row
+  assert.deepEqual(chat.filter((b) => b.props.label === 'Open chat').map((b) => b.props.key).sort(), ['chat-pend', 'chat-run']);
+  assert.equal(chat.find((b) => b.props.label === 'Chat').props.key, 'chat-end');
+  chat.find((b) => b.props.key === 'chat-run').props.onPress();
+  assert.deepEqual(calls, ['run']);
+  const plain = drawPane(el, { sessions, repo: '/repo/app', updatedAt: null, now: NOW }); // no onOpen
+  assert.equal(findNode(plain, 'Button').filter((b) => b.props.label === 'Open chat' || b.props.label === 'Chat').length, 0);
+  delete globalThis.h;
+});
+
+test('drawChat: messages render in order with tool, approval and result lines, and the Back button calls onBack', async () => {
+  globalThis.h = validatingH;
+  const { drawChat } = await import('../hooks/pane.mjs');
+  const el = { Box: 'Box', Text: 'Text', Code: 'Code', Markdown: 'Markdown', Button: 'Button' };
+  const messages = [
+    { kind: 'user', at: ago(2), text: 'Fix the build', steer: false },
+    { kind: 'assistant', text: 'On it.' },
+    { kind: 'tool', toolName: 'Read', summary: 'src/app.ts', state: 'done', ok: true },
+    { kind: 'tool', toolName: 'Bash', summary: 'npm test', state: 'error', ok: false },
+    { kind: 'approval', toolName: 'Bash', decision: 'allow', at: ago(1) },
+    { kind: 'result', outcome: 'done', reason: null, at: ago(0) },
+  ];
+  const backs = [];
+  const onBack = () => backs.push(1);
+  const tree = drawChat(el, { id: 'abc123', title: 'T4', messages, onBack });
+  const all = nodeTexts(tree).join('\n');
+  let last = -1;
+  for (const marker of ['You', 'Assistant', '✓ Read', '✕ Bash', 'Approval: Bash → allow', 'Result: done']) {
+    const i = all.indexOf(marker);
+    assert.ok(i > last, `expected "${marker}" to come after the previous marker in the chat`);
+    last = i;
+  }
+  findNode(tree, 'Button').find((b) => b.props.key === 'chat-back').props.onPress();
+  assert.equal(backs.length, 1);
+  delete globalThis.h;
+});
+
+test('drawChat states: loading, error, no messages, and omitted earlier messages', async () => {
+  globalThis.h = validatingH;
+  const { drawChat } = await import('../hooks/pane.mjs');
+  const el = { Box: 'Box', Text: 'Text', Code: 'Code', Markdown: 'Markdown', Button: 'Button' };
+  assert.ok(nodeTexts(drawChat(el, { id: 'x', title: 'T', loading: true })).join('\n').includes('Loading chat…'));
+  assert.ok(nodeTexts(drawChat(el, { id: 'x', title: 'T', error: 'boom' })).join('\n').includes('boom'));
+  assert.ok(nodeTexts(drawChat(el, { id: 'x', title: 'T' })).join('\n').includes('No messages yet'));
+  assert.ok(nodeTexts(drawChat(el, { id: 'x', title: 'T', omitted: 7 })).join('\n').includes('7 earlier messages not shown'));
+  delete globalThis.h;
+});

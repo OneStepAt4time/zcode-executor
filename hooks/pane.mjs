@@ -210,7 +210,7 @@ export function drawChat(el, { id, title, messages = [], omitted = 0, loading = 
       content = [T({ bold: true, color: 'success' }, 'Assistant'), body(m.text)];
     } else if (m.kind === 'tool') {
       const glyph = m.ok === false ? '✕' : m.ok === true ? '✓' : '▸';
-      const color = m.ok === false ? 'error' : m.ok === true ? 'success' : 'inactive';
+      const color = m.ok === false ? 'error' : m.ok === true ? 'inactive' : 'success'; // same colors as the running card: done is quiet, in flight is green
       content = [h(Box, { flexDirection: 'row' },
         fixed(h(Text, { color, bold: true }, `${glyph} ${m.toolName}  `)),
         fill(T({ dimColor: true }, m.summary ?? '')))];
