@@ -349,6 +349,7 @@ test('an in-flight polling response is discarded once the stream recovers: a lat
 test('snapshot replay replaces the whole table: rows that existed during the stream era are removed when absent from the snapshot table (the equivalent path of removed semantics)', async () => {
   const stub = await startStub({
     onStream: (ctx) => {
+      if (stub.hits.stream > 1) { ctx.cut(); return; } // later reconnects stay empty: a must not come back and flip the table
       ctx.send({ type: 'connection', link: 'live', message: null });
       ctx.send({ type: 'hello', repo: null });
       ctx.send({ type: 'session', session: { id: 'a', repo: '/r', phase: 'running' } });
@@ -358,9 +359,11 @@ test('snapshot replay replaces the whole table: rows that existed during the str
     snapshot: liveSnapshot({ b: { id: 'b', repo: '/r', phase: 'idle' } }), // the full table only has b: a already ended
   });
   const store = createSnapshotStore({ baseUrl: stub.baseUrl, pollMs: POLL_MS, retryMs: RETRY_MS, safetyPollMs: 0 });
+  let sawA = false;
+  const unsubscribe = store.subscribe(() => { if (store.getState().table.a) sawA = true; }); // sampling can miss the short-lived state; subscribe sees every change
   try {
     store.start();
-    await waitFor(() => store.getState().table.a, 'a from the stream era is in the table');
+    await waitFor(() => sawA, 'a from the stream era entered the table');
     await waitFor(
       () => store.getState().synced && store.getState().table.b && !store.getState().table.a,
       'snapshot replacement: a removed, b enters the table',
@@ -368,6 +371,7 @@ test('snapshot replay replaces the whole table: rows that existed during the str
     assert.deepEqual(Object.keys(store.getState().table), ['b']);
     assert.equal(store.getState().synced, true);
   } finally {
+    unsubscribe();
     store.stop();
     await stub.close();
   }
