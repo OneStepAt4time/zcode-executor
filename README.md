@@ -10,7 +10,7 @@
 
 ## Setup notes for this fork
 
-This repository is a fork of [KyoMio/zcode-executor](https://github.com/KyoMio/zcode-executor). The facts below mirror the "Setup notes for this fork" section in [`skills/zcode-executor/SKILL.md`](skills/zcode-executor/SKILL.md); the license ([Apache-2.0](LICENSE)) and [NOTICE](NOTICE) are untouched.
+This project started as a fork of [KyoMio/zcode-executor](https://github.com/KyoMio/zcode-executor) (version 0.7.0) and has been maintained independently since 2026-12-01: there is no upstream remote and no merging from it. The facts below mirror the "Setup notes for this fork" section in [`skills/zcode-executor/SKILL.md`](skills/zcode-executor/SKILL.md); the license ([Apache-2.0](LICENSE)) and the attribution in [NOTICE](NOTICE) are kept, as the license requires.
 
 - **Node**: 22.5 or newer is required, because ZCode's `zcode.cjs` uses `node:sqlite`. Node 24 is recommended and must come first on `PATH`.
 - **`ZCODE_BIN`** must point to ZCode's `zcode.cjs` (for example `D:\Zcode\resources\glm\zcode.cjs` on Windows).
@@ -34,7 +34,7 @@ Claude Code is good at thinking a task through. ZCode grinds out the code at a f
 
 Paste this to your agent (Claude Code, Codex, or anything with a shell):
 
-> `Read https://github.com/kyomio/zcode-executor/blob/main/README.md and install zcode-executor by following its Install section, then run zcode-executor doctor.`
+> `Read https://github.com/OneStepAt4time/zcode-executor/blob/main/README.md and install zcode-executor by following its Install section, then run zcode-executor doctor.`
 
 ## How to use
 
@@ -65,7 +65,7 @@ Either way, say what "done" looks like — which command should pass, which file
 
 ## How it works
 
-![How zcode-executor works: dispatch, permission gate, verify](https://raw.githubusercontent.com/kyomio/zcode-executor/main/assets/how-it-works.en.png)
+![How zcode-executor works: dispatch, permission gate, verify](https://raw.githubusercontent.com/OneStepAt4time/zcode-executor/main/assets/how-it-works.en.png)
 
 _Sequence diagram rendered with [archify](https://github.com/tt-a1i/archify) from [`assets/how-it-works.en.json`](assets/how-it-works.en.json)._
 
@@ -75,7 +75,7 @@ One runner process per session, always in the background; the CLI only reads fil
 
 The workload below is what it took to build this project: 35 task files, 4 executor sessions, 957M prompt tokens and 2.39M output tokens on the executor side. The same tokens priced three ways at public API list prices, with the cache-read rate fixed at 95% for both models:
 
-![Execution cost for the same workload](https://raw.githubusercontent.com/kyomio/zcode-executor/main/assets/cost.en.png)
+![Execution cost for the same workload](https://raw.githubusercontent.com/OneStepAt4time/zcode-executor/main/assets/cost.en.png)
 
 | Executor | New input | Cache read | Output | Total | vs Sonnet 5 |
 | --- | --- | --- | --- | --- | --- |
@@ -92,7 +92,7 @@ Prices used (USD per million tokens): Sonnet 5 $2.50 cache write / $0.20 cache r
 This repository is both the plugin and its own marketplace.
 
 ```bash
-claude plugin marketplace add kyomio/zcode-executor      # or a local path
+claude plugin marketplace add OneStepAt4time/zcode-executor      # or a local path
 claude plugin install zcode-executor@zcode-executor --scope user
 ```
 
@@ -117,7 +117,7 @@ Like the agents below, Kimi Work does not put the plugin's `bin/` on `PATH` — 
 ### Codex
 
 ```bash
-codex plugin marketplace add kyomio/zcode-executor        # or a local path
+codex plugin marketplace add OneStepAt4time/zcode-executor        # or a local path
 codex plugin add zcode-executor@zcode-executor
 ```
 
@@ -128,7 +128,7 @@ Two differences from Claude Code: Codex does not put a plugin's `bin/` on `PATH`
 This repository doubles as a Copilot CLI plugin marketplace.
 
 ```bash
-copilot plugin marketplace add kyomio/zcode-executor
+copilot plugin marketplace add OneStepAt4time/zcode-executor
 copilot plugin install zcode-executor@zcode-executor
 ```
 
@@ -137,7 +137,7 @@ copilot plugin install zcode-executor@zcode-executor
 A `gemini-extension.json` at the repo root makes it a Gemini CLI extension; the bundled `skills/` are discovered automatically.
 
 ```bash
-gemini extensions install https://github.com/kyomio/zcode-executor
+gemini extensions install https://github.com/OneStepAt4time/zcode-executor
 ```
 
 ### Antigravity
@@ -145,7 +145,7 @@ gemini extensions install https://github.com/kyomio/zcode-executor
 Antigravity (`agy`) loads the native `.antigravity-plugin/plugin.json`; skills under `skills/` load automatically.
 
 ```bash
-agy plugin install https://github.com/kyomio/zcode-executor
+agy plugin install https://github.com/OneStepAt4time/zcode-executor
 ```
 
 ### pi
@@ -169,7 +169,7 @@ ln -s "$(npm root -g)/zcode-executor/skills/zcode-executor" ~/.openclaw/skills/z
 The repo root ships a Hermes `plugin.yaml`; install, then enable:
 
 ```bash
-hermes plugins install kyomio/zcode-executor
+hermes plugins install OneStepAt4time/zcode-executor
 hermes plugins enable zcode-executor
 ```
 
@@ -213,7 +213,7 @@ Swap in your own agent's directory from this table:
 ### From source
 
 ```bash
-git clone https://github.com/kyomio/zcode-executor && cd zcode-executor
+git clone https://github.com/OneStepAt4time/zcode-executor && cd zcode-executor
 npm link && zcode-executor doctor
 ```
 

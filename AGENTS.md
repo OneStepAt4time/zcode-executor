@@ -2,7 +2,7 @@
 
 A Claude Code plugin. Claude acts as foreman: it hands one well-thought-out development task to the local ZCode agent, which executes it in an isolated git worktree. Claude accepts the result by `git diff` and tests, never by the executor's own report.
 
-This is the `OneStepAt4time/zcode-executor` fork of `KyoMio/zcode-executor` (upstream 0.7.0). It is the primary installed plugin on this machine and exists to carry fixes upstream does not have. [`CLAUDE.md`](CLAUDE.md) adds how to build, test, run and navigate the code; read this file first.
+This is `OneStepAt4time/zcode-executor`, derived from `KyoMio/zcode-executor` 0.7.0 (Apache-2.0) and independent since 2026-12-01: no upstream remote, no merging from it. It is the primary installed plugin on this machine. [`CLAUDE.md`](CLAUDE.md) adds how to build, test, run and navigate the code; read this file first.
 
 ## Objective
 
@@ -50,9 +50,9 @@ Before creating a file, decide which layer it belongs to and what its one respon
 ## Release and upstream
 
 - The version lives only in `package.json`; `scripts/sync-doc-version.mjs` copies it into the READMEs and the plugin manifests (`.claude-plugin`, `.codex-plugin`, `.github/plugin`, `.grok-plugin`, `.antigravity-plugin`, `gemini-extension.json`, `plugin.yaml`) through the npm `version` lifecycle. `npm test` fails if they drift. The number of tests in the docs is not synced: update it by hand when `check-boundaries` asks.
-- The fork has not bumped the version, tagged or published. Do not push a `v*` tag: `.github/workflows/publish.yml` publishes to npm through the upstream's trusted publisher and is not ours to trigger.
+- The fork has not bumped the version, tagged or published. Do not push a `v*` tag: `.github/workflows/publish.yml` publishes to npm through a trusted publisher configured for the original author's package and is not ours to trigger; the npm name `zcode-executor` is not ours, so an npm release needs a new package name first.
 - Shipping a change means: merge to `main`, push to `origin` (`OneStepAt4time/zcode-executor`), then `claude plugin marketplace update zcode-executor`, `claude plugin uninstall zcode-executor@zcode-executor`, `claude plugin install zcode-executor@zcode-executor` (`plugin update` does not refresh a version-pinned cache). Never push to `upstream`.
-- Taking changes from upstream is a deliberate merge, reviewed against the fork's additions listed in `CLAUDE.md`.
+- There is no upstream remote. If an idea from the original project is wanted, port it by hand and keep the attribution (Apache-2.0, `NOTICE`).
 
 ## When to read what
 

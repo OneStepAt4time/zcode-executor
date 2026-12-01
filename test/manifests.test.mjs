@@ -56,12 +56,12 @@ test('the new manifests copy their key fields from .claude-plugin/plugin.json', 
 
 test('the README has install sections for the seven agents and the skill link commands', () => {
   const snippets = [
-    'copilot plugin marketplace add kyomio/zcode-executor',
-    'gemini extensions install https://github.com/kyomio/zcode-executor',
-    'agy plugin install https://github.com/kyomio/zcode-executor',
+    'copilot plugin marketplace add OneStepAt4time/zcode-executor',
+    'gemini extensions install https://github.com/OneStepAt4time/zcode-executor',
+    'agy plugin install https://github.com/OneStepAt4time/zcode-executor',
     'pi install npm:zcode-executor',
     '~/.openclaw/skills/zcode-executor',
-    'hermes plugins install kyomio/zcode-executor',
+    'hermes plugins install OneStepAt4time/zcode-executor',
     'hermes plugins enable zcode-executor',
     '~/.grok/skills/zcode-executor',
     'mkdir -p ~/.claude/skills && ln -s "$SKILL" ~/.claude/skills/zcode-executor',

@@ -1,5 +1,6 @@
 zcode-executor
-Copyright 2026 kyomio
+Copyright 2026 kyomio (original zcode-executor, up to 0.7.0)
+Copyright 2026 OneStepAt4time (changes since 2026-12-01)
 Released under the Apache License 2.0 (see LICENSE).
 
 This product contains code ported and adapted from zcode-acp-server. Original project:
