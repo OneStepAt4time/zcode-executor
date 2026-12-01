@@ -1135,20 +1135,25 @@ test('mock warns on stderr when an answer has the wrong shape', async () => {
 test('while pending, only the last 5 envelope ids are kept and only 5 answers are sent', async () => {
   let calls = 0;
   const notifications = [];
+  let stderrRef = null;
   await withMock(
-    { resendIntervalMs: 50 },
+    { resendIntervalMs: 200 },
     {
-      // Handler stalls 500ms: the mock resends every 50ms meanwhile, roughly 10 envelopes before the result
+      // Handler waits for 8 sends from the mock, then settles 50 ms later while the next send is still far off
       onServerRequest: async (req) => {
         if (req.method === 'session/requestRuntimePreferences') {
           calls += 1;
-          await sleep(500);
+          // Wait for 8 sends from the mock (not for wall-clock time) so the count does not depend on timer drift.
+          const deadline = Date.now() + 4000;
+          while ((stderrRef?.filter((l) => l.includes('server-request session/requestRuntimePreferences')).length ?? 0) < 8 && Date.now() < deadline) await sleep(10);
+          await sleep(50); // the 8th envelope has arrived; at a 200 ms interval the 9th send is ~150 ms away, so the answer count is 5 by construction
         }
         return undefined; // hand back to the client's built-in default answer
       },
       onNotification: (n) => notifications.push(n),
     },
-    async ({ client, recordPath }) => {
+    async ({ client, recordPath, stderrLines }) => {
+      stderrRef = stderrLines;
       await client.request('session/create', createParams({ persistence: 'immediate', model: FLASH }), { timeoutMs: 5000 });
       const answers = await waitFor(() => {
         const list = readRecord(recordPath).filter(isResponse);
