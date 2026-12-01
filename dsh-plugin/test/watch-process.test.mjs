@@ -310,3 +310,18 @@ test('on-demand: reconnecting in the same tick after count reaches zero, the old
   await waitFor(() => wp.getSnapshot().link === 'down'); // an on-demand stop records down and did not enter the restart loop
   assert.equal(wp.getSnapshot().link, 'down');
 });
+const STUB_CMD = fileURLToPath(new URL('./fixtures/stub-watch.cmd', import.meta.url));
+
+test('a .cmd launcher is spawned through cmd.exe: lines reach the snapshot table and the link goes live', { skip: process.platform !== 'win32' && 'a .cmd launcher only exists on Windows' }, async (t) => {
+  scenario(t, [
+    { line: { type: 'hello', repo: null } },
+    { line: { type: 'session', session: { id: 'c', phase: 'running' } } },
+    { line: { type: 'synced' } },
+    { delayMs: 10000 },
+  ]);
+  const wp = makeWp(t, { execPath: STUB_CMD });
+  wp.start();
+  await waitFor(() => wp.getSnapshot().synced);
+  assert.deepEqual(Object.keys(wp.getSnapshot().table), ['c']);
+  assert.equal(wp.getSnapshot().link, 'live');
+});
