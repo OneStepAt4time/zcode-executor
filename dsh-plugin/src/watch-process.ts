@@ -1,7 +1,7 @@
 /**
  * dsh-zcode-executor, server-side watch child-process management.
  *
- * Spawns `zcode-executor watch --json` (argv derived from execPath, falls back to PATH lookup),
+ * Spawns `zcode-executor watch --json` (argv derived from execPath, falls back to PATH lookup; Windows script launchers are resolved by watch-launch.ts),
  * with cwd set to the user home directory (hello.repo is null → the stream carries all sessions;
  * per-repo filtering belongs to the client). Each line is JSON.parse'd into the snapshot table with
  * the same semantics as the client reducer (src/client/reducer.ts): hello resets to unsynced, lines
@@ -20,6 +20,7 @@
 
 import { spawn } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
+import { watchLaunch } from './watch-launch.ts'
 
 /** The four link states: starting = attempting, live = synced and running, down = lost, waiting to restart, failed = won't start. */
 export type WatchLink = 'starting' | 'live' | 'down' | 'failed'
@@ -50,7 +51,7 @@ export interface WatchSource {
 }
 
 export interface WatchProcessOptions {
-  /** Executable path for the watch CLI; argv becomes [execPath, 'watch', '--json']. */
+  /** Executable path for the watch CLI. On Windows a .mjs/.cjs/.js is run through node and a .cmd/.bat through cmd.exe (see watch-launch.ts); argv is always watch --json. */
   execPath: string
   /** Child-process cwd: the user home directory (hello.repo is null, so the stream carries all sessions). */
   cwd: string
@@ -148,7 +149,8 @@ export class WatchProcess {
     this.stdoutBuffer = ''
     let child: ChildProcess
     try {
-      child = spawn(this.execPath, ['watch', '--json'], { cwd: this.cwd, stdio: ['ignore', 'pipe', 'pipe'] })
+      const launch = watchLaunch(this.execPath)
+      child = spawn(launch.command, launch.args, { cwd: this.cwd, stdio: ['ignore', 'pipe', 'pipe'], windowsVerbatimArguments: launch.windowsVerbatimArguments })
     } catch (error) {
       this.setLink('failed', startFailure(error instanceof Error ? error.message : String(error)))
       return
