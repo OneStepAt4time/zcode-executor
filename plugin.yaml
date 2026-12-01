@@ -1,6 +1,6 @@
 name: zcode-executor
 version: 0.7.0
 description: Hand a well-scoped development task to the local ZCode (GLM) agent to run in an isolated worktree, gated by hard rules plus model review, and accepted via git diff and tests
-author: kyomio
+author: OneStepAt4time
 provides_skills:
   - zcode-executor

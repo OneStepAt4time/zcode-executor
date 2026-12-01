@@ -1,6 +1,6 @@
 # Tag push (v*) → full tests + version consistency + publish to npm + create a GitHub Release.
 # Auth goes through npm Trusted Publishing (OIDC, no token): register the trusted publisher
-# kyomio/zcode-executor + this file name publish.yml in the npmjs.com package settings; zero config beyond that.
+# OneStepAt4time/zcode-executor + this file name publish.yml in the npmjs.com package settings; zero config beyond that.
 name: publish
 
 on:

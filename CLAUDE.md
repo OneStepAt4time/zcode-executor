@@ -6,9 +6,9 @@ Read [`AGENTS.md`](AGENTS.md) first: it holds the objective, the layering, the h
 
 ## What this repository is
 
-`OneStepAt4time/zcode-executor` is our fork of `KyoMio/zcode-executor` (upstream 0.7.0). It is a zero-dependency Node plugin for Claude Code: Claude hands a task to the local ZCode agent (app-server protocol) in an isolated git worktree, a permission gate (hard rules, optional model review, self-guard) decides each tool request, and Claude accepts the result by `git diff` and tests, never by the executor's report.
+`OneStepAt4time/zcode-executor` is derived from `KyoMio/zcode-executor` 0.7.0 (Apache-2.0) and independent since 2026-12-01 (no upstream remote). It is a zero-dependency Node plugin for Claude Code: Claude hands a task to the local ZCode agent (app-server protocol) in an isolated git worktree, a permission gate (hard rules, optional model review, self-guard) decides each tool request, and Claude accepts the result by `git diff` and tests, never by the executor's report.
 
-The fork is the **primary installed plugin** (`~/.claude/plugins/cache/zcode-executor/zcode-executor/0.7.0`, reinstalled from this repo's `main`). It exists to carry fixes upstream does not have. Read `docs/CONTEXT.md` (vocabulary), `docs/RULES.md` (conventions) and `docs/decisions.md` before changing behavior. This repo is also a tool used by another project (MaxFarm); changes here must not depend on MaxFarm.
+The fork is the **primary installed plugin** (`~/.claude/plugins/cache/zcode-executor/zcode-executor/0.7.0`, reinstalled from this repo's `main`). It carries the fixes the original does not have. Read `docs/CONTEXT.md` (vocabulary), `docs/RULES.md` (conventions) and `docs/decisions.md` before changing behavior. This repo is also a tool used by another project (MaxFarm); changes here must not depend on MaxFarm.
 
 ## What the fork adds over upstream
 
@@ -110,7 +110,7 @@ Wave 3 (merged, each reviewed with `git diff main...<branch>`, the touched files
 
 ## Git and secrets
 
-- Branch from `main`, merge with `--no-ff` after review; `main` is the only long-lived branch. Push to `origin` (OneStepAt4time/zcode-executor), never to upstream KyoMio.
+- Branch from `main`, merge with `--no-ff` after review; `main` is the only long-lived branch. Push to `origin` (OneStepAt4time/zcode-executor), there is no upstream remote any more.
 - Commit messages and code are English. No `Co-Authored-By`, `Claude-Session` or "Generated with" lines, in commits and PRs alike.
 - No keys, tokens or passwords in the tree or history (checked clean on all 37 fork commits). Provider keys exist only in `~/.zcode-executor/zcode-config.json` and in a temp file the runner writes with mode 0600 and deletes on exit.
 - Do not run anything that hits the real ZCode app from a test; tests use `test/mock-appserver.mjs`.

@@ -2,7 +2,7 @@
   "name": "zcode-executor",
   "description": "zcode-executor's marketplace — this repo is both a plugin and its own marketplace",
   "owner": {
-    "name": "kyomio"
+    "name": "OneStepAt4time"
   },
   "plugins": [
     {
