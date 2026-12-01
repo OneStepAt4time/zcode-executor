@@ -1,7 +1,7 @@
 /**
  * dsh-zcode-executor, server-side watch child-process management.
  *
- * Spawns `zcode-executor watch --json` (argv derived from execPath, falls back to PATH lookup),
+ * Spawns `zcode-executor watch --json` (argv derived from execPath, falls back to PATH lookup; Windows script launchers are resolved by watch-launch.ts),
  * with cwd set to the user home directory (hello.repo is null → the stream carries all sessions;
  * per-repo filtering belongs to the client). Each line is JSON.parse'd into the snapshot table with
  * the same semantics as the client reducer (src/client/reducer.ts): hello resets to unsynced, lines
@@ -18,6 +18,7 @@
  * fiber dispose.
  */
 import { spawn } from 'node:child_process';
+import { watchLaunch } from "./watch-launch.js";
 /** The pane-facing explanation when watch fails to start; only mentions the execPath setting when the error clearly is a missing executable. */
 function startFailure(reason) {
     const text = reason.trim() || 'watch exited without any output';
@@ -96,7 +97,8 @@ export class WatchProcess {
         this.stdoutBuffer = '';
         let child;
         try {
-            child = spawn(this.execPath, ['watch', '--json'], { cwd: this.cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+            const launch = watchLaunch(this.execPath);
+            child = spawn(launch.command, launch.args, { cwd: this.cwd, stdio: ['ignore', 'pipe', 'pipe'], windowsVerbatimArguments: launch.windowsVerbatimArguments });
         }
         catch (error) {
             this.setLink('failed', startFailure(error instanceof Error ? error.message : String(error)));
