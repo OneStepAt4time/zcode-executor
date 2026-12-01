@@ -2,6 +2,8 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+Read [`AGENTS.md`](AGENTS.md) first: it holds the objective, the layering, the hard constraints, the release rules and the rule that this plugin is developed with itself. This file only adds what is needed to build, test, run and navigate the code, and the current working state. Machine-local paths and where secrets live are in `CLAUDE.local.md` (git-ignored, loaded automatically).
+
 ## What this repository is
 
 `OneStepAt4time/zcode-executor` is our fork of `KyoMio/zcode-executor` (upstream 0.7.0). It is a zero-dependency Node plugin for Claude Code: Claude hands a task to the local ZCode agent (app-server protocol) in an isolated git worktree, a permission gate (hard rules, optional model review, self-guard) decides each tool request, and Claude accepts the result by `git diff` and tests, never by the executor's report.

@@ -16,3 +16,6 @@ docs/SPEC-dsh-adapter.md
 
 # Type config written by the engine when Claude Code loads this plugin from a directory (--plugin-dir / CLAUDE_CODE_PLUGIN_DIRS)
 /tsconfig.json
+
+# Local machine notes: paths and where secrets live
+CLAUDE.local.md
