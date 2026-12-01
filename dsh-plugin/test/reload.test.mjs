@@ -8,10 +8,19 @@
 // exploding; the effect's disposer stops the guard. Precedent: dsh-zen-remote's
 // src/restart-watcher.ts (fingerprint + dual trigger + fire-at-most-once) and the loader
 // 1.0.5 loader/volatile-update event (verified in its src/index.ts:949-997 comments).
-import test from 'node:test';
+import nodeTest from 'node:test';
 import assert from 'node:assert/strict';
 
-import { installReloadWatcher, settingsKey, startReloadWatcher } from '../src/reload.ts';
+// Without `npm install` in dsh-plugin the devDependency @deepseek-ai/schemastery is missing and src/reload.ts cannot load: skip with that reason instead of failing the file.
+const SKIP_REASON = 'dsh-plugin dependencies are not installed (run npm install in dsh-plugin)';
+let reloadModule = null;
+try {
+  reloadModule = await import('../src/reload.ts');
+} catch (err) {
+  if (err?.code !== 'ERR_MODULE_NOT_FOUND' || !/@deepseek-ai\//.test(String(err.message))) throw err;
+}
+const test = reloadModule ? nodeTest : (name) => nodeTest(name, { skip: SKIP_REASON }, () => {});
+const { installReloadWatcher, settingsKey, startReloadWatcher } = reloadModule ?? {};
 
 /** Mutable row-config stub: what the loader hands apply for a volatile field ({ get() } live reference). */
 function volatileConfig(holder) {
