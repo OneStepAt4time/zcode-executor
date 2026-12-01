@@ -1,5 +1,7 @@
 # dsh-plugin test failure triage
 
+> Resolution (2026-12-01, wave 3): all groups are handled. D (12 `watch-process`): product fix, `src/watch-launch.ts` plus `WatchProcess` spawning through it; the three kill tests also needed the stub's death observed by pid because `child.kill()` is a hard terminate on Windows. A (5) and C (the `reload` file): skipped with a stated reason (EPERM symlinks; "dsh-plugin dependencies are not installed"); with `npm install` the `reload` tests run and pass. B (1): the test follows the git symlink checked out as a text file. E (the unidentified 20th failure): it was the `client-store` test "snapshot replay replaces the whole table", a sampling race in the test (the store replaces the table within 20 ms and the stub re-sent row `a` on every reconnect); fixed with a store subscription and a stub that stops replaying. Numbers: before 103 tests / 84 pass / 14 fail / 5 skipped; after 119 / 114 / 0 / 5 (deps installed) or 119 / 104 / 0 / 15 (no `node_modules`). The text below is the original triage, kept as written.
+
 Investigation only (T3). Baseline: `cd dsh-plugin; node --test --test-reporter=tap test/*.test.mjs`
 (Node v24.22.3, Windows 10.0.26300). This run: 103 tests, 84 pass, 19 fail.
 The brief's upstream baseline reported 83/20; the extra 20th failure did not reproduce here
