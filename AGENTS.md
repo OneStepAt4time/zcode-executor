@@ -30,7 +30,7 @@ Dependencies point down only: shell, then workflow, then protocol. The gate is c
 | Gate | `lib/gate.mjs` `lib/pending.mjs` `lib/review/` | Hard rules, model review, suspend for a human |
 | Shell | `bin/zcode-executor` `lib/cli/` `skills/zcode-executor/` `templates/` `hooks/` | CLI, skill, and the Claude Code watch pane mod (`hooks/`, no Node in its runtime, never imports `lib/`, data only from `watch --json`) |
 
-Shared across layers only: `lib/errors.mjs` (`ExecutorError`). `dsh-plugin/` is a separate TypeScript plugin that couples to the CLI only through the `watch --json` line protocol; it has its own tests and is not run by `npm test`.
+Shared across layers only: `lib/errors.mjs` (`ExecutorError`). `dsh-plugin/` is a separate TypeScript plugin that couples to the CLI only through the `watch --json` line protocol; it has its own tests (`cd dsh-plugin; node --test test/*.test.mjs`: 119 tests, 0 fail, see `CLAUDE.md` for the skips) and is not run by `npm test`. Its `lib/` is committed build output and lags `src/` except for `watch-process` and `watch-launch`; rebuild it with `npm run build` there at release time.
 
 Before creating a file, decide which layer it belongs to and what its one responsibility is. If you cannot say it in a sentence, it is doing too much.
 
