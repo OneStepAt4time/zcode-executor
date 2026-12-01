@@ -47,7 +47,10 @@ function scenario(t, plan) {
     rmSync(dir, { recursive: true, force: true });
   });
   const lines = (file) => (existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter((l) => l.trim()).length : 0);
-  return { runs: () => lines(runFile), exited: () => lines(exitFile) > 0, exitLines: () => lines(exitFile) };
+  const pids = () => (existsSync(runFile) ? readFileSync(runFile, 'utf8').split('\n').map((l) => l.trim()).filter(Boolean).map(Number) : []);
+  // Windows kill() is a hard terminate (no signal handler runs), so "died" is observed as "the recorded pid no longer exists".
+  const dead = (pid) => { try { process.kill(pid, 0); return false; } catch (err) { return err.code === 'ESRCH'; } };
+  return { runs: () => lines(runFile), exited: () => pids().some(dead), exitLines: () => pids().filter(dead).length };
 }
 
 function makeWp(t, over = {}) {
@@ -296,13 +299,14 @@ test('on-demand: reconnecting in the same tick after count reaches zero, the old
   wp.addStreamClient();
   const second = wp.childPidForTest;
   assert.ok(typeof second === 'number' && second !== first); // the new process is already up
-  await waitFor(() => s.exitLines() >= 1); // the old process really exited (the stub writes the marker before the parent receives the exit event)
+  await waitFor(() => s.exitLines() >= 1); // the old process really exited (its recorded pid is observed dead before the parent receives the exit event)
   await sleep(50); // leave time for the old exit event to arrive and be handled
   assert.equal(wp.childPidForTest, second); // the old exit is a stale event: the new process is still there (old code cleared it to null here)
+  await waitFor(() => s.runs() >= 2); // the second stub has started and recorded its pid
   wp.removeStreamClient(); // final disconnect: this stopForIdle must kill the new process
   await waitFor(() => s.exitLines() >= 2);
-  await sleep(60);
   assert.equal(s.runs(), 2); // only two runs total: no double spawn, no extra orphan run
   assert.equal(wp.childPidForTest, null); // killed cleanly
-  assert.equal(wp.getSnapshot().link, 'down'); // an on-demand stop records down and did not enter the restart loop
+  await waitFor(() => wp.getSnapshot().link === 'down'); // an on-demand stop records down and did not enter the restart loop
+  assert.equal(wp.getSnapshot().link, 'down');
 });

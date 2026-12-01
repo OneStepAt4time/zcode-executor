@@ -20,13 +20,13 @@
 import { appendFileSync, readFileSync } from 'node:fs';
 import process from 'node:process';
 
-// The run number is counted by the run marker file itself: the number of lines already present before appending is this run's index (0-based), nothing passed in from outside
+// The run file appends the pid of each run; the run number is the count of its non-empty lines (0-based index), nothing passed in from outside
 const runIndex = (() => {
   const file = process.env.STUB_RUN_FILE;
   if (!file) return 0;
   let before = 0;
   try { before = readFileSync(file, 'utf8').split('\n').filter((l) => l.trim()).length; } catch {}
-  try { appendFileSync(file, '1\n'); } catch {}
+  try { appendFileSync(file, process.pid + '\n'); } catch {}
   return before;
 })();
 
