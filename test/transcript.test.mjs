@@ -45,9 +45,9 @@ test('approval blocks: toolName from the matching permission.requested, null whe
       at: '2026-01-01T00:00:01.000Z',
       payload: { requestId: 'perm_1', toolName: 'Bash', input: { command: 'ls' } },
     },
-    { type: 'executor.approve', at: '2026-01-01T00:00:02.000Z', decision: 'allow', payload: { requestId: 'perm_1' } },
-    { type: 'executor.deny', at: '2026-01-01T00:00:03.000Z', decision: 'deny', payload: { requestId: 'perm_1' } },
-    { type: 'executor.approve', at: '2026-01-01T00:00:04.000Z', decision: 'allow', payload: { requestId: 'perm_unknown' } },
+    { type: 'executor.approve', at: '2026-01-01T00:00:02.000Z', decision: 'allow', requestId: 'perm_1' },
+    { type: 'executor.deny', at: '2026-01-01T00:00:03.000Z', decision: 'deny', requestId: 'perm_1' },
+    { type: 'executor.approve', at: '2026-01-01T00:00:04.000Z', decision: 'allow', requestId: 'perm_unknown' },
   ];
   const { blocks } = buildTranscript(events);
   assert.deepEqual(blocks, [
