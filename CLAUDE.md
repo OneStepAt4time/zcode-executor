@@ -10,6 +10,7 @@ Read [`AGENTS.md`](AGENTS.md) first: it holds the objective, the layering, the h
 
 The fork is the **primary installed plugin** (`~/.claude/plugins/cache/zcode-executor/zcode-executor/0.7.0`, reinstalled from this repo's `main`). It carries the fixes the original does not have. Read `docs/CONTEXT.md` (vocabulary), `docs/RULES.md` (conventions) and `docs/decisions.md` before changing behavior. This repo is also a tool used by another project (MaxFarm); changes here must not depend on MaxFarm.
 
+
 ## What the fork adds over upstream
 
 - Windows self-guard fix (backslash paths were a false positive); three tests fail without `flattenBackslashes`.
@@ -17,6 +18,12 @@ The fork is the **primary installed plugin** (`~/.claude/plugins/cache/zcode-exe
 - Chat view in the `/zcode` pane (wave 4): every card has an "Open chat" button ("Chat" on the one-line ended rows) that swaps the list for a read-only chat of that session (your messages, the executor's replies, tools with ✓/✕, approvals, result), refreshed every 3 s, with a Back button. Data comes from the new subcommand `zcode-executor transcript <id> [--tail N] [--json]` (`lib/cli/transcript.mjs`, builder `lib/transcript.mjs`, drawing `drawChat` in `hooks/pane.mjs`, wiring in `hooks/register.mjs`). Reasoning text and tool results are deliberately not shown. `register.mjs` needs the real Claude Code engine and has no unit test; it was exercised once with a stub engine and the real CLI (click, load, Back), the real look is the user's check.
 - Everything English. The only Chinese allowed is data needed to recognise ZCode/Z.ai output, listed per file with counts in `scripts/cjk-allowlist.json` and enforced by `scripts/check-boundaries.mjs`. A new CJK character outside the allowlist fails the check.
 - Custom Anthropic-compatible models (vLLM and the like): provider entry in the ZCode config, reasoning variants `enabled`/`disabled`, separate profile via `ZCODE_EXECUTOR_HOME`. Documented in the README.
+
+
+- Think before coding. State your assumptions. If a request can mean two things, say so instead of picking one. If something is unclear, stop and ask.
+- Simplicity first. The least code that solves the problem. No features, abstractions or configuration nobody asked for.
+- Surgical changes. Touch only what the task needs. Match the existing style. Clean up after your own change, and leave other dead code alone (mention it instead).
+- Goal-driven execution. Turn the task into something you can check, like a test that should pass, then loop until it does.
 
 ## Build, test, run
 
